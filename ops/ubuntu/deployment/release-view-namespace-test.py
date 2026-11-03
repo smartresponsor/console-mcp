@@ -58,7 +58,9 @@ def test():
         proof = json.loads(r.stdout)
     except ValueError:
         proof = {}
-    passed = bool(proof.get("isolatedNamespace") and proof.get("readOnlyBindVerified") and
+    passed = bool(proof.get("isolatedNamespace") is True and
+                  proof.get("readOnlyBindVerified") is True and
+                  proof.get("renameAttempt") == "DENIED" and
                   proof.get("productionRootTrusted") is False)
     return {"status": "ISOLATED_MOUNT_PROOF" if passed else "KERNEL_NAMESPACE_TEST_FAILED",
             "gatePassed": passed, "proof": proof, "productionCutoverAuthorized": False}

@@ -14,7 +14,10 @@ with patch.object(m.subprocess, "run", return_value=subprocess.CompletedProcess(
 with patch.object(m.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "bad-json", "")):
     result = m.test()
     assert result["gatePassed"] is False
-with patch.object(m.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, '{"isolatedNamespace":true,"readOnlyBindVerified":true,"productionRootTrusted":false}', "")):
+with patch.object(m.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, '{"isolatedNamespace":true,"readOnlyBindVerified":true,"renameAttempt":"SUCCEEDED","productionRootTrusted":false}', "")):
+    result = m.test()
+    assert result["gatePassed"] is False
+with patch.object(m.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, '{"isolatedNamespace":true,"readOnlyBindVerified":true,"renameAttempt":"DENIED","productionRootTrusted":false}', "")):
     result = m.test()
     assert result["gatePassed"] and not result["productionCutoverAuthorized"]
 print("NAMESPACE_GATE_FAIL_CLOSED_GREEN")
