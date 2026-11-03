@@ -97,9 +97,28 @@ def execute_operation(operation, sha, config):
             return {"ok": False, "status": "RELEASE_SOURCE_NOT_CONFIGURED"}
         return run("seal", ["--source", source, "--sha", sha, "--seal"])
     if operation == "validate":
-        prepared = run("prepare", ["prepare", "--sha", sha])
-        if not prepared["ok"]:
-            return prepared
+        # The preparation controller explicitly requires execution from the
+        # verified sealed candidate, not the installed administrative copy.
+        sealed = BASE / "releases" / sha / "ops/ubuntu/deployment" / "prepare.py"
+        protected(BASE / "releases" / sha)
+        protected(sealed.parent)
+        protected(sealed)
+        # Authenticate the complete sealed tree before executing candidate code.
+        import runpy
+        verifier = runpy.run_path(str(CONTROLLERS["deploy"]), run_name="broker_attestation")
+        manifest = verifier["verify"](BASE / "releases" / sha)
+        if manifest.get("sourceCommit") != sha:
+            return {"ok": False, "status": "SEALED_CONTROLLER_IDENTITY_MISMATCH"}
+        result = subprocess.run(
+            ["/usr/bin/python3", "-I", str(sealed), "prepare", "--sha", sha],
+            capture_output=True, text=True, timeout=1200, check=False,
+            env={"PATH": "/usr/bin:/bin", "HOME": "/root"},
+        )
+        if result.returncode:
+            return {"ok": False, "exitCode": result.returncode,
+                    "status": "RELEASE_CONTROLLER_FAILED",
+                    "output": result.stdout[-8192:],
+                    "diagnostic": result.stderr[-2048:]}
         return run("prepare", ["validate", "--sha", sha])
     if operation in ("activate", "rollback"):
         current = registry_status()["registry"]
