@@ -18,26 +18,31 @@ with tempfile.TemporaryDirectory(prefix="release-view-mntns-") as tmp:
     view = parent / ".releases"
     view.mkdir()
     (physical / "sentinel").write_text("sealed")
-    subprocess.run(["/usr/bin/mount", "--bind", str(physical), str(view)], check=True, timeout=8)
-    subprocess.run(["/usr/bin/mount", "-o", "remount,bind,ro,nosuid,nodev,noexec", str(view)], check=True, timeout=8)
-    assert (view / "sentinel").read_text() == "sealed"
-    options = subprocess.check_output(["/usr/bin/findmnt", "-n", "-o", "OPTIONS", "--target", str(view)], text=True).strip().split(",")
-    assert "ro" in options and "nosuid" in options and "nodev" in options and "noexec" in options
+    mounted = False
     try:
-        (view / "injection").write_text("tamper")
-        raise AssertionError("read-only bind mount allowed write")
-    except OSError:
-        pass
-    # A rename attack might fail because the mountpoint is busy. It MUST NOT
-    # grant a second trusted identity through this mutable path.
-    rename = "DENIED"
-    try:
-        view.rename(parent / ".releases-moved")
-        rename = "SUCCEEDED"
-    except OSError:
-        pass
-    print(json.dumps({"isolatedNamespace": True, "readOnlyBindVerified": True,
-                      "renameAttempt": rename, "productionRootTrusted": False}))
+        subprocess.run(["/usr/bin/mount", "--bind", str(physical), str(view)], check=True, timeout=8)
+        mounted = True
+        subprocess.run(["/usr/bin/mount", "-o", "remount,bind,ro,nosuid,nodev,noexec", str(view)], check=True, timeout=8)
+        assert (view / "sentinel").read_text() == "sealed"
+        options = subprocess.check_output(["/usr/bin/findmnt", "-n", "-o", "OPTIONS", "--target", str(view)], text=True).strip().split(",")
+        assert "ro" in options and "nosuid" in options and "nodev" in options and "noexec" in options
+        try:
+            (view / "injection").write_text("tamper")
+            raise AssertionError("read-only bind mount allowed write")
+        except OSError:
+            pass
+        rename = "DENIED"
+        try:
+            view.rename(parent / ".releases-moved")
+            rename = "SUCCEEDED"
+        except OSError:
+            pass
+        proof = {"isolatedNamespace": True, "readOnlyBindVerified": True,
+                 "renameAttempt": rename, "productionRootTrusted": False}
+    finally:
+        if mounted:
+            subprocess.run(["/usr/bin/umount", str(view)], check=True, timeout=8)
+    print(json.dumps(proof))
 '''
 
 
