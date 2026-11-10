@@ -13,7 +13,7 @@ const backgroundWebTools = new Set(["read_.web.page.capture", "read_.web.page.ca
 const cdpWebTools = new Set([...backgroundWebTools,
   "write.web.browser.open", "write.web.browser.close", "write.web.browser.bind", "write.web.target.open", "write.web.job.open",
   "write.web.page.click", "write.web.form.proposal.preview", "write.web.form.fill", "write.web.form.review.snapshot", "write.web.form.submit"]);
-const diagnosticWebTools = new Set(["read_.web.browser.status", "read_.web.browser.inventory", "read_.web.browser.targets", "read_.web.capability.contract"]);
+const diagnosticWebTools = new Set(["read_.web.browser.status", "read_.web.session.lease.status", "read_.web.browser.inventory", "read_.web.browser.targets", "read_.web.capability.contract"]);
 export function requiresVisibleBrowser(name: string, input: Record<string, unknown>): boolean {
   // Artifact ingestion is a guarded filesystem operation, not a browser interaction.
   if (name === "write.web.artifact.import") return false;
@@ -32,6 +32,7 @@ export function requiresVisibleBrowser(name: string, input: Record<string, unkno
   return /^write\.engine\.(prompt\.(draft|submit|orphan)|reply\.|cycle\.|worker\.tick|chat\.bind)/.test(name) && !name.endsWith(".stop");
 }
 const visibleOperations = new Set<string>();
+const visibleOperationTargets = new Map<string, { scope: string; targetId: string | null }>();
 // Identity pins survive stateless server recreation, never visibility/approval decisions.
 // No eviction can silently turn a stale pin back into unconstrained discovery.
 const authenticatedBindings = new Map<string, VisibleSessionEvidence>();
@@ -52,6 +53,21 @@ export function inspectVisibleOperationLeases(now = Date.now()) {
       };
     }),
   };
+}
+export function inspectVisibleOperationLease(scope: string, targetId: string) {
+  if (scope !== "visible" || !/^[A-Fa-f0-9]{32}$/.test(targetId)) {
+    return { ok: false, status: "LEASE_STATE_UNAVAILABLE", reason: "UNSUPPORTED_OR_INVALID_SCOPE" } as const;
+  }
+  const matches = [...visibleOperations].filter((key) => {
+    const target = visibleOperationTargets.get(key);
+    return target?.scope === scope && target.targetId === targetId;
+  });
+  if (matches.length > 1) return { ok: false, status: "LEASE_STATE_UNAVAILABLE", reason: "AMBIGUOUS_LEASE_SCOPE" } as const;
+  if (matches.length === 0) return { ok: true, status: "LEASE_FREE", target_id: targetId, holder_tool: null, holder_correlation_id: null, held_ms: null, expires_in_ms: null, recovery_action: "NO_ACTION" } as const;
+  const owner = visibleOperationOwners.get(matches[0]!);
+  return owner
+    ? { ok: true, status: "LEASE_HELD", target_id: targetId, holder_tool: owner.tool, holder_correlation_id: owner.correlationId, held_ms: Math.max(0, Date.now() - owner.acquiredAt), expires_in_ms: null, recovery_action: "WAIT_FOR_LEASE_RELEASE" } as const
+    : { ok: true, status: "LEASE_OWNER_UNKNOWN", target_id: targetId, holder_tool: null, holder_correlation_id: null, held_ms: null, expires_in_ms: null, recovery_action: "WAIT_FOR_LEASE_RELEASE" } as const;
 }
 const record = (v: unknown): Record<string, unknown> => typeof v === "object" && v !== null ? v as Record<string, unknown> : {};
 function blocked(session: VisibleSessionResult, mutationAttempted = false): unknown { return { content: [{ type: "text", text: JSON.stringify({ ...session, ok: false, cdp_ready: false, native_gui_ready: false, status: "WEB_VISIBLE_SESSION_REQUIRED", ...resolveWebFailureReason(session), visibility_verified: false, user_interaction_ready: false, states: session.states.filter(s => !["CDP_TARGET_BOUND", "VISIBLE_TARGET_BOUND", "USER_INTERACTION_READY"].includes(s)), evidence: { ...session.evidence, verifiedAt: null }, mutation_attempted: mutationAttempted, outcome_unknown: mutationAttempted, automatic_retry_allowed: false }) }], isError: true }; }
@@ -223,6 +239,7 @@ export function enforceVisibleBrowserTools(server: McpServer, probes = { select:
            }
           visibleOperations.add(lease);
           visibleOperationOwners.set(lease, { correlationId, tool: name, acquiredAt: Date.now() });
+          visibleOperationTargets.set(lease, { scope: "visible", targetId: before.evidence.targetId });
           try {
             // Constrain downstream selection to the verified endpoint and target; do not allow port fallback.
             const port = Number(new URL(before.evidence.endpoint).port);
@@ -276,7 +293,7 @@ export function enforceVisibleBrowserTools(server: McpServer, probes = { select:
                 outcome_unknown: !success, local_cleanup_required: true, automatic_retry_allowed: false }) }], isError: !success };
             }
             return response;
-          } finally { visibleOperationOwners.delete(lease); visibleOperations.delete(lease); }
+          } finally { visibleOperationOwners.delete(lease); visibleOperationTargets.delete(lease); visibleOperations.delete(lease); }
         };
         return (target.registerTool as any).call(target, name, config, guarded);
       };
