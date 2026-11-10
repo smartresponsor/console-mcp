@@ -5,11 +5,19 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { classifyVisibleSession, inspectVisibleTarget, sameVisibleRuntime, resolveVisibleCandidates } from '../dist/service/visible-browser-session.js';
-import { enforceVisibleBrowserTools, inspectVisibleOperationLeases, requiresVisibleBrowser } from '../dist/service/visible-browser-tools.js';
+import { enforceVisibleBrowserTools, inspectVisibleOperationLease, inspectVisibleOperationLeases, requiresVisibleBrowser } from '../dist/service/visible-browser-tools.js';
 const leaseSnapshot = inspectVisibleOperationLeases();
 assert.equal(leaseSnapshot.status, 'WEB_SESSION_LEASE_STATUS_READY');
 assert.deepEqual(leaseSnapshot.leases, []);
 assert.equal(requiresVisibleBrowser('read_.web.browser.status', {}), false);
+assert.equal(requiresVisibleBrowser('read_.web.session.lease.status', { browserSession: 'visible', targetId: 'a'.repeat(32) }), false);
+const freeLease = inspectVisibleOperationLease('visible', 'a'.repeat(32));
+assert.equal(freeLease.ok, true);
+assert.equal(freeLease.status, 'LEASE_FREE');
+assert.equal(freeLease.expires_in_ms, null, 'No lease expiry may be fabricated');
+assert.equal(freeLease.recovery_action, 'NO_ACTION');
+assert.equal(inspectVisibleOperationLease('background', 'a'.repeat(32)).status, 'LEASE_STATE_UNAVAILABLE');
+assert.equal(inspectVisibleOperationLease('visible', 'invalid').status, 'LEASE_STATE_UNAVAILABLE');
 const facts = { cdp:true,target:true,process:true,gui:true,window:true,headless:false,sameUser:true,sameDisplay:true,sameWindow:true,locked:false,sessionStateKnown:true,ambiguous:false };
 for (const [patch, reason] of [
   [{window:false},'WINDOW_NOT_VERIFIED'], [{headless:true},'SESSION_NOT_VISIBLE'],
@@ -62,18 +70,32 @@ for (const command of ['browser-status','chatgpt-page-status','desktop-agent-sto
 }
 for (const name of ['write.web.browser.open','write.web.browser.bind','write.web.target.open','write.web.job.open','write.web.page.click','read_.web.form.inspect','read_.web.form.extract','write.web.form.fill','write.web.form.upload','write.web.form.submit','write.browser.session.open']) assert.equal(requiresVisibleBrowser(name,{}),true,name);
 preOk=true;postOk=true;
+const originalTargetId = evidence.targetId;
+evidence.targetId = 'a'.repeat(32);
+assert.equal(inspectVisibleOperationLease('visible', evidence.targetId).status, 'LEASE_FREE');
 let release;
 const pending=new Promise(resolve=>{release=resolve});
 guarded.registerTool('write.web.page.click',{},async()=>{await pending;return {content:[{type:'text',text:'{"ok":true}'}]}});
 const first=handlers.get('write.web.page.click')({});
 await new Promise(resolve=>setImmediate(resolve));
+const heldLease = inspectVisibleOperationLease('visible', evidence.targetId);
+assert.equal(heldLease.ok, true);
+assert.equal(heldLease.status, 'LEASE_HELD');
+assert.equal(heldLease.holder_tool, 'write.web.page.click');
+assert.equal(typeof heldLease.holder_correlation_id, 'string');
+assert.ok(heldLease.held_ms >= 0);
+assert.equal(heldLease.expires_in_ms, null);
+assert.equal(heldLease.recovery_action, 'WAIT_FOR_LEASE_RELEASE');
 const busy=parse(await handlers.get('write.web.page.click')({}));
 assert.equal(busy.reason,'VISIBLE_SESSION_BUSY','Concurrent operations cannot share a target lease');
 assert.equal(busy.lease_diagnostic.holder_tool,'write.web.page.click');
 assert.equal(typeof busy.lease_diagnostic.holder_correlation_id,'string');
 assert.ok(busy.lease_diagnostic.held_ms >= 0);
 release();await first;
+assert.equal(inspectVisibleOperationLease('visible', evidence.targetId).status, 'LEASE_FREE', 'Lease status must return to free after release');
 assert.equal(parse(await handlers.get('write.web.page.click')({})).ok,true,'Sequential operation must acquire the lease after previous completion');
+assert.equal(inspectVisibleOperationLease('visible', evidence.targetId).status, 'LEASE_FREE');
+evidence.targetId = originalTargetId;
 // Closure is terminal: disappearance/relaunch must not turn a verified close into failure.
 let closePreOk=true;let closePostChecks=0;let closePid=evidence.browserPid;let closeCalls=0;
 const closeHandlers=new Map();

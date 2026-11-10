@@ -139,6 +139,12 @@
       "cwdMode": "workspaceRoot",
       "timeoutMs": 30000
     },
+    "console_admission_generate": {
+      "command": "node",
+      "args": ["tool/console-tool-admission-projection-cli.mjs", "--write"],
+      "cwdMode": "workspaceRoot",
+      "timeoutMs": 30000
+    },
     "console_repository_worker_isolation": {
       "command": "node",
       "args": ["tool/repository-worker-isolation-regression.mjs"],
