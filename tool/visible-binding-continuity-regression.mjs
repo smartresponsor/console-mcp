@@ -10,13 +10,19 @@ assert.deepEqual(assessBrowserAuthContinuity(authBefore, authAfter), {
  status: 'WEB_AUTH_CONTINUITY_CONFIRMED', authenticated: true, automatic_retry_allowed: false,
 });
 assert.equal(assessBrowserAuthContinuity(authBefore, { ...authAfter, authentication: 'LOGIN_REQUIRED' }).status, 'WEB_AUTH_LOGIN_REQUIRED');
+const loginState = { evidence: authEvidence, authentication: 'LOGIN_REQUIRED' };
+const mfaState = { evidence: authEvidence, authentication: 'MFA_REQUIRED' };
+const recoveredState = { evidence: authEvidence, authentication: 'AUTHENTICATED' };
+assert.equal(assessBrowserAuthContinuity(loginState, mfaState).status, 'WEB_AUTH_MFA_REQUIRED');
+assert.equal(assessBrowserAuthContinuity(mfaState, recoveredState).status, 'WEB_AUTH_CONTINUITY_UNKNOWN', 'MFA completion alone is not continuity proof');
+assert.equal(assessBrowserAuthContinuity(recoveredState, recoveredState).status, 'WEB_AUTH_CONTINUITY_CONFIRMED', 'Two explicit stable authenticated observations are required');
 assert.equal(assessBrowserAuthContinuity(authBefore, { ...authAfter, authentication: 'MFA_REQUIRED' }).status, 'WEB_AUTH_MFA_REQUIRED');
 assert.equal(assessBrowserAuthContinuity(authBefore, { ...authAfter, authentication: 'CAPTCHA_REQUIRED' }).status, 'WEB_AUTH_CAPTCHA_REQUIRED');
 assert.equal(assessBrowserAuthContinuity({ ...authBefore, authentication: 'UNKNOWN' }, authAfter).authenticated, false, 'Unknown prior auth cannot establish continuity');
 assert.equal(assessBrowserAuthContinuity(authBefore, { ...authAfter, authentication: 'UNKNOWN' }).status, 'WEB_AUTH_CONTINUITY_UNKNOWN');
 assert.equal(assessBrowserAuthContinuity(authBefore, { ...authAfter, evidence: { ...authEvidence, browserPid: 456 } }).status, 'WEB_AUTH_SESSION_IDENTITY_CHANGED');
 assert.equal(assessBrowserAuthContinuity(authBefore, { ...authAfter, evidence: { ...authEvidence, targetId: 'B'.repeat(32) } }).authenticated, false);
-import { enforceVisibleBrowserTools } from '../dist/service/visible-browser-tools.js';
+import { enforceVisibleBrowserTools, inspectVisibleOperationLease } from '../dist/service/visible-browser-tools.js';
 import { resolveVisibleCandidates } from '../dist/service/visible-browser-session.js';
 import { runWithMcpRequestContext } from '../dist/Infrastructure/Diagnostics/RequestContext.js';
 const A = 'A'.repeat(32), B = 'B'.repeat(32);
@@ -31,7 +37,7 @@ const proof = (patch = {}) => ({ ok:true, status:'VISIBLE_TARGET_BOUND', reason:
  page_authentication_observation:'NOT_CHECKED', correlationId:'fixture', visibility_verified:true, user_interaction_ready:true });
 const failure = reason => ({...proof(),ok:false,status:'WEB_VISIBLE_SESSION_REQUIRED',reason,
  visibility_verified:false,user_interaction_ready:false});
-let inspections = [], selections = [], handlers = [], invoked = [];
+let inspections = [], selections = [], handlers = [], invoked = [], leaseDuringHandler = [];
 let afterHandler = null;
 let current = proof(), discovery = failure('AMBIGUOUS_VISIBLE_SESSIONS');
 const probes = {
@@ -46,6 +52,7 @@ async function call(name,input={},scope='client-one') {
  const server=enforceVisibleBrowserTools({registerTool(n,_c,h){registered.set(n,h);}},probes);
  server.registerTool(name,{},async args=>{
   invoked.push({name,args}); handlers.push(name);
+  if (name === 'read_.web.form.inspect') leaseDuringHandler.push(inspectVisibleOperationLease('visible', A));
   if (afterHandler) current = afterHandler;
   return {content:[{type:'text',text:JSON.stringify({ok:true,status:name==='write.web.browser.bind'?'WEB_TARGET_BOUND':'OK'})}]};
  });
@@ -66,6 +73,8 @@ const mfaObserved = await call('read_.web.form.inspect',{browserSession:'visible
 assert.equal(mfaObserved.auth_continuity.status,'WEB_AUTH_MFA_REQUIRED');
 assert.equal(mfaObserved.auth_continuity.authenticated,false);
 assert.equal(mfaObserved.auth_continuity.automatic_retry_allowed,false);
+assert.equal(leaseDuringHandler.at(-1).status,'LEASE_HELD','Auth inspection must hold the same target lease during execution');
+assert.equal(inspectVisibleOperationLease('visible', A).status,'LEASE_FREE','Lease must be released after auth inspection');
 afterHandler = {...proof(),page_authentication_observation:'CAPTCHA_UI_PRESENT'};
 const captchaObserved = await call('read_.web.form.inspect',{browserSession:'visible'});
 assert.equal(captchaObserved.auth_continuity.status,'WEB_AUTH_CAPTCHA_REQUIRED');
