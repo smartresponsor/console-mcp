@@ -10,6 +10,9 @@ assert.deepEqual(assessBrowserAuthContinuity(authBefore, authAfter), {
  status: 'WEB_AUTH_CONTINUITY_CONFIRMED', authenticated: true, automatic_retry_allowed: false,
 });
 assert.equal(assessBrowserAuthContinuity(authBefore, { ...authAfter, authentication: 'LOGIN_REQUIRED' }).status, 'WEB_AUTH_LOGIN_REQUIRED');
+assert.equal(assessBrowserAuthContinuity(authBefore, { ...authAfter, authentication: 'MFA_REQUIRED' }).status, 'WEB_AUTH_MFA_REQUIRED');
+assert.equal(assessBrowserAuthContinuity(authBefore, { ...authAfter, authentication: 'CAPTCHA_REQUIRED' }).status, 'WEB_AUTH_CAPTCHA_REQUIRED');
+assert.equal(assessBrowserAuthContinuity({ ...authBefore, authentication: 'UNKNOWN' }, authAfter).authenticated, false, 'Unknown prior auth cannot establish continuity');
 assert.equal(assessBrowserAuthContinuity(authBefore, { ...authAfter, authentication: 'UNKNOWN' }).status, 'WEB_AUTH_CONTINUITY_UNKNOWN');
 assert.equal(assessBrowserAuthContinuity(authBefore, { ...authAfter, evidence: { ...authEvidence, browserPid: 456 } }).status, 'WEB_AUTH_SESSION_IDENTITY_CHANGED');
 assert.equal(assessBrowserAuthContinuity(authBefore, { ...authAfter, evidence: { ...authEvidence, targetId: 'B'.repeat(32) } }).authenticated, false);
