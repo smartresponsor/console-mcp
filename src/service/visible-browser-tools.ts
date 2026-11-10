@@ -277,8 +277,8 @@ export function enforceVisibleBrowserTools(server: McpServer, probes = { select:
                 evidence: { ...observed.evidence, verifiedAt: null }, visibility_verified: false, user_interaction_ready: false } : observed;
               // A login form is negative evidence; its absence never proves authentication.
               const authContinuity = assessBrowserAuthContinuity(
-                { evidence: before.evidence, authentication: before.page_authentication_observation === "LOGIN_UI_PRESENT" ? "LOGIN_REQUIRED" : "UNKNOWN" },
-                { evidence: after.evidence, authentication: after.page_authentication_observation === "LOGIN_UI_PRESENT" ? "LOGIN_REQUIRED" : "UNKNOWN" },
+                { evidence: before.evidence, authentication: before.page_authentication_observation === "LOGIN_UI_PRESENT" ? "LOGIN_REQUIRED" : before.page_authentication_observation === "MFA_UI_PRESENT" ? "MFA_REQUIRED" : before.page_authentication_observation === "CAPTCHA_UI_PRESENT" ? "CAPTCHA_REQUIRED" : "UNKNOWN" },
+                { evidence: after.evidence, authentication: after.page_authentication_observation === "LOGIN_UI_PRESENT" ? "LOGIN_REQUIRED" : after.page_authentication_observation === "MFA_UI_PRESENT" ? "MFA_REQUIRED" : after.page_authentication_observation === "CAPTCHA_UI_PRESENT" ? "CAPTCHA_REQUIRED" : "UNKNOWN" },
               );
               const failureDetail = body.ok === false && typeof body.status === "string" && body.status.startsWith("WEB_")
                 ? resolveWebFailureReason(body) : {};
