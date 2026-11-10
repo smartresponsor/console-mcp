@@ -61,6 +61,16 @@ const loginObserved = await call('read_.web.form.inspect',{browserSession:'visib
 assert.equal(loginObserved.auth_continuity.status,'WEB_AUTH_LOGIN_REQUIRED');
 assert.equal(loginObserved.auth_continuity.authenticated,false);
 assert.equal(loginObserved.auth_continuity.automatic_retry_allowed,false);
+afterHandler = {...proof(),page_authentication_observation:'MFA_UI_PRESENT'};
+const mfaObserved = await call('read_.web.form.inspect',{browserSession:'visible'});
+assert.equal(mfaObserved.auth_continuity.status,'WEB_AUTH_MFA_REQUIRED');
+assert.equal(mfaObserved.auth_continuity.authenticated,false);
+assert.equal(mfaObserved.auth_continuity.automatic_retry_allowed,false);
+afterHandler = {...proof(),page_authentication_observation:'CAPTCHA_UI_PRESENT'};
+const captchaObserved = await call('read_.web.form.inspect',{browserSession:'visible'});
+assert.equal(captchaObserved.auth_continuity.status,'WEB_AUTH_CAPTCHA_REQUIRED');
+assert.equal(captchaObserved.auth_continuity.authenticated,false);
+assert.equal(captchaObserved.auth_continuity.automatic_retry_allowed,false);
 afterHandler = proof({browserPid:456});
 const replacedRuntime = await call('read_.web.form.inspect',{browserSession:'visible'});
 assert.equal(replacedRuntime.auth_continuity.status,'WEB_AUTH_SESSION_IDENTITY_CHANGED');
