@@ -33,7 +33,13 @@ export function requiresVisibleBrowser(name: string, input: Record<string, unkno
   return /^write\.engine\.(prompt\.(draft|submit|orphan)|reply\.|cycle\.|worker\.tick|chat\.bind)/.test(name) && !name.endsWith(".stop");
 }
 const visibleOperations = new Set<string>();
-const visibleOperationTargets = new Map<string, { scope: string; targetId: string | null }>();
+type VisibleLeaseScope = { scope: "visible"; targetId: string | null; instanceKey: string; level: "target" | "browser" };
+const visibleOperationTargets = new Map<string, VisibleLeaseScope>();
+// Browser-wide mutations must exclude every target operation on their instance.
+const browserWideLeaseTools = new Set(["write.web.browser.open", "write.web.browser.close", "write.web.browser.bind", "write.browser.session.open"]);
+const visibleInstanceKey = (evidence: VisibleSessionEvidence) => JSON.stringify([evidence.endpoint, evidence.browserInstance]);
+const visibleLeaseKey = (instanceKey: string, level: "target" | "browser", targetId: string | null) =>
+  JSON.stringify(["visible", instanceKey, level, level === "target" ? targetId : null]);
 // Identity pins survive stateless server recreation, never visibility/approval decisions.
 // No eviction can silently turn a stale pin back into unconstrained discovery.
 const authenticatedBindings = new Map<string, VisibleSessionEvidence>();
@@ -59,16 +65,21 @@ export function inspectVisibleOperationLease(scope: string, targetId: string) {
   if (scope !== "visible" || !/^[A-Fa-f0-9]{32}$/.test(targetId)) {
     return { ok: false, status: "LEASE_STATE_UNAVAILABLE", reason: "UNSUPPORTED_OR_INVALID_SCOPE" } as const;
   }
-  const matches = [...visibleOperations].filter((key) => {
-    const target = visibleOperationTargets.get(key);
-    return target?.scope === scope && target.targetId === targetId;
+  const matches = [...visibleOperations].filter(key => {
+    const lease = visibleOperationTargets.get(key);
+    return lease?.scope === scope && (lease.targetId === targetId || lease.level === "browser");
   });
-  if (matches.length > 1) return { ok: false, status: "LEASE_STATE_UNAVAILABLE", reason: "AMBIGUOUS_LEASE_SCOPE" } as const;
-  if (matches.length === 0) return { ok: true, status: "LEASE_FREE", target_id: targetId, holder_tool: null, holder_correlation_id: null, held_ms: null, expires_in_ms: null, recovery_action: "NO_ACTION" } as const;
+  if (matches.length > 1) return { ok: false, status: "LEASE_STATE_UNAVAILABLE", reason: "AMBIGUOUS_LEASE_SCOPE", observation_scope: "local_process" } as const;
+  // A browser-wide lease cannot be attributed to an unknown target without a
+  // target-to-instance binding. Never claim the target is free in this case.
+  if (matches.length === 1 && visibleOperationTargets.get(matches[0]!)?.level === "browser") {
+    return { ok: false, status: "LEASE_STATE_UNAVAILABLE", reason: "BROWSER_INSTANCE_LEASE_UNRESOLVED", observation_scope: "local_process" } as const;
+  }
+  if (matches.length === 0) return { ok: true, status: "LEASE_FREE", target_id: targetId, observation_scope: "local_process", cross_process_visibility: false, holder_tool: null, holder_correlation_id: null, held_ms: null, expires_in_ms: null, recovery_action: "NO_ACTION" } as const;
   const owner = visibleOperationOwners.get(matches[0]!);
   return owner
-    ? { ok: true, status: "LEASE_HELD", target_id: targetId, holder_tool: owner.tool, holder_correlation_id: owner.correlationId, held_ms: Math.max(0, Date.now() - owner.acquiredAt), expires_in_ms: null, recovery_action: "WAIT_FOR_LEASE_RELEASE" } as const
-    : { ok: true, status: "LEASE_OWNER_UNKNOWN", target_id: targetId, holder_tool: null, holder_correlation_id: null, held_ms: null, expires_in_ms: null, recovery_action: "WAIT_FOR_LEASE_RELEASE" } as const;
+    ? { ok: true, status: "LEASE_HELD", target_id: targetId, observation_scope: "local_process", cross_process_visibility: false, holder_tool: owner.tool, holder_correlation_id: owner.correlationId, held_ms: Math.max(0, Date.now() - owner.acquiredAt), expires_in_ms: null, recovery_action: "WAIT_FOR_LEASE_RELEASE" } as const
+    : { ok: true, status: "LEASE_OWNER_UNKNOWN", target_id: targetId, observation_scope: "local_process", cross_process_visibility: false, holder_tool: null, holder_correlation_id: null, held_ms: null, expires_in_ms: null, recovery_action: "WAIT_FOR_LEASE_RELEASE" } as const;
 }
 const record = (v: unknown): Record<string, unknown> => typeof v === "object" && v !== null ? v as Record<string, unknown> : {};
 function blocked(session: VisibleSessionResult, mutationAttempted = false): unknown { return { content: [{ type: "text", text: JSON.stringify({ ...session, ok: false, cdp_ready: false, native_gui_ready: false, status: "WEB_VISIBLE_SESSION_REQUIRED", ...resolveWebFailureReason(session), visibility_verified: false, user_interaction_ready: false, states: session.states.filter(s => !["CDP_TARGET_BOUND", "VISIBLE_TARGET_BOUND", "USER_INTERACTION_READY"].includes(s)), evidence: { ...session.evidence, verifiedAt: null }, mutation_attempted: mutationAttempted, outcome_unknown: mutationAttempted, automatic_retry_allowed: false }) }], isError: true }; }
@@ -227,9 +238,16 @@ export function enforceVisibleBrowserTools(server: McpServer, probes = { select:
           if (name === "write.web.browser.bind" && !bindings.has(bindingKey) && bindings.size >= bindingLimit)
             return blocked({ ...before, ok: false, status: "WEB_VISIBLE_SESSION_REQUIRED", reason: "VISIBLE_BINDING_CAPACITY_REACHED", visibility_verified: false, user_interaction_ready: false });
           if (!before.ok) return blocked(before);
-          const lease = `${before.evidence.endpoint}:${before.evidence.browserInstance}`;
-          if (visibleOperations.has(lease)) {
-             const owner = visibleOperationOwners.get(lease);
+          const instanceKey = visibleInstanceKey(before.evidence);
+          const level = browserWideLeaseTools.has(name) || !before.evidence.targetId ? "browser" : "target";
+          const lease = visibleLeaseKey(instanceKey, level, before.evidence.targetId);
+          const conflicting = [...visibleOperations].find(existing => {
+            const held = visibleOperationTargets.get(existing);
+            return held?.scope === "visible" && held.instanceKey === instanceKey &&
+              (held.level === "browser" || level === "browser" || held.targetId === before.evidence.targetId);
+          });
+          if (conflicting) {
+             const owner = visibleOperationOwners.get(conflicting);
              const denial = blocked({ ...before, ok: false, status: "WEB_VISIBLE_SESSION_REQUIRED", reason: "VISIBLE_SESSION_BUSY", visibility_verified: false, user_interaction_ready: false });
              const item = (denial as { content: { type: string; text: string }[] }).content[0];
              item.text = JSON.stringify({ ...JSON.parse(item.text), lease_diagnostic: owner ? {
@@ -240,7 +258,7 @@ export function enforceVisibleBrowserTools(server: McpServer, probes = { select:
            }
           visibleOperations.add(lease);
           visibleOperationOwners.set(lease, { correlationId, tool: name, acquiredAt: Date.now() });
-          visibleOperationTargets.set(lease, { scope: "visible", targetId: before.evidence.targetId });
+          visibleOperationTargets.set(lease, { scope: "visible", targetId: before.evidence.targetId, instanceKey, level });
           try {
             // Constrain downstream selection to the verified endpoint and target; do not allow port fallback.
             const port = Number(new URL(before.evidence.endpoint).port);
