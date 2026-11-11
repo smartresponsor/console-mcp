@@ -96,6 +96,53 @@ assert.equal(inspectVisibleOperationLease('visible', evidence.targetId).status, 
 assert.equal(parse(await handlers.get('write.web.page.click')({})).ok,true,'Sequential operation must acquire the lease after previous completion');
 assert.equal(inspectVisibleOperationLease('visible', evidence.targetId).status, 'LEASE_FREE');
 evidence.targetId = originalTargetId;
+// Two targets on the same browser instance can run in parallel; browser-wide
+// mutations must wait until *all* target leases have been released.
+const A = 'A'.repeat(32), B = 'B'.repeat(32);
+const parallelHandlers = new Map();
+const parallelGuard = enforceVisibleBrowserTools({ registerTool(n, _c, h) { parallelHandlers.set(n, h); } }, {
+ select: async (_ports, id) => ({ ...session(), evidence: { ...evidence, targetId: id ?? A } }),
+ inspect: async options => ({ ...session(), evidence: { ...evidence, targetId: options.targetId ?? A } }),
+});
+let releaseA, releaseB;
+const holdA = new Promise(resolve => { releaseA = resolve; });
+const holdB = new Promise(resolve => { releaseB = resolve; });
+parallelGuard.registerTool('write.web.page.click', {}, async input => {
+ if (input.targetId === A) await holdA;
+ else if (input.targetId === B) await holdB;
+ return { content: [{ type: 'text', text: '{"ok":true}' }] };
+});
+parallelGuard.registerTool('write.web.browser.close', {}, async () => ({ content: [{ type: 'text', text: '{"ok":true}' }] }));
+const callA = parallelHandlers.get('write.web.page.click')({ browserSession: 'visible', targetId: A });
+await new Promise(resolve => setImmediate(resolve));
+const callB = parallelHandlers.get('write.web.page.click')({ browserSession: 'visible', targetId: B });
+await new Promise(resolve => setImmediate(resolve));
+assert.equal(inspectVisibleOperationLease('visible', A).status, 'LEASE_HELD');
+assert.equal(inspectVisibleOperationLease('visible', B).status, 'LEASE_HELD', 'Independent target must acquire a concurrent lease');
+assert.equal(parse(await parallelHandlers.get('write.web.page.click')({ browserSession: 'visible', targetId: A })).reason, 'VISIBLE_SESSION_BUSY');
+assert.equal(parse(await parallelHandlers.get('write.web.browser.close')({ browserSession: 'visible', targetId: A })).reason, 'VISIBLE_SESSION_BUSY', 'Browser-wide close must conflict with target A');
+releaseA(); await callA;
+assert.equal(inspectVisibleOperationLease('visible', A).status, 'LEASE_FREE');
+assert.equal(inspectVisibleOperationLease('visible', B).status, 'LEASE_HELD');
+assert.equal(parse(await parallelHandlers.get('write.web.browser.close')({ browserSession: 'visible', targetId: A })).reason, 'VISIBLE_SESSION_BUSY', 'Browser close must still conflict with target B');
+releaseB(); await callB;
+assert.equal(inspectVisibleOperationLease('visible', B).status, 'LEASE_FREE');
+assert.equal(parse(await parallelHandlers.get('write.web.browser.close')({ browserSession: 'visible', targetId: A })).ok, true);
+let releaseBrowser;
+const browserPending = new Promise(resolve => { releaseBrowser = resolve; });
+const browserWideHandlers = new Map();
+const browserWideGuard = enforceVisibleBrowserTools({ registerTool(n, _c, h) { browserWideHandlers.set(n, h); } }, {
+ select: async (_ports, id) => ({ ...session(), evidence: { ...evidence, targetId: id ?? A } }),
+ inspect: async options => ({ ...session(), evidence: { ...evidence, targetId: options.targetId ?? A } }),
+});
+browserWideGuard.registerTool('write.web.browser.close', {}, async () => { await browserPending; return { content: [{ type: 'text', text: '{"ok":true}' }] }; });
+browserWideGuard.registerTool('write.web.page.click', {}, async () => ({ content: [{ type: 'text', text: '{"ok":true}' }] }));
+const activeBrowserClose = browserWideHandlers.get('write.web.browser.close')({ browserSession: 'visible', targetId: A });
+await new Promise(resolve => setImmediate(resolve));
+assert.equal(inspectVisibleOperationLease('visible', B).status, 'LEASE_STATE_UNAVAILABLE', 'Unknown target membership under browser-wide lease must fail closed');
+assert.equal(parse(await browserWideHandlers.get('write.web.page.click')({ browserSession: 'visible', targetId: B })).reason, 'VISIBLE_SESSION_BUSY', 'Browser-wide lease must deny independent target operations');
+releaseBrowser(); await activeBrowserClose;
+assert.equal(inspectVisibleOperationLease('visible', B).status, 'LEASE_FREE');
 // Closure is terminal: disappearance/relaunch must not turn a verified close into failure.
 let closePreOk=true;let closePostChecks=0;let closePid=evidence.browserPid;let closeCalls=0;
 const closeHandlers=new Map();
