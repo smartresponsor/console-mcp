@@ -29,6 +29,7 @@ Date: 2026-11-10 (America/Chicago). Evidence obtained using Ubuntu Gold native M
 - Fixture deployment preflight: `DEPLOY_PREFLIGHT_REGRESSION_PASS`.
 - Read-only RC validation (up to 2000 files) reported clean candidate and `rc_diagnostic_green`.
 - Full RC audit inventoried 681 files without truncation but returned `rc_diagnostic_blocked` / `validation_failed`: 7 of 8 checks passed, `smoke:local-codex` failed in this checkout. This check must not be silently reclassified as PASS; no external Codex work is authorized.
+- An explicit candidate-code validation profile was separately run via `tool/browser-release-code-gates.ps1`: build, schema validation, visible-session regressions, smoke, release-transaction fixtures, and deployment-preflight fixtures all passed (`CANDIDATE_CODE_GATES_GREEN_AUTH_NOT_TESTED`). This independent result is **not** `rc_diagnostic_green`, performs no live bearer authentication and authorizes no deployment. Source review confirmed the generic RC engine's `validationProfile` does not currently choose the command set: it runs a capped lexically sorted subset of generic scripts. Thus the full RC result still requires real authenticated smoke and remains blocked.
 
 ## Deployment controller facts
 
