@@ -56,6 +56,12 @@ The real integration-checkout acceptance was executed via the staged RC handler 
 
 This deliberately strict policy blocks a generic RC run when a checkout contains validation scripts whose execution has not been explicitly approved. The six reviewed commands are not a substitute for release transaction prepare/validate, runtime/browser continuity gates or live authenticated connector verification.
 
+## Current production binding audit (read-only)
+
+A dedicated `tool/browser-release-binding-audit.ps1` inspected the **currently loaded systemd BindReadOnlyPaths** and actual MainPID, not the historical transaction registry. At the observed checkpoint, service `console-mcp.service` was active with PID **616579** and release-tree SHA **ce5f69d6a6df97d2cf252dbab39b741e5b796873**. The integration candidate HEAD was **6040df628445c0fd4ebd8d0f4b57e7169d0c82a5**. These identities differ. The earlier transaction `22a58cb7542f477e9acc9fce4ada2e5d` was recorded as activated for an older SHA `c90633478e62be4632e4b176e6c96ced55ef3fff`; its historical checkpoint/rollback binding cannot authorize a new preparation.
+
+Separate read-only diagnostics on the protected pinned target returned `VISIBLE_TARGET_BOUND / VERIFIED` with repeated exact-window, PID and browser-instance continuity. The candidate's bearer preflight returned `BEARER_SOURCE_BLOCKED` (no configured credential source accessible to the unprivileged RC runner); unauthenticated and invalid-token endpoint probes returned HTTP 401. This does **not** constitute authenticated smoke. New prepare must independently bind current production generation, active release SHA, baseline native target and rollback identity; its transaction must be separately validated before any explicitly approved activation. No prepare/validate/activate operation occurred during this audit.
+
 ## Decision
 
 **NO-GO for production activation.** The protected live target achieved repeatable native proof at audit time; it must be revalidated during a new transaction. The full RC gate is blocked by an unavailable bearer credential source in the runner; real service-account OS-lock behavior and planned MCP session continuity remain unproven. No runtime mutation was requested or performed.
