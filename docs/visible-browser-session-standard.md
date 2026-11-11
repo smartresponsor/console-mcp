@@ -24,6 +24,12 @@ On gold, the installed browser service runs as console-mcp on Xvfb :99 with an i
 
 Build Console before deploying the Browser worker because the worker imports Console's canonical build. Validate both repository test suites and visible-session regressions. Deploy only through the existing controlled maintenance route after inspecting execution/lease pressure; never restart the browser to deploy this contract, reactivate stopped watchdogs, or claim production verification from a test worker. If service authorization is unavailable, report that deployment blocker and leave live workloads untouched. Windows native execution needs validation on an authorized Windows host before cross-platform GREEN.
 
+## Browser facade publication staging
+
+The integration candidate defines a **pure projection**, `src/engine/browser-facade-tools.ts`, of all 24 existing `read_.web.*` / `write.web.*` commands. Projection fails closed if any name is missing from the canonical tool catalog or from the ChatGPT-admitted set. The deterministic regression `tool/browser-facade-projection-regression.mjs` is part of `schema:validate`. Existing handlers, OAuth permissions, approval receipts, browser identity checks, and mutation controls remain authoritative.
+
+**No Browser facade HTTP route, OAuth resource, or separate ChatGPT connector is active yet.** This projection does not solve current client-side discovery by itself: the active Console registry advertises more tools than ChatGPT exposes. Next stage must review routing and read/write scope separation using the existing transport/release facade patterns, test real `tools/list` over the new endpoint without disrupting existing profiles, and only then consider a controlled release.
+
 Native API references: [CDP Browser window binding](https://chromedevtools.github.io/devtools-protocol/tot/Browser/#method-getWindowForTarget), [Microsoft OpenInputDesktop](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-openinputdesktop). OpenInputDesktop alone can succeed in a disconnected session, so WTS connection state is checked separately.
 
 ## Optional Linux cross-process browser leases (integration candidate)
