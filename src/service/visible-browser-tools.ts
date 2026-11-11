@@ -1,5 +1,6 @@
 import { resolveWebFailureReason } from "../Consumer/Web/WebFailureReason.js";
 import { assessBrowserAuthContinuity } from "./browser-auth-continuity.js";
+import { acquireVisibleProcessLease, type ProcessLease } from "./visible-browser-process-lock.js";
 import { lstatSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -259,7 +260,17 @@ export function enforceVisibleBrowserTools(server: McpServer, probes = { select:
           visibleOperations.add(lease);
           visibleOperationOwners.set(lease, { correlationId, tool: name, acquiredAt: Date.now() });
           visibleOperationTargets.set(lease, { scope: "visible", targetId: before.evidence.targetId, instanceKey, level });
+          let processLease: ProcessLease | undefined;
           try {
+            // Opt-in for a reviewed Linux rollout; failure is never an in-process fallback.
+            if (process.env.CONSOLE_MCP_VISIBLE_OS_LEASES === "required") {
+              processLease = await acquireVisibleProcessLease(instanceKey, level, before.evidence.targetId);
+              if (!processLease.ok) {
+                return blocked({ ...before, ok: false, status: "WEB_VISIBLE_SESSION_REQUIRED",
+                  reason: processLease.reason === "CROSS_PROCESS_LEASE_BUSY" ? "VISIBLE_SESSION_BUSY" : "VISIBLE_SESSION_LEASE_UNAVAILABLE",
+                  visibility_verified: false, user_interaction_ready: false });
+              }
+            }
             // Constrain downstream selection to the verified endpoint and target; do not allow port fallback.
             const port = Number(new URL(before.evidence.endpoint).port);
             const constrained = { ...input };
@@ -269,7 +280,17 @@ export function enforceVisibleBrowserTools(server: McpServer, probes = { select:
             }
             if ("ports" in input) constrained.ports = [port];
             if ("targetId" in input) constrained.targetId = before.evidence.targetId;
+            if (processLease?.ok && !processLease.isHeld()) {
+              return blocked({ ...before, ok: false, status: "WEB_VISIBLE_SESSION_REQUIRED",
+                reason: "VISIBLE_SESSION_LEASE_UNAVAILABLE", visibility_verified: false, user_interaction_ready: false });
+            }
             const response = await handler(constrained, ...args.slice(1));
+            if (processLease?.ok && !processLease.isHeld()) {
+              return { content: [{ type: "text", text: JSON.stringify({
+                ok: false, status: "WEB_VISIBLE_SESSION_LEASE_LOST", outcome_unknown: true,
+                mutation_attempted: name.startsWith("write."), automatic_retry_allowed: false,
+              }) }], isError: true };
+            }
             let verifiedResult = false;
             for (const item of response.content ?? []) {
               if (item.type !== "text") continue;
@@ -307,6 +328,12 @@ export function enforceVisibleBrowserTools(server: McpServer, probes = { select:
               if (name === "write.web.browser.bind" && body.ok === true && after.ok)
                 bindings.set(bindingKey, { ...after.evidence });
             }
+            if (processLease?.ok && !processLease.isHeld()) {
+              return { content: [{ type: "text", text: JSON.stringify({
+                ok: false, status: "WEB_VISIBLE_SESSION_LEASE_LOST", outcome_unknown: true,
+                mutation_attempted: name.startsWith("write."), automatic_retry_allowed: false,
+              }) }], isError: true };
+            }
             if (!verifiedResult) return blocked({ ...before, ok: false, status: "WEB_VISIBLE_SESSION_REQUIRED", reason: "POST_OPERATION_VISIBILITY_UNKNOWN", visibility_verified: false, user_interaction_ready: false }, true);
             if (secretFill) {
               const success = !response.isError && (response.content ?? []).some((item: any) => {
@@ -317,7 +344,12 @@ export function enforceVisibleBrowserTools(server: McpServer, probes = { select:
                 outcome_unknown: !success, local_cleanup_required: true, automatic_retry_allowed: false }) }], isError: !success };
             }
             return response;
-          } finally { visibleOperationOwners.delete(lease); visibleOperationTargets.delete(lease); visibleOperations.delete(lease); }
+          } finally {
+            if (processLease?.ok) await processLease.release();
+            visibleOperationOwners.delete(lease);
+            visibleOperationTargets.delete(lease);
+            visibleOperations.delete(lease);
+          }
         };
         return (target.registerTool as any).call(target, name, config, guarded);
       };
