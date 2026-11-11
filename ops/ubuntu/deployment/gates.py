@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 import hashlib,json,os,pathlib,re,socket,subprocess,sys,time,urllib.request,runpy
 STORE_SELECTOR = runpy.run_path(str(pathlib.Path(__file__).with_name('release-store-selector.py')))['store']
+VERIFY_SANDBOX_AUTH = runpy.run_path(str(pathlib.Path(__file__).with_name('sandbox-auth-evidence.py')), run_name='sandbox_auth_gate')['verify']
 B=pathlib.Path('/opt/console-mcp-deploy');L=pathlib.Path('/home/alex/smartresponse/mcp/console-mcp')
 def show(unit,prop):return subprocess.check_output(['/usr/bin/systemctl','show',unit,'--value','-p',prop],text=True).strip()
 def env(pid):return dict(x.split('=',1) for x in pathlib.Path(f'/proc/{pid}/environ').read_bytes().decode().split('\0') if '=' in x)
@@ -141,13 +142,21 @@ def main():
    else:
     for f in saved.glob('*.conf'):assert f.read_bytes()==(current/f.name).read_bytes(),'override drift'
   assert (B/'checkpoints'/reg['checkpoint']/'environment').read_bytes()==pathlib.Path('/etc/console-mcp/console-mcp.env').read_bytes(),'environment drift'
+  rollback_manifest=json.loads((STORE_SELECTOR(B)/reg['rollback']/'release.json').read_text())
+  assert rollback_manifest['sourceCommit']==reg['rollback'],'rollback sealed source mismatch'
   rollback_proof=json.loads((B/'rollback-sandbox-result.json').read_text())
-  assert rollback_proof['passed'] and rollback_proof['rollback']==reg['rollback'],'rollback sandbox identity mismatch'
-  assert rollback_proof.get('authenticatedMcpSmoke') is True and type(rollback_proof.get('advertisedToolCount')) is int and rollback_proof['advertisedToolCount']>=3,'rollback authenticated MCP proof missing'
+  VERIFY_SANDBOX_AUTH(rollback_proof, role='rollback', release_sha=reg['sourceSHA'],
+   release_id=reg['rollback'], registry_fingerprint=reg['rollbackRegistryFingerprint'],
+   expected_build=rollback_manifest['buildFingerprint'], now=time.time())
   assert pid==reg['oldPid'],'incumbent PID changed'
   h=rpc(pid,3334,'read_.system.console.health');assert h['ok'] and h['pid']==pid
-  assert (B/'sandbox-result.json').exists();s=json.loads((B/'sandbox-result.json').read_text());assert s['candidate']==reg['candidate'] and s['sourceSHA']==reg['sourceSHA'] and s['passed'] and time.time()-s['at']<600,'sandbox proof stale'
-  assert s.get('authenticatedMcpSmoke') is True and type(s.get('advertisedToolCount')) is int and s['advertisedToolCount']>=3,'candidate authenticated MCP proof missing'
+  assert (B/'sandbox-result.json').exists(),'candidate sandbox proof missing'
+  s=json.loads((B/'sandbox-result.json').read_text())
+  candidate_manifest=json.loads((STORE_SELECTOR(B)/reg['candidate']/'release.json').read_text())
+  assert candidate_manifest['sourceCommit']==reg['sourceSHA'],'candidate sealed source mismatch'
+  VERIFY_SANDBOX_AUTH(s, role='candidate', release_sha=reg['sourceSHA'],
+   release_id=reg['candidate'], registry_fingerprint=s.get('registryFingerprint'),
+   expected_build=candidate_manifest['buildFingerprint'], now=time.time())
   # Refresh the actual service sandbox: native visibility and independent inert lease test.
   subprocess.run(['/usr/bin/systemctl','restart','console-mcp-candidate-check.service'],check=True,timeout=60,stdout=subprocess.DEVNULL)
   assert show('console-mcp-candidate-check.service','ActiveState')=='active'

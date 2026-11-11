@@ -67,4 +67,27 @@ for cursor in (False,True):
  assert all(req.get_header("Authorization")=="Bearer fixture-secret-not-real" for req in opener.requests)
  assert all(req.full_url=="http://127.0.0.1:3334/mcp" for req in opener.requests)
  assert all(b"fixture-secret-not-real" not in req.data for req in opener.requests)
-print(json.dumps({"status":"ROOT_AUTHENTICATED_MCP_SMOKE_FIXTURE_GREEN","rootRequired":True,"fixtureOnly":True,"validatedToolCatalog":True,"cursorFailsClosed":True,"bearerInHeaderOnly":True,"secretRead":False,"liveMcpContact":False}))
+verify_receipt=gates["VERIFY_SANDBOX_AUTH"]
+baseline={"passed":True,"authenticatedMcpSmoke":True,"sourceSHA":"candidate-sha","candidate":"candidate-sha","registryFingerprint":"reg-fp","buildFingerprint":"sealed-build","advertisedToolCount":317,"pid":1234,"at":1000.0}
+params={"role":"candidate","release_sha":"candidate-sha","release_id":"candidate-sha","registry_fingerprint":"reg-fp","expected_build":"sealed-build","now":1001.0}
+assert verify_receipt(baseline,**params) is True
+for field,bad in (("passed",False),("authenticatedMcpSmoke",False),("sourceSHA","other"),("candidate","other"),("registryFingerprint","other"),("buildFingerprint","other"),("advertisedToolCount",0),("advertisedToolCount",True),("pid",0),("at",0),("at",2000)):
+ altered=dict(baseline);altered[field]=bad
+ try:verify_receipt(altered,**params)
+ except RuntimeError:pass
+ else:raise AssertionError(f"Tampered receipt accepted: {field}={bad}")
+for stale_time in (1600.0,999.0):
+ try:verify_receipt(baseline,**{**params,"now":stale_time})
+ except RuntimeError:pass
+ else:raise AssertionError("Out-of-window receipt accepted")
+rollback={**baseline,"rollback":"old-release"}
+rollback.pop("candidate")
+rollback_params={**params,"role":"rollback","release_id":"old-release"}
+assert verify_receipt(rollback,**rollback_params) is True
+for changed in ({"sourceSHA":"different-candidate"},{"rollback":"another-rollback"},{"registryFingerprint":"previous-registry"}):
+ altered={**rollback,**changed}
+ try:verify_receipt(altered,**rollback_params)
+ except RuntimeError:pass
+ else:raise AssertionError(f"Stale rollback receipt accepted: {changed}")
+
+print(json.dumps({"status":"ROOT_AUTHENTICATED_MCP_SMOKE_FIXTURE_GREEN","rootRequired":True,"fixtureOnly":True,"validatedToolCatalog":True,"cursorFailsClosed":True,"receiptReplayBlocked":True,"bearerInHeaderOnly":True,"secretRead":False,"liveMcpContact":False}))
