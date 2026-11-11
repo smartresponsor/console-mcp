@@ -19,7 +19,11 @@ try{
  }
  const code=await invoke("read_.release.rc.validate","node_package");
  assert.ok(code.readiness,JSON.stringify({error:code.error,keys:Object.keys(code)}));
- assert.equal(code.readiness.status,"rc_diagnostic_green",JSON.stringify(code.error??code.readiness));
+ assert.equal(code.readiness.status,"rc_diagnostic_blocked",JSON.stringify(code.error??code.readiness));
+ assert.ok(code.readiness.blockers.includes("rc_script_admission_review_required"));
+ assert.ok(code.validation_results.admission_review_required.includes("npm:check:a"));
+ assert.ok(code.validation_results.admission_review_required.includes("npm:build"));
+ assert.equal(code.validation_results.command_count,0);
  assert.equal(code.readiness.full_release_authorized,false);
  assert.ok(code.readiness.warnings.includes("external_authentication_not_validated"));
  assert.ok(code.validation_results.external_authentication_required.includes("npm:smoke:local-codex"));
@@ -32,7 +36,9 @@ try{
  const auto=await invoke("read_.release.rc.full","auto");
  assert.equal(auto.readiness.status,"rc_diagnostic_blocked");
  assert.ok(auto.readiness.blockers.includes("external_authentication_not_validated"));
- assert.equal(auto.validation_results.command_count,8);
+ assert.equal(auto.validation_results.command_count,0);
+ assert.ok(auto.readiness.blockers.includes("rc_script_admission_review_required"));
+ assert.ok(auto.validation_results.admission_review_required.includes("npm:check:g"));
  assert.ok(!auto.validation_results.commands.some(c=>c.label==="npm:smoke:local-codex"));
- console.log(JSON.stringify({status:"RC_VALIDATION_PROFILE_LIVE_CONTRACT_GREEN",codeScopeGreen:true,fullBlockedWithoutAuth:true,autoLimitCannotHideAuth:true,fixtureOnly:true,secretRead:false,codexRun:false}));
+ console.log(JSON.stringify({status:"RC_VALIDATION_PROFILE_LIVE_CONTRACT_GREEN",codeScopeGreen:false,unreviewedScriptsBlocked:true,fullBlockedWithoutAuth:true,autoLimitCannotHideAuth:true,fixtureOnly:true,secretRead:false,codexRun:false}));
 }finally{await rm(root,{recursive:true,force:true});}

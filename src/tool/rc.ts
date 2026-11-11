@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { selectRcValidationScript, rcExternalAuthenticationBlocker, isRcExternalAuthenticationScript } from "./rc-validation-scope.js";
+import { rcScriptAdmission, rcScriptEligible } from "./rc-script-admission.js";
 import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -175,6 +176,7 @@ type ValidationInventory = {
   package_json: boolean;
   composer_scripts: string[];
   package_scripts: string[];
+  package_script_definitions: Record<string, string>;
   suggested_checks: string[];
 };
 
@@ -211,6 +213,7 @@ type ValidationProfileResult = {
   ok: boolean;
   validation_scope: RcValidationProfile;
   external_authentication_required: string[];
+  admission_review_required: string[];
   command_count: number;
   commands: ValidationCommandResult[];
   classifications: Record<ValidationCommandStatus, number>;
@@ -693,6 +696,8 @@ async function detectValidation(workspace: string): Promise<ValidationInventory>
   const packageJson = await readJsonObject(path.join(workspace, "package.json"));
   const composerScripts = objectKeys(composer?.scripts);
   const packageScripts = objectKeys(packageJson?.scripts);
+  const packageDefinitions = packageJson?.scripts && typeof packageJson.scripts === "object" && !Array.isArray(packageJson.scripts)
+    ? packageJson.scripts as Record<string, unknown> : {};
   const suggestedChecks = new Set<string>();
 
   if (composer) {
@@ -714,12 +719,17 @@ async function detectValidation(workspace: string): Promise<ValidationInventory>
     package_json: packageJson !== null,
     composer_scripts: composerScripts,
     package_scripts: packageScripts,
+    package_script_definitions: Object.fromEntries(Object.entries(packageDefinitions).filter((item): item is [string, string] => typeof item[1] === "string")),
     suggested_checks: Array.from(suggestedChecks),
   };
 }
 
 async function runValidationProfile(workspace: string, validation: ValidationInventory, timeoutMs: number, commandLimit: number, profile: RcValidationProfile): Promise<ValidationProfileResult> {
   const commands: ValidationCommandResult[] = [];
+  const admissionReviewRequired = [
+    ...validation.composer_scripts.filter(script => rcScriptEligible("composer", script) && selectRcValidationScript(profile, "composer", script).run).map(script => `composer:${script}`),
+    ...validation.package_scripts.filter(script => rcScriptEligible("npm", script) && !isRcExternalAuthenticationScript(script) && selectRcValidationScript(profile, "npm", script).run && rcScriptAdmission("npm", script, validation.package_script_definitions[script]) !== "admitted").map(script => `npm:${script}`),
+  ];
   const externalAuthenticationChecks = [
     ...validation.composer_scripts.filter(isRcExternalAuthenticationScript).map(script => `composer:${script}`),
     ...validation.package_scripts.filter(isRcExternalAuthenticationScript).map(script => `npm:${script}`),
@@ -753,19 +763,17 @@ async function runValidationProfile(workspace: string, validation: ValidationInv
   }
   for (const script of validation.composer_scripts) {
     if (commands.length >= commandLimit) break;
-    if (/fix|write|reset|drop|delete|migrate|load|seed|fixture|install|update|deploy/i.test(script)) continue;
-    if (/^(test|test:|lint|lint:|analyse|analyze|check|check:|phpstan|stan|canon|canon:|owner:canon:enforce|pipeline:local:full|gating:|ai-review:|inspect:|smoke|smoke:)/i.test(script)) {
+    if (rcScriptEligible("composer", script)) {
       const selection = selectRcValidationScript(profile, "composer", script);
-      if (!selection.run) continue;
+      if (!selection.run || rcScriptAdmission("composer", script) !== "admitted") continue;
       await run(`composer:${script}`, "composer", ["run-script", script]);
     }
   }
   for (const script of validation.package_scripts) {
     if (commands.length >= commandLimit) break;
-    if (/fix|write|deploy|start|restart|serve|watch|dev/i.test(script)) continue;
-    if (/^(test|test:|typecheck|ui:check|build|lint|lint:|check|check:|smoke|smoke:)/i.test(script)) {
+    if (rcScriptEligible("npm", script)) {
       const selection = selectRcValidationScript(profile, "npm", script);
-      if (!selection.run) continue;
+      if (!selection.run || isRcExternalAuthenticationScript(script) || rcScriptAdmission("npm", script, validation.package_script_definitions[script]) !== "admitted") continue;
       await run(`npm:${script}`, "npm", ["run", script]);
     }
   }
@@ -783,6 +791,7 @@ async function runValidationProfile(workspace: string, validation: ValidationInv
     ok: commands.every((command) => command.ok),
     validation_scope: profile,
     external_authentication_required: externalAuthenticationRequired,
+    admission_review_required: admissionReviewRequired,
     command_count: commands.length,
     commands,
     classifications,
@@ -899,6 +908,7 @@ function buildReadiness(
     warnings.push("inventory_truncated");
   }
   if (validationResults !== null) {
+    if (validationResults.admission_review_required.length > 0) blockers.push("rc_script_admission_review_required");
     if (validationResults.external_authentication_required.length > 0) {
       warnings.push("external_authentication_not_validated");
       const authBlocker = rcExternalAuthenticationBlocker(mode, runEnvelope.validation_profile, validationResults.external_authentication_required);
@@ -916,6 +926,7 @@ function buildReadiness(
     status: blockers.length === 0 ? "rc_diagnostic_green" : "rc_diagnostic_blocked",
     validation_scope: runEnvelope.validation_profile,
     external_authentication_required: validationResults?.external_authentication_required ?? [],
+    admission_review_required: validationResults?.admission_review_required ?? [],
     full_release_authorized: false,
     blockers,
     warnings,
