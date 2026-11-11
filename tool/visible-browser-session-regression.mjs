@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { acquireVisibleProcessLease } from '../dist/service/visible-browser-process-lock.js';
 import { assertVisibleWorkerContract } from './visible-worker-contract.mjs';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
@@ -99,6 +103,13 @@ evidence.targetId = originalTargetId;
 // Two targets on the same browser instance can run in parallel; browser-wide
 // mutations must wait until *all* target leases have been released.
 const A = 'A'.repeat(32), B = 'B'.repeat(32);
+const previousOsLeaseMode = process.env.CONSOLE_MCP_VISIBLE_OS_LEASES;
+const previousOsLeaseRoot = process.env.CONSOLE_MCP_VISIBLE_LEASE_ROOT;
+const osLeaseTestRoot = process.platform === 'linux' ? mkdtempSync(join(tmpdir(), 'cmcp-lease-integration-')) : null;
+if (osLeaseTestRoot) {
+ process.env.CONSOLE_MCP_VISIBLE_OS_LEASES = 'required';
+ process.env.CONSOLE_MCP_VISIBLE_LEASE_ROOT = osLeaseTestRoot;
+}
 const parallelHandlers = new Map();
 const parallelGuard = enforceVisibleBrowserTools({ registerTool(n, _c, h) { parallelHandlers.set(n, h); } }, {
  select: async (_ports, id) => ({ ...session(), evidence: { ...evidence, targetId: id ?? A } }),
@@ -143,6 +154,20 @@ assert.equal(inspectVisibleOperationLease('visible', B).status, 'LEASE_STATE_UNA
 assert.equal(parse(await browserWideHandlers.get('write.web.page.click')({ browserSession: 'visible', targetId: B })).reason, 'VISIBLE_SESSION_BUSY', 'Browser-wide lease must deny independent target operations');
 releaseBrowser(); await activeBrowserClose;
 assert.equal(inspectVisibleOperationLease('visible', B).status, 'LEASE_FREE');
+if (osLeaseTestRoot) {
+ process.env.CONSOLE_MCP_VISIBLE_LEASE_ROOT = 'relative/insecure/lease-root';
+ try {
+  const denied = parse(await parallelHandlers.get('write.web.page.click')({ browserSession: 'visible', targetId: A }));
+  assert.equal(denied.reason, 'VISIBLE_SESSION_LEASE_UNAVAILABLE', 'OS-lock failure must deny the browser handler rather than silently fall back');
+ } finally { process.env.CONSOLE_MCP_VISIBLE_LEASE_ROOT = osLeaseTestRoot; }
+}
+if (osLeaseTestRoot) {
+ if (previousOsLeaseMode === undefined) delete process.env.CONSOLE_MCP_VISIBLE_OS_LEASES;
+ else process.env.CONSOLE_MCP_VISIBLE_OS_LEASES = previousOsLeaseMode;
+ if (previousOsLeaseRoot === undefined) delete process.env.CONSOLE_MCP_VISIBLE_LEASE_ROOT;
+ else process.env.CONSOLE_MCP_VISIBLE_LEASE_ROOT = previousOsLeaseRoot;
+ rmSync(osLeaseTestRoot, { recursive: true, force: true });
+}
 // Closure is terminal: disappearance/relaunch must not turn a verified close into failure.
 let closePreOk=true;let closePostChecks=0;let closePid=evidence.browserPid;let closeCalls=0;
 const closeHandlers=new Map();
@@ -189,6 +214,78 @@ if (worker !== null) {
   assert.match(worker,/RECOVERY_REQUIRES_CONSOLE_ORCHESTRATION/);
   assert.doesNotMatch(worker,/cdpBrowser\.newContext/,'Visible attachment cannot create a competing context');
   assert.match(worker,/requireApprovalForSubmit/);assert.match(worker,/consumeApprovalReceipt/);
+}
+if (process.platform === 'linux') {
+ const root = mkdtempSync(join(tmpdir(), 'cmcp-lease-fixture-'));
+ const previous = process.env.CONSOLE_MCP_VISIBLE_LEASE_ROOT;
+ process.env.CONSOLE_MCP_VISIBLE_LEASE_ROOT = root;
+ try {
+   const instance = 'fixture-instance-with-identical-identity';
+   const firstTarget = await acquireVisibleProcessLease(instance, 'target', 'A'.repeat(32));
+   assert.equal(firstTarget.ok, true, 'First OS-level target lock must be acquired');
+   const independent = await acquireVisibleProcessLease(instance, 'target', 'B'.repeat(32));
+   assert.equal(independent.ok, true, 'Separate target locks can be held by independent helper processes');
+   const sameTarget = await acquireVisibleProcessLease(instance, 'target', 'A'.repeat(32));
+   assert.equal(sameTarget.ok, false);
+   assert.equal(sameTarget.reason, 'CROSS_PROCESS_LEASE_BUSY');
+   const browserBlocked = await acquireVisibleProcessLease(instance, 'browser', null);
+   assert.equal(browserBlocked.ok, false);
+   assert.equal(browserBlocked.reason, 'CROSS_PROCESS_LEASE_BUSY');
+   await firstTarget.release();
+   const stillBlocked = await acquireVisibleProcessLease(instance, 'browser', null);
+   assert.equal(stillBlocked.reason, 'CROSS_PROCESS_LEASE_BUSY');
+   await independent.release();
+   const browser = await acquireVisibleProcessLease(instance, 'browser', null);
+   assert.equal(browser.ok, true);
+   const blockedTarget = await acquireVisibleProcessLease(instance, 'target', 'B'.repeat(32));
+   assert.equal(blockedTarget.reason, 'CROSS_PROCESS_LEASE_BUSY');
+   await browser.release();
+   const recovered = await acquireVisibleProcessLease(instance, 'target', 'A'.repeat(32));
+   assert.equal(recovered.ok, true);
+   await recovered.release();
+   // A killed Node owner closes the helper's stdin, so OS locks must be
+   // released without deleting or guessing stale lock files.
+   const ownerScript = `import { acquireVisibleProcessLease } from './dist/service/visible-browser-process-lock.js';
+const lock = await acquireVisibleProcessLease('crash-fixture','target','C'.repeat(32));
+if (!lock.ok) process.exit(2);
+process.stdout.write('HELD\\n');
+setInterval(() => {}, 1000);`;
+   const owner = spawn(process.execPath, ['--input-type=module', '-e', ownerScript], {
+     cwd: process.cwd(), env: { ...process.env, CONSOLE_MCP_VISIBLE_LEASE_ROOT: root },
+     stdio: ['ignore', 'pipe', 'pipe'],
+   });
+   await new Promise((resolve, reject) => {
+     let output = '';
+     const watchdog = setTimeout(() => { owner.kill('SIGKILL'); reject(Error('Lease owner readiness timeout')); }, 5000);
+     owner.stdout.on('data', chunk => {
+       output += String(chunk);
+       if (output.includes('HELD\n')) { clearTimeout(watchdog); resolve(); }
+     });
+     owner.once('error', error => { clearTimeout(watchdog); reject(error); });
+     owner.once('close', code => { clearTimeout(watchdog); reject(Error('Lease owner exited before readiness: ' + code)); });
+   });
+   assert.equal((await acquireVisibleProcessLease('crash-fixture','target','C'.repeat(32))).reason,'CROSS_PROCESS_LEASE_BUSY');
+   owner.kill('SIGKILL');
+   await once(owner, 'close');
+   let recoveredAfterCrash;
+   for (let attempt = 0; attempt < 20; attempt++) {
+     recoveredAfterCrash = await acquireVisibleProcessLease('crash-fixture','target','C'.repeat(32));
+     if (recoveredAfterCrash.ok) break;
+     await new Promise(resolve => setTimeout(resolve, 25));
+   }
+   assert.equal(recoveredAfterCrash?.ok, true, 'Owner crash must release helper lock by stdin EOF');
+   await recoveredAfterCrash.release();
+   const savedRoot = process.env.CONSOLE_MCP_VISIBLE_LEASE_ROOT;
+   process.env.CONSOLE_MCP_VISIBLE_LEASE_ROOT = 'relative/insecure/lease-root';
+   try {
+     const unavailable = await acquireVisibleProcessLease('fixture','target','D'.repeat(32));
+     assert.equal(unavailable.reason, 'CROSS_PROCESS_LEASE_UNAVAILABLE');
+   } finally { process.env.CONSOLE_MCP_VISIBLE_LEASE_ROOT = savedRoot; }
+ } finally {
+   if (previous === undefined) delete process.env.CONSOLE_MCP_VISIBLE_LEASE_ROOT;
+   else process.env.CONSOLE_MCP_VISIBLE_LEASE_ROOT = previous;
+   rmSync(root, { recursive: true, force: true });
+ }
 }
 for (const test of ['windows-native-session-regression.mjs','windows-cdp-readiness-regression.mjs','windows-foreground-regression.mjs','windows-passive-status-regression.mjs']) {
  const run=spawnSync(process.execPath,[`tool/${test}`],{cwd:process.cwd(),encoding:'utf8',timeout:20000});
