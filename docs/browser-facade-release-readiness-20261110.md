@@ -1,0 +1,50 @@
+# Browser facade and lease release-readiness checkpoint
+
+Date: 2026-11-10 (America/Chicago). Evidence obtained using Ubuntu Gold native MCP read-only diagnostics and fixture-only tests.
+
+## Candidate and strict boundary
+
+- Integration branch: `integration/browser-lease-auth-141-181-20261110`.
+- Candidate HEAD at audit: `523f76ed5b3f8adf9459e1e9f777012842c76347`.
+- Browser facade is opt-in and disabled by default. No production endpoint activation or consumer connection was performed.
+- No push, master merge, production restart, or deployment was performed by this audit.
+- The candidate has a read/write OAuth Browser facade with exactly 24 admitted Web tools, including process-local `read_.web.session.lease.status`.
+- When enabled, `/browser/mcp` currently requires OAuth write scope even for `tools/list` and read-only operations. Scope UX/review is outstanding.
+
+## Runtime observations (not release authorization)
+
+- Console MCP PID observed: `616579`; active canonical server registry: 315 tools, while this ChatGPT Ubuntu MCP connection exposes 256. Candidate lease diagnostic is not in the active server registry.
+- Active health build fingerprint observed: `16741a34f079d85e`; registry fingerprint: `52d7009f382dde7f`. These do not establish the active source commit SHA or sealed deployment generation.
+- CDP: two responsive supervised endpoints; 24 page targets total (23 visible-session inventory targets). CDP availability is not native GUI proof.
+- Visible-session inventory reports `visibility_verified=false` and `user_interaction_ready=false`. This is a **hard no-go** for native-preserving prepare unless independent exact-target proof succeeds at transaction time.
+- Historical transaction `22a58cb7542f477e9acc9fce4ada2e5d` was activated for SHA `c90633478e62be4632e4b176e6c96ced55ef3fff`, PID after cutover `214919`; it does **not** attest current PID `616579`. Its rollback checkpoint must not be reused.
+
+## Evidence produced
+
+- Isolated Browser OAuth HTTP test: `BROWSER_FACADE_HTTP_GREEN`; 24 `tools/list` items, exact lease `tools/call`, write-scoped OAuth, disallowed non-Web tool, original canonical MCP parity.
+- Fixture release transaction tests: `RELEASE_TRANSACTION_MCP_CONTRACT_GREEN`; `RELEASE_BROKER_ASYNC_AND_SEALED_PREPARE_FIXTURE_GREEN`.
+- Fixture deployment preflight: `DEPLOY_PREFLIGHT_REGRESSION_PASS`.
+- Read-only RC validation (up to 2000 files) reported clean candidate and `rc_diagnostic_green`.
+- Full RC audit inventoried 681 files without truncation but returned `rc_diagnostic_blocked` / `validation_failed`: 7 of 8 checks passed, `smoke:local-codex` failed in this checkout. This check must not be silently reclassified as PASS; no external Codex work is authorized.
+
+## Deployment controller facts
+
+- `prepare.py` demands an exact 40-char SHA, immutable sealed source and current production source identity, a protected rollback checkpoint, queue quiescence, browser process/target baseline, and exact native visibility proof.
+- `validate` checks both isolated rollback and candidate deployments and revalidates process/target continuity. A changed production PID, registry fingerprint, native window baseline, or target invalidates the preparation.
+- `deploy.py` activation invokes a **systemd restart of the Console MCP unit**. It is not a zero-restart rollout and may interrupt existing MCP HTTP sessions. Browser/worker continuity is separately gated, not guaranteed by this audit.
+- The old transaction receipt is historical evidence, not a current cutover binding. A new prepare/validate transaction must generate a fresh identity and rollback checkpoint; activation/rollback must use that exact transaction ID.
+
+## Additional blockers and acceptance gates
+
+1. **Current native target proof:** identify and verify exact preserved target, native session/window and stable browser/worker process inventory, without relaunching Edge or changing CDP bindings.
+2. **Service UID coordination:** candidate OS-backed `flock` uses a per-UID private lock root by default. Verify all actual contenders share a trusted lock namespace and compatible UID/permissions, or keep the mode disabled. Different UIDs / hosts are not coordinated by default.
+3. **Lease-loss behavior:** test helper death during pre/post verification and a real-but-inert handler at the service account boundary. Do not treat `LEASE_FREE` as cross-process proof; it reports `local_process`.
+4. **OAuth access review:** Browser facade's write-scope requirement is intentional, yet must be approved for read-only clients before registering a separate connector.
+5. **Full RC diagnostic:** triage local-Codex smoke failure independently, without executing Codex or bypassing the failed gate; ensure release-specific checks pass on the sealed candidate.
+6. **Transactional staging:** create a new immutable artifact only after approved publication plan; check queue quiescence, controller/registry drift and exact rollback identity. Prepare/validate cannot be called against a guessed current state.
+7. **Deployment authorization:** require separate approval for activation because it restarts the Console MCP unit. Verify post-cutover MCP registry/facade `tools/list`, OAuth, browser PID/CDP targets, rollback receipt, session reconnect behavior and process isolation. Any mismatch -> fail closed / broker-controlled rollback.
+
+## Decision
+
+**NO-GO for production activation.** Candidate-level browser facade and transaction fixture tests are green, but native visibility proof, real service-account OS-lock behavior, full RC gate, and planned session continuity are not established. No runtime mutation was requested or performed.
+
