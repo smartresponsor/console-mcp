@@ -1,6 +1,12 @@
 {
   "defaultTimeoutMs": 120000,
   "checks": {
+    "console_browser_facade_http_regression": {
+      "command": "node",
+      "args": ["tool/browser-facade-http-regression.mjs"],
+      "cwdMode": "workspaceRoot",
+      "timeoutMs": 60000
+    },
     "console_visible_session_regression": {
       "command": "npm",
       "args": ["run", "test:visible-session"],
