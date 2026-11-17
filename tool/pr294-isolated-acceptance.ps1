@@ -5,7 +5,7 @@ $env:TMPDIR = '/tmp'
 $env:TEMP = '/tmp'
 $env:TMP = '/tmp'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$expectedHead = '58f5ac887e1ef9ed3b84c829fb8713e2cff887c1'
+$expectedHead = '0be679619ae90ca300f3215050b2bca4f0821ead'
 $head = (& git -C $repo rev-parse HEAD).Trim()
 if ($LASTEXITCODE -ne 0 -or $head -ne $expectedHead) { throw "Unexpected baseline HEAD: $head" }
 $branch = (& git -C $repo branch --show-current).Trim()
