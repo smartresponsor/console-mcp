@@ -5,9 +5,10 @@ $env:TMPDIR = '/tmp'
 $env:TEMP = '/tmp'
 $env:TMP = '/tmp'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$expectedHead = '0be679619ae90ca300f3215050b2bca4f0821ead'
+$expectedParent = 'eb17f954ff1dadb456d20f7e4552f6b10d743501'
 $head = (& git -C $repo rev-parse HEAD).Trim()
-if ($LASTEXITCODE -ne 0 -or $head -ne $expectedHead) { throw "Unexpected baseline HEAD: $head" }
+$parent = (& git -C $repo rev-parse HEAD^).Trim()
+if ($LASTEXITCODE -ne 0 -or $parent -ne $expectedParent) { throw "Unexpected acceptance commit parent: $parent (HEAD: $head)" }
 $branch = (& git -C $repo branch --show-current).Trim()
 if ($branch -ne 'checkpoint/pr294-cas-path-multiprocess-lease-20261116') { throw "Unexpected branch: $branch" }
 & git -C $repo diff --check
