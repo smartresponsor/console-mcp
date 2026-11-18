@@ -8,11 +8,11 @@
 - v2 checkpoint and deployment generation: `20261118T232650Z-cb828820075b4e83a3aee5d4a8135f73`.
 - Original production PID: `715459`; rollbackRegistryFingerprint: `ae1c71fbc164d650`.
 - Root-owned broker transaction record `broker-transactions/ac6f051650b54f6bb1b37f272323788d.json` is re-read and verified at both inspect and locked apply. State must remain `prepared`.
-- Helper SHA256 `02186d652129c1ac6d107f5f2ab58425af1f2ef45cb81d87b6b2f6874dbeca0c`. Unit/adversarial fixtures and unprivileged UID rejection PASS.
+- Helper SHA256 `c96a4532113f9478e4f62f679572de41b35cd35bdd12a54936baf07dbcc26978`. Unit/adversarial fixtures and unprivileged UID rejection PASS.
 
 ## Security
 - Reviewed helper installs under `/opt/console-mcp-deploy/stage10-authorize-v2-validate.py` root:root mode 0700. Never invoke user-owned helper with sudo directly.
-- Root-only `--inspect` attests source SHA/tree/clean worktree, sealed candidate+rollback, registry exact checkpoint/PID/fingerprint and production bindings, exact root-owned durable v2 prepared transaction evidence, current policy CAS generation and foreign lease.
+- Root-only `--inspect` attests exact source SHA/tree/clean worktree and requires candidate to be ancestor of current `origin/master` (forward movement allowed; rewritten/diverged history fails closed), sealed candidate+rollback, registry exact checkpoint/PID/fingerprint and production bindings, exact root-owned durable v2 prepared transaction evidence, current policy CAS generation and foreign lease. Local `master` is not modified or used as an authority.
 - `--apply --expected-generation` locks protected policy; fresh reattestation, CAS with root-only original-byte backup, atomic mode 0600 policy replacement, lease 1800 s, only `enabledOperations=["validate"]` (no prepare/activate/rollback).
 - Active foreign lease (`stage10-v2-exact-sha-prepare`) must expire naturally; never override or bypass.
 - Browser and sandbox gates run only as part of separately authorized v2 validate. Those isolated validation units may start/restart; production service must not restart.
@@ -22,7 +22,7 @@
 ```bash
 src=/home/alex/smartresponse/mcp/.worktrees/.worktrees/stage10-v2-validate-auth-20261118/ops/ubuntu/deployment/stage10-authorize-v2-validate.py
 dst=/opt/console-mcp-deploy/stage10-authorize-v2-validate.py
-expected=02186d652129c1ac6d107f5f2ab58425af1f2ef45cb81d87b6b2f6874dbeca0c
+expected=c96a4532113f9478e4f62f679572de41b35cd35bdd12a54936baf07dbcc26978
 printf '%s  %s\n' "$expected" "$src" | sha256sum -c - &&
 sudo install -o root -g root -m 0700 "$src" "$dst" &&
 printf '%s  %s\n' "$expected" "$dst" | sudo sha256sum -c - &&

@@ -167,3 +167,43 @@ finally:
     mod.BASE = original_base
     mod.require_dir = original_require_dir
     mod.open_trusted = original_open_trusted
+
+# Regression: moving origin/master must not break a pinned, clean release,
+# but unrelated/rewritten history or a changed source SHA must fail closed.
+old_git = mod.git
+old_source = mod.SOURCE
+try:
+    mod.SOURCE = Path("/home/alex/smartresponse/mcp/.worktrees/.worktrees/stage08-immutable-eb5e-20261118")
+    def ancestry_git(*args):
+        key = tuple(args)
+        if key == ("rev-parse", "HEAD"): return mod.SHA
+        if key == ("rev-parse", "HEAD^{tree}"): return mod.TREE
+        if key == ("rev-parse", "--verify", "refs/remotes/origin/master"): return "a" * 40
+        if key == ("merge-base", "--is-ancestor", mod.SHA, "a" * 40): return ""
+        if key == ("status", "--porcelain=v1", "--untracked-files=normal"): return ""
+        raise AssertionError("unexpected git args: " + repr(key))
+    mod.git = ancestry_git
+    assert mod.source_attestation()["sha"] == mod.SHA
+    def diverged_git(*args):
+        if args[0] == "merge-base":
+            raise RuntimeError("GIT_PROVENANCE_FAILED:merge-base --is-ancestor")
+        return ancestry_git(*args)
+    mod.git = diverged_git
+    try:
+        mod.source_attestation()
+        raise AssertionError("diverged origin master was accepted")
+    except RuntimeError as exc:
+        assert "GIT_PROVENANCE_FAILED" in str(exc)
+    def changed_git(*args):
+        if args == ("rev-parse", "HEAD"): return "b" * 40
+        return ancestry_git(*args)
+    mod.git = changed_git
+    try:
+        mod.source_attestation()
+        raise AssertionError("changed checkout SHA was accepted")
+    except RuntimeError as exc:
+        assert "SOURCE_SHA_MISMATCH" in str(exc)
+    print("MOVING_REMOTE_MASTER_ANCESTRY_ADVERSARIAL_PASS")
+finally:
+    mod.git = old_git
+    mod.SOURCE = old_source

@@ -70,8 +70,13 @@ def source_attestation():
         raise RuntimeError("SOURCE_SHA_MISMATCH")
     if git("rev-parse", "HEAD^{tree}") != TREE:
         raise RuntimeError("SOURCE_TREE_MISMATCH")
-    if git("rev-parse", "refs/remotes/origin/master") != SHA:
-        raise RuntimeError("LOCAL_MASTER_NOT_PINNED")
+    # Moving origin/master may advance after sealing. The exact checkout SHA and
+    # tree above stay pinned; reject missing, rewritten or diverged remote ancestry.
+    origin = git("rev-parse", "--verify", "refs/remotes/origin/master")
+    if re.fullmatch(r"[0-9a-f]{40}", origin) is None:
+        raise RuntimeError("REMOTE_MASTER_REF_INVALID")
+    if git("merge-base", "--is-ancestor", SHA, origin) != "":
+        raise RuntimeError("REMOTE_MASTER_ANCESTRY_INVALID")
     if git("status", "--porcelain=v1", "--untracked-files=normal"):
         raise RuntimeError("SOURCE_NOT_CLEAN")
     return {"sha": SHA, "tree": TREE, "source": str(SOURCE)}
