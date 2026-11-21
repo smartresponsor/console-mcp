@@ -113,6 +113,12 @@ assert.equal(classifyChatGptSendAuthOutcome({ authState: authedAuth, durable: tr
 const historyAuth = classifyChatGptAuthState({ visibleText: "Chat history Library Chats Project list", url: "https://chatgpt.com/" });
 assert.equal(historyAuth.authenticated, true);
 assert.equal(historyAuth.login_required, false);
+// Mixed-tab regression: unrelated plugin-settings targets must not become selected-root auth signals.
+const mixedTabSelectedRoot = classifyChatGptAuthState({ visibleText: "ChatGPT New chat Projects Recents", url: "https://chatgpt.com/", authLoginTargetCount: 0 });
+assert.equal(mixedTabSelectedRoot.login_required, false);
+assert.equal(mixedTabSelectedRoot.authenticated, "unknown");
+const actualLoginTarget = classifyChatGptAuthState({ visibleText: "Log in", url: "https://chatgpt.com/auth/login", authLoginTargetCount: 1 });
+assert.equal(actualLoginTarget.login_required, true);
 
 const baseWarmInventory = (overrides = {}) => ({
   attempts: [{ ok: true, port: 9223 }],
