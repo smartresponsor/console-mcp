@@ -27,13 +27,18 @@ function readMarker(): IngressMarker {
       a.dev === b.dev && a.ino === b.ino && a.uid === b.uid && a.mode === b.mode &&
       a.nlink === b.nlink && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
     if (!same(before, after) || !same(before, current) || count !== 33) return { state: "unavailable" };
-    const value = raw.subarray(0, count).toString("ascii");
-    return /^[a-f0-9]{32}\n$/.test(value) ? { state: "quiescing", generation: value.slice(0, -1) } : { state: "unavailable" };
+    return decodeRuntimeIngressMarker(raw.subarray(0, count));
   } catch {
     return { state: "unavailable" };
   } finally {
     fs.closeSync(fd);
   }
+}
+
+export function decodeRuntimeIngressMarker(raw: Buffer): IngressMarker {
+  const value = raw.toString("latin1");
+  return raw.length === 33 && /^[a-f0-9]{32}\n$/.test(value)
+    ? { state: "quiescing", generation: value.slice(0, -1) } : { state: "unavailable" };
 }
 
 export function createRuntimeToolIngress(marker: () => IngressMarker, enabled: boolean) {

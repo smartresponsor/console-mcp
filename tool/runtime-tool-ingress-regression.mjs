@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
-import { createRuntimeToolIngress } from "../dist/service/runtime-tool-ingress.js";
+import { createRuntimeToolIngress, decodeRuntimeIngressMarker } from "../dist/service/runtime-tool-ingress.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { z } from "zod";
 
 const generation="a".repeat(32);
+assert.deepEqual(decodeRuntimeIngressMarker(Buffer.from(generation+"\n")),{state:"quiescing",generation});
+assert.deepEqual(decodeRuntimeIngressMarker(Buffer.concat([Buffer.alloc(32,0xe1),Buffer.from("\n")])),{state:"unavailable"});
+assert.deepEqual(decodeRuntimeIngressMarker(Buffer.from(generation+"\n\n")),{state:"unavailable"});
 let marker={state:"open"};
 const gate=createRuntimeToolIngress(()=>marker,true);
 const clients=[];
