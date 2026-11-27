@@ -48,6 +48,34 @@ export function inspectVisibleProcessLeaseRoot(): { path: string; identity: stri
     return { path: root, identity: `${stat.dev}:${stat.ino}` };
   } catch { return null; }
 }
+// Called only after the protected operation finishes. A sent signal is not
+// evidence of exit. Concurrent release callers share one termination promise.
+export function createProcessLeaseRelease(child: ChildProcessWithoutNullStreams,
+  graceMs = 1000, killMs = 1000, confirmMs = 1000): () => Promise<void> {
+  let pending: Promise<void> | undefined;
+  return () => pending ??= new Promise<void>((resolve, reject) => {
+    if (child.exitCode !== null || child.signalCode !== null) { resolve(); return; }
+    let settled = false;
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    const finish = (error?: Error) => {
+      if (settled) return;
+      settled = true;
+      for (const timer of timers) clearTimeout(timer);
+      child.removeListener("exit", exited);
+      error ? reject(error) : resolve();
+    };
+    const exited = () => finish();
+    child.once("exit", exited);
+    if (child.exitCode !== null || child.signalCode !== null) { finish(); return; }
+    timers.push(setTimeout(() => { try { child.kill("SIGTERM"); } catch {} }, graceMs));
+    timers.push(setTimeout(() => { try { child.kill("SIGKILL"); } catch {} }, graceMs + killMs));
+    timers.push(setTimeout(() => {
+      if (child.exitCode !== null || child.signalCode !== null) finish();
+      else finish(new Error("CROSS_PROCESS_LEASE_RELEASE_UNVERIFIED"));
+    }, graceMs + killMs + confirmMs));
+    try { child.stdin.end(); } catch { /* escalation remains armed */ }
+  });
+}
 export async function acquireVisibleProcessLease(instanceKey: string, level: "browser" | "target", targetId: string | null): Promise<ProcessLease> {
   if (process.platform !== "linux" || !instanceKey || (level === "target" && !/^[a-f0-9]{32}$/i.test(targetId ?? "")))
     return { ok: false, reason: "CROSS_PROCESS_LEASE_UNAVAILABLE" };
@@ -73,12 +101,8 @@ export async function acquireVisibleProcessLease(instanceKey: string, level: "br
       output += String(chunk);
       if (output.length > 64) { child.kill(); finish({ ok: false, reason: "CROSS_PROCESS_LEASE_UNAVAILABLE" }); return; }
       if (output.includes("ACQUIRED\n")) {
-        finish({ ok: true, isHeld: () => child.exitCode === null && child.signalCode === null && !child.killed, release: () => new Promise<void>(done => {
-          if (child.exitCode !== null || child.signalCode !== null) { done(); return; }
-          child.once("close", () => done());
-          child.stdin.end();
-          setTimeout(() => child.kill(), 1000).unref();
-        }) });
+        const release = createProcessLeaseRelease(child);
+        finish({ ok: true, isHeld: () => child.exitCode === null && child.signalCode === null && !child.killed, release });
       } else if (output.includes("BUSY\n")) { child.kill(); finish({ ok: false, reason: "CROSS_PROCESS_LEASE_BUSY" }); }
       else if (output.includes("UNAVAILABLE\n")) { child.kill(); finish({ ok: false, reason: "CROSS_PROCESS_LEASE_UNAVAILABLE" }); }
     });

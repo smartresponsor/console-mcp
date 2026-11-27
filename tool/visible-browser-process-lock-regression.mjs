@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { createHash } from "node:crypto";
-import { acquireVisibleProcessLease, runWithHeldVisibleProcessLease, withVisibleProcessLease } from "../dist/service/visible-browser-process-lock.js";
+import { acquireVisibleProcessLease, runWithHeldVisibleProcessLease, withVisibleProcessLease, createProcessLeaseRelease } from "../dist/service/visible-browser-process-lock.js";
 import { withDirectBrowserOperationLease } from "../dist/service/direct-browser-operation-lease.js";
 
 const key = JSON.stringify(["http://127.0.0.1:9223", "/devtools/browser/fixture"]);
@@ -119,7 +119,18 @@ try {
   const linkKey = "symlink";
   symlinkSync(fixture, join(root, createHash("sha256").update(linkKey).digest("hex") + ".instance.lock"));
   assert.equal((await acquire(linkKey, "browser", null)).reason, "CROSS_PROCESS_LEASE_UNAVAILABLE");
-  console.log("VISIBLE_BROWSER_PROCESS_LOCK_PASS real cross-process flock, target compatibility, browser exclusion, crash release, root and inode negatives");
+  // Actual child ignores stdin EOF and SIGTERM, so release must escalate and
+  // await kernel-observed exit rather than trusting child.killed.
+  const stubborn = spawn("/usr/bin/python3", ["-u", "-c", "import signal,time; signal.signal(signal.SIGTERM,signal.SIG_IGN); print('READY',flush=True); time.sleep(60)"], { stdio: ["pipe","pipe","pipe"] });
+  try {
+    await once(stubborn.stdout, "data");
+    const release = createProcessLeaseRelease(stubborn, 30, 30, 1000);
+    const first = release();
+    assert.equal(release(), first);
+    await first;
+    assert.equal(stubborn.signalCode, "SIGKILL");
+  } finally { if (stubborn.exitCode === null && stubborn.signalCode === null) stubborn.kill("SIGKILL"); }
+  console.log("VISIBLE_BROWSER_PROCESS_LOCK_PASS real cross-process flock, target compatibility, browser exclusion, crash release, root and inode negatives, bounded SIGKILL escalation");
 } finally {
   if (child && child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
   for (const lease of held) await lease.release();

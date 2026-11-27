@@ -9,6 +9,8 @@ import { backgroundReadDecision } from "./background-read-policy.js";
 import { inspectIsolatedBackground } from "./isolated-background-session.js";
 import { inspectGrantsTarget, isGrantsAllowedUrl } from "./grants-browser-session.js";
 import { getMcpRequestContext } from "../Infrastructure/Diagnostics/RequestContext.js";
+import { createChatPromptScreenshotBudget, type ScreenshotBudget } from "../engine/chat-prompt-screenshot-target.js";
+import { observeWithinScreenshotBudget } from "../engine/chat-prompt-screenshot-budget.js";
 import { inspectVisibleTarget, selectVisibleTarget, sameVisibleRuntime, sameCdpRuntime, type VisibleSessionEvidence, type VisibleSessionResult } from "./visible-browser-session.js";
 
 const backgroundWebTools = new Set(["read_.web.page.capture", "read_.web.page.capture.dom", "read_.web.page.capture.form", "read_.web.form.inspect", "read_.web.form.extract", "read_.web.page.wait", "read_.web.chatgpt.snapshot"]);
@@ -49,12 +51,14 @@ const visibleOperationOwners = new Map<string, { correlationId: string; tool: st
 // Internal screenshot admission. Shares the existing browser-instance lease
 // with interactive tools. Never use a caller-selected port, profile or target.
 export async function withChatPromptScreenshotLease<T>(
-  run: (anchor: VisibleSessionEvidence, verify: () => Promise<void>) => Promise<T>,
+  run: (anchor: VisibleSessionEvidence, verify: (cleanup?: boolean) => Promise<void>) => Promise<T>,
   probes = { select: selectVisibleTarget, inspect: inspectVisibleTarget },
+  budget: ScreenshotBudget = createChatPromptScreenshotBudget(),
 ): Promise<T> {
   const correlationId = getMcpRequestContext()?.correlationId ?? randomUUID();
   const port = 9223;
-  const before = await probes.select([port], undefined, correlationId, false, "cdp");
+  const before = await observeWithinScreenshotBudget(budget, false,
+    () => probes.select([port], undefined, correlationId, false, "cdp"));
   const anchor = before.evidence;
   if (!before.ok || before.cdp_ready !== true || anchor.runtimeOwner !== "console-mcp" ||
       anchor.endpoint !== "http://127.0.0.1:9223" || !anchor.targetId || !anchor.verifiedAt ||
@@ -66,23 +70,26 @@ export async function withChatPromptScreenshotLease<T>(
   visibleOperations.add(lease);
   visibleOperationOwners.set(lease, { correlationId, tool: "write.engine.chat.prompt.screenshot", acquiredAt: Date.now() });
   let processLease: ProcessLease | undefined;
-  const verify = async () => {
+  const verify = async (cleanup = false) => {
     if (!processLease?.ok || !processLease.isHeld()) throw new Error("CHAT_PROMPT_SCREENSHOT_LEASE_LOST");
-    const fresh = await probes.inspect({ port, targetId: anchor.targetId!, expected: anchor, correlationId, capability: "cdp" });
+    const fresh = await observeWithinScreenshotBudget(budget, cleanup,
+      () => probes.inspect({ port, targetId: anchor.targetId!, expected: anchor, correlationId, capability: "cdp" }));
     if (!fresh.ok || fresh.cdp_ready !== true || fresh.evidence.targetId !== anchor.targetId ||
         !sameCdpRuntime(anchor, fresh.evidence)) throw new Error("CHAT_PROMPT_SCREENSHOT_ADMISSION_LOST");
     if (!processLease.isHeld()) throw new Error("CHAT_PROMPT_SCREENSHOT_LEASE_LOST");
   };
   try {
     if (!osLeasesRequired()) throw new Error("CHAT_PROMPT_SCREENSHOT_SHARED_LEASE_REQUIRED");
+    budget();
     processLease = await acquireVisibleProcessLease(instanceKey(anchor.endpoint, anchor.browserInstance), "browser", null);
     if (!processLease.ok) throw new Error(processLease.reason === "CROSS_PROCESS_LEASE_BUSY" ? "CHAT_PROMPT_SCREENSHOT_LEASE_BUSY" : "CHAT_PROMPT_SCREENSHOT_LEASE_UNAVAILABLE");
     await verify();
     const result = await run(anchor, verify);
-    await verify();
+    await verify(true);
     return result;
   } finally {
-    try { if (processLease?.ok) await processLease.release(); }
+    // Never race lease release against a timer: ownership must actually end.
+    try { if (processLease?.ok) await processLease.release(); budget(true); }
     finally {
     visibleOperationOwners.delete(lease);
     visibleOperations.delete(lease);
