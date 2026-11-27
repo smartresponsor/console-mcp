@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, rmSync, chmodSync, symlinkSync, writeFileSync, linkSync } from "node:fs";
+import { mkdtempSync, rmSync, chmodSync, symlinkSync, writeFileSync, linkSync, renameSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,8 +18,10 @@ if (process.platform !== "linux") {
   process.exit(0);
 }
 if (process.argv.includes("--holder")) {
-  const lease = await acquireVisibleProcessLease(key, "browser", null);
+  const recovery = process.argv.includes("--arm-recovery");
+  const lease = await acquireVisibleProcessLease(recovery ? key + ":crash-recovery" : key, "browser", null);
   if (!lease.ok) process.exit(2);
+  if (recovery) await lease.armRecoveryBarrier();
   console.log("HELD");
   process.stdin.resume();
   await once(process.stdin, "end");
@@ -130,6 +132,50 @@ try {
     await first;
     assert.equal(stubborn.signalCode, "SIGKILL");
   } finally { if (stubborn.exitCode === null && stubborn.signalCode === null) stubborn.kill("SIGKILL"); }
+  const recoveryKey = key + ":recovery";
+  const barrierOwner = await acquire(recoveryKey, "browser", null);
+  assert.equal(barrierOwner.ok, true);
+  await barrierOwner.armRecoveryBarrier();
+  assert.equal((await acquire(recoveryKey, "target", a)).reason, "CROSS_PROCESS_LEASE_BUSY");
+  await barrierOwner.clearRecoveryBarrier();
+  await barrierOwner.release();
+  const normal = await acquire(recoveryKey, "browser", null);
+  assert.equal(normal.ok, true);
+  await normal.armRecoveryBarrier();
+  await normal.release();
+  assert.equal((await acquire(recoveryKey, "browser", null)).reason, "CROSS_PROCESS_LEASE_RECOVERY_REQUIRED");
+  assert.equal((await acquire(recoveryKey, "target", a)).reason, "CROSS_PROCESS_LEASE_RECOVERY_REQUIRED");
+  const foreign = await acquire(recoveryKey + ":other", "browser", null);
+  assert.equal(foreign.ok, true);
+  await foreign.release();
+  const replacedKey = key + ":replaced";
+  const replaced = await acquire(replacedKey, "browser", null);
+  assert.equal(replaced.ok, true);
+  const inode = join(root, createHash("sha256").update(replacedKey).digest("hex") + ".instance.lock");
+  renameSync(inode, inode + ".original");
+  try {
+    writeFileSync(inode, "", {mode:0o600});
+    await assert.rejects(replaced.armRecoveryBarrier(), /BARRIER_UNAVAILABLE/);
+  } finally { rmSync(inode); renameSync(inode + ".original", inode); await replaced.release(); }
+  child = spawn(process.execPath,[fileURLToPath(import.meta.url),"--holder","--arm-recovery"],
+    {env:{...process.env},stdio:["pipe","pipe","inherit"]});
+  const crashed=once(child,"exit");
+  await new Promise((resolve,reject)=>{
+    let value="";
+    const timer=setTimeout(()=>reject(Error("recovery holder readiness timeout")),6000);
+    child.stdout.on("data",data=>{value+=String(data);if(value.includes("HELD\n")){clearTimeout(timer);resolve();}});
+    child.once("error",error=>{clearTimeout(timer);reject(error);});
+    child.once("exit",()=>{clearTimeout(timer);reject(Error("recovery holder exited before readiness"));});
+  });
+  child.kill("SIGKILL");await crashed;
+  let crashDenied;
+  for(let i=0;i<30;i++){
+    crashDenied=await acquire(key+":crash-recovery","browser",null);
+    if(crashDenied.reason!=="CROSS_PROCESS_LEASE_BUSY")break;
+    await delay(50);
+  }
+  assert.equal(crashDenied.reason,"CROSS_PROCESS_LEASE_RECOVERY_REQUIRED");
+  console.log("SHARED_RECOVERY_BARRIER_PASS durable parent-crash intent, exact inode witness, unrelated instance isolation");
   console.log("VISIBLE_BROWSER_PROCESS_LOCK_PASS real cross-process flock, target compatibility, browser exclusion, crash release, root and inode negatives, bounded SIGKILL escalation");
 } finally {
   if (child && child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");

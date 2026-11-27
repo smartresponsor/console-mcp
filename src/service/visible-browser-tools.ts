@@ -82,10 +82,15 @@ export async function withChatPromptScreenshotLease<T>(
     if (!osLeasesRequired()) throw new Error("CHAT_PROMPT_SCREENSHOT_SHARED_LEASE_REQUIRED");
     budget();
     processLease = await acquireVisibleProcessLease(instanceKey(anchor.endpoint, anchor.browserInstance), "browser", null);
-    if (!processLease.ok) throw new Error(processLease.reason === "CROSS_PROCESS_LEASE_BUSY" ? "CHAT_PROMPT_SCREENSHOT_LEASE_BUSY" : "CHAT_PROMPT_SCREENSHOT_LEASE_UNAVAILABLE");
+    if (!processLease.ok) throw new Error(processLease.reason === "CROSS_PROCESS_LEASE_BUSY" ? "CHAT_PROMPT_SCREENSHOT_LEASE_BUSY" :
+      processLease.reason === "CROSS_PROCESS_LEASE_RECOVERY_REQUIRED" ? "CHAT_PROMPT_SCREENSHOT_RECOVERY_REQUIRED" : "CHAT_PROMPT_SCREENSHOT_LEASE_UNAVAILABLE");
     await verify();
+    // Persist intent before any capture-side mutation; a process crash or
+    // uncertain result leaves a barrier in the shared lock inode.
+    await processLease.armRecoveryBarrier();
     const result = await run(anchor, verify);
     await verify(true);
+    await processLease.clearRecoveryBarrier();
     return result;
   } finally {
     // Never race lease release against a timer: ownership must actually end.

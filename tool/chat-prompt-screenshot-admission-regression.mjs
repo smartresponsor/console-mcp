@@ -38,6 +38,12 @@ try {
       const competing = await acquireVisibleProcessLease(instance, "target", anchor.targetId);
       assert.equal(competing.reason, "CROSS_PROCESS_LEASE_BUSY");
     }, probes);
+    await assert.rejects(withChatPromptScreenshotLease(async () => {
+      throw Error("CHAT_PROMPT_SCREENSHOT_CONTEXT_CREATION_UNVERIFIED");
+    }, probes), /CONTEXT_CREATION_UNVERIFIED/);
+    assert.equal((await acquireVisibleProcessLease(instance, "browser", null)).reason, "CROSS_PROCESS_LEASE_RECOVERY_REQUIRED");
+    assert.equal((await acquireVisibleProcessLease(instance, "target", anchor.targetId)).reason, "CROSS_PROCESS_LEASE_RECOVERY_REQUIRED");
+    await assert.rejects(withChatPromptScreenshotLease(async () => { throw Error("MUST_NOT_RUN"); }, probes), /SCREENSHOT_RECOVERY_REQUIRED/);
   } else {
     await assert.rejects(withChatPromptScreenshotLease(async () => {}, probes), /LEASE_UNAVAILABLE/);
   }
