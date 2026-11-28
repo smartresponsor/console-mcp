@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Read-only Git ownership diagnostic. No safe.directory overrides, chown, or config writes.
-import { lstatSync, readFileSync, statSync, openSync, fstatSync, closeSync, constants } from "node:fs";
+import { lstatSync, readSync, statSync, openSync, fstatSync, closeSync, constants } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { spawnSync } from "node:child_process";
 
@@ -25,7 +25,16 @@ function readMetadata(file){
   try{
     const info=fstatSync(fd);
     if(!info.isFile()||info.dev!==before.dev||info.ino!==before.ino||info.size!==before.size)throw new Error("METADATA_UNVERIFIED");
-    return readFileSync(fd,"utf8");
+    const bytes=Buffer.alloc(before.size);
+    let offset=0;
+    while(offset<bytes.length){
+      const count=readSync(fd,bytes,offset,bytes.length-offset,offset);
+      if(count===0)throw new Error("METADATA_UNVERIFIED");
+      offset+=count;
+    }
+    const same=(a,b)=>a.dev===b.dev&&a.ino===b.ino&&a.mode===b.mode&&a.nlink===b.nlink&&a.size===b.size&&a.mtimeMs===b.mtimeMs&&a.ctimeMs===b.ctimeMs;
+    if(!same(before,fstatSync(fd))||!same(before,lstatSync(file)))throw new Error("METADATA_UNVERIFIED");
+    return bytes.toString("utf8");
   }finally{closeSync(fd);}
 }
 function git(args) {
@@ -78,7 +87,10 @@ const result = {
   identity,
   paths,
   ownerMismatch: mismatch,
+  diagnosticProbe: "rev-parse --show-toplevel; not a worktree status or ownership authorization",
   gitConfigContext: {
+    inheritedContextOnly:true,
+    probeUsesIsolatedConfig:true,
     homeConfigured: Boolean(process.env.HOME),
     globalConfigOverride: Boolean(process.env.GIT_CONFIG_GLOBAL),
     systemConfigOverride: Boolean(process.env.GIT_CONFIG_SYSTEM),

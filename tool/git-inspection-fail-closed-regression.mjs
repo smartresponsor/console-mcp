@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import {tmpdir} from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { buildGitBranchStatus, registerGitInspectionTools } from '../dist/tool/git-inspection.js';
 
-const temp = await mkdtemp(path.join('/home/alex/smartresponse', '.git-inspection-regression-'));
+const temp = await mkdtemp(path.join(tmpdir(), 'git-inspection-regression-'));
 const repo = path.join(temp, 'repo');
 const originalPath = process.env.PATH;
 
@@ -31,7 +32,7 @@ try {
   const bin = path.join(temp, 'bin');
   await mkdir(bin);
   const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
-  await writeFile(path.join(bin, 'git'), `#!/bin/sh\nif [ "$1" = -c ] && [ "$2" = safe.directory= ]; then shift 2; fi\nif [ "$1" = status ]; then echo 'status inspection denied' >&2; exit 37; fi\nexec '${realGit}' -c safe.directory= "$@"\n`, { mode: 0o755 });
+  await writeFile(path.join(bin, 'git'), `#!/bin/sh\nif [ "$1" = -c ] && [ "$2" = safe.directory= ]; then shift 2; fi\nif [ "$1" = --no-optional-locks ]; then shift; fi\nwhile [ "$1" = -c ]; do shift 2; done\nif [ "$1" = push ]; then echo "FIXTURE_PUSH_FORBIDDEN" >&2; exit 99; fi\nif [ "$1" = status ]; then echo 'status inspection denied' >&2; exit 37; fi\nexec '${realGit}' -c safe.directory= "$@"\n`, { mode: 0o755 });
   process.env.PATH = `${bin}${path.delimiter}${originalPath}`;
   result = await buildGitBranchStatus(policy, repo);
   assert.equal(result.ok, false);
