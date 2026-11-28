@@ -13,6 +13,10 @@ const REASONS: Readonly<Record<string, { code: string; actor: WebRecoveryActor; 
   SESSION_UNAVAILABLE: { code: "WEB_CDP_SESSION_UNAVAILABLE", actor: "browser_supervisor", action: "RECONNECT_VERIFIED_CDP_INSTANCE" },
   SESSION_STATE_UNKNOWN: { code: "WEB_GUI_SESSION_STATE_UNKNOWN", actor: "engineering", action: "INSPECT_SESSION_LOCK_EVIDENCE" },
   POST_OPERATION_VISIBILITY_UNKNOWN: { code: "WEB_POST_OPERATION_PROOF_LOST", actor: "engineering", action: "RECONCILE_MUTATION_OUTCOME" },
+  WINDOW_NOT_FOUND: { code: "WEB_WINDOW_NOT_FOUND", actor: "browser_supervisor", action: "INSPECT_NATIVE_WINDOW_INVENTORY" },
+  SOCKET_OWNER_UNRESOLVED: { code: "WEB_CDP_SOCKET_OWNER_UNRESOLVED", actor: "engineering", action: "INSPECT_CDP_LISTENER_PROCESS_OWNERSHIP" },
+  PROCESS_SCOPE_MISMATCH: { code: "WEB_PROCESS_SCOPE_MISMATCH", actor: "engineering", action: "CORRELATE_BROWSER_PROCESS_ACROSS_SESSIONS" },
+  FOREGROUND_CHANGED_DURING_PROOF: { code: "WEB_WINDOW_FOREGROUND_CHANGED", actor: "console_mcp", action: "REINSPECT_EXACT_TARGET" },
   WINDOW_NOT_VISIBLE: { code: "WEB_WINDOW_NOT_VISIBLE", actor: "browser_supervisor", action: "INSPECT_AND_ACTIVATE_EXACT_WINDOW" },
   WINDOW_NOT_VERIFIED: { code: "WEB_WINDOW_IDENTITY_UNVERIFIED", actor: "browser_supervisor", action: "VERIFY_WINDOW_PROCESS_AND_TARGET" },
   TARGET_WINDOW_MISMATCH: { code: "WEB_WINDOW_FOREGROUND_MISMATCH", actor: "browser_supervisor", action: "ACTIVATE_VERIFIED_TARGET_WINDOW" },
@@ -42,12 +46,28 @@ export function resolveWebFailureReason(value: unknown): WebFailureReason {
   const evidence = record(result.evidence);
   const boundary = Object.keys(record(result.boundary)).length ? record(result.boundary) : record(evidence.boundary);
   const diagnostic = record(evidence.x11Diagnostic);
+  const windowsDiagnostic = record(evidence.windowsDiagnostic);
   const legacyReason = typeof result.reason === "string" ? result.reason : "";
   const status = typeof result.status === "string" ? result.status : "";
   let reason = legacyReason;
   if (status === "WEB_HUMAN_ACTION_REQUIRED" && typeof boundary.type === "string") reason = boundary.type;
-  if ((status === "WEB_VISIBLE_SESSION_REQUIRED" || status === "WEB_VISIBILITY_PROOF_UNDETERMINED") && legacyReason === "VISIBILITY_UNKNOWN"
-      && diagnostic.stage === "window_mismatch") reason = "TARGET_WINDOW_MISMATCH";
+  if ((status === "WEB_VISIBLE_SESSION_REQUIRED" || status === "WEB_VISIBILITY_PROOF_UNDETERMINED" || status === "WEB_WINDOW_IDENTITY_UNVERIFIED")
+      && (legacyReason === "VISIBILITY_UNKNOWN" || legacyReason === "WINDOW_NOT_VERIFIED")) {
+    // Typed diagnostics refine a denial only, never grant admission or retry.
+    if(evidence.os==="win32" || (!evidence.os && !Object.keys(diagnostic).length)){
+      if(windowsDiagnostic.stage==="window-hidden"||windowsDiagnostic.stage==="window-minimized")reason="WINDOW_NOT_VISIBLE";
+      else if(windowsDiagnostic.stage==="window-not-foreground")reason="TARGET_WINDOW_MISMATCH";
+      else if(windowsDiagnostic.stage==="foreground-changed"||windowsDiagnostic.stage==="native-identity-changed")reason="FOREGROUND_CHANGED_DURING_PROOF";
+      else if(windowsDiagnostic.stage==="window-owner-unavailable")reason="WINDOW_NOT_VERIFIED";
+      else if(windowsDiagnostic.stage==="window-ambiguous")reason="AMBIGUOUS_VISIBLE_SESSIONS";
+    }else if(evidence.os==="linux" || !evidence.os){
+      if(diagnostic.stage==="window_mismatch")reason="TARGET_WINDOW_MISMATCH";
+      else if(diagnostic.stage==="window_not_visible")reason="WINDOW_NOT_VISIBLE";
+      else if(diagnostic.stage==="window_not_found")reason="WINDOW_NOT_FOUND";
+      else if(diagnostic.stage==="process_scope_mismatch")reason="PROCESS_SCOPE_MISMATCH";
+      else if(diagnostic.stage==="socket_owner_unresolved")reason="SOCKET_OWNER_UNRESOLVED";
+    }
+  }
   const known = Object.hasOwn(REASONS, reason) ? REASONS[reason] : undefined;
   if (known) return { reasonCode: known.code,
     resolution: { actor: known.actor, action: known.action },
