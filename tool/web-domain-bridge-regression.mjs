@@ -166,7 +166,13 @@ try {
   assert.equal(classifyWebConsumerOutcome(quota).automaticRetryAllowed, false);
 
   for (const [status, disposition] of [['WEB_APPROVAL_REQUIRED', 'approval_required'], ['WEB_TARGET_STALE', 'reinspect'], ['WEB_SUBMIT_VERIFIED', 'terminal_success'], ['WEB_SUBMIT_POSTCONDITION_UNVERIFIED', 'terminal_uncertain']]) {
-    const outcome = classifyWebConsumerOutcome({ status });
+    const outcome = classifyWebConsumerOutcome(status === 'WEB_SUBMIT_VERIFIED'
+      ? {status,ok:true,verified:true,retrySafe:false}
+      : {status});
+    if (status === 'WEB_SUBMIT_VERIFIED') {
+      assert.equal(classifyWebConsumerOutcome({status}).disposition,'terminal_uncertain',
+        'Status-only submit success is not sufficient proof.');
+    }
     assert.equal(outcome.disposition, disposition);
     assert.equal(outcome.automaticRetryAllowed, false);
   }
