@@ -21,6 +21,7 @@ const diagnosticWebTools = new Set(["read_.web.browser.status", "read_.web.brows
 export function requiresVisibleBrowser(name: string, input: Record<string, unknown>): boolean {
   // Artifact ingestion is a guarded filesystem operation, not a browser interaction.
   if (name === "write.web.artifact.import") return false;
+  if (name === "read_.web.page.capture" && typeof input.actionEvidenceId==="string") return false;
   if (name.startsWith("write.browser.")) return true;
   if (/^(write|read_)\.web\./.test(name)) return !diagnosticWebTools.has(name);
   // Recovery must remain callable when the current page is a login form or
@@ -137,6 +138,7 @@ export function enforceVisibleBrowserTools(server: McpServer, probes = { select:
           if (denied) return denied;
           const secretFill = name === "write.web.form.fill" && Array.isArray(input.fields) &&
             input.fields.some(field => "secretRef" in record(field));
+          if (name === "read_.web.page.capture" && typeof input.actionEvidenceId==="string") return handler(...args);
           if (input.browserSession === "grants") {
             const allowed = new Set([
               "read_.web.browser.targets", "write.web.browser.bind", "write.web.target.open",
@@ -312,7 +314,22 @@ export function enforceVisibleBrowserTools(server: McpServer, probes = { select:
             if ("targetId" in input) constrained.targetId = before.evidence.targetId;
             const execute = () => handler(constrained, ...args.slice(1));
             const response = processLease?.ok ? await runWithHeldVisibleProcessLease(instanceKey(before.evidence.endpoint, before.evidence.browserInstance), processLease, execute) : await execute();
-            if (processLease?.ok && !processLease.isHeld()) return blocked({ ...before, ok: false, status: "WEB_SESSION_LEASE_BUSY", reason: "CROSS_PROCESS_LEASE_UNAVAILABLE" }, name.startsWith("write."));
+            if (processLease?.ok && !processLease.isHeld()) {
+              const denial=blocked({ ...before, ok: false, status: "WEB_SESSION_LEASE_BUSY", reason: "CROSS_PROCESS_LEASE_UNAVAILABLE" }, name.startsWith("write.")) as {content:{type:string;text:string}[]};
+              // Retain the already-returned worker evidence identity; never
+              // retain its success claim after Console loses its own lease.
+              for(const item of response.content??[]) {
+                if(item.type!=="text")continue;
+                try {
+                  const body=record(JSON.parse(item.text));
+                  if(typeof body.actionEvidenceId==="string" && /^[a-f0-9-]{36}$/.test(body.actionEvidenceId)
+                      && ["isolated","visible","grants"].includes(String(body.browserSession))) {
+                    denial.content[0].text=JSON.stringify({...JSON.parse(denial.content[0].text),actionEvidenceId:body.actionEvidenceId,browserSession:body.browserSession,manual_reconciliation_required:true});
+                  }
+                } catch {}
+              }
+              return denial;
+            }
             let verifiedResult = false;
             for (const item of response.content ?? []) {
               if (item.type !== "text") continue;
@@ -364,7 +381,22 @@ export function enforceVisibleBrowserTools(server: McpServer, probes = { select:
                 status: success ? "WEB_SECRET_FILL_VERIFIED" : "WEB_SECRET_FILL_DENIED",
                 outcome_unknown: !success, local_cleanup_required: true, automatic_retry_allowed: false }) }], isError: !success };
             }
-            if (processLease?.ok && !processLease.isHeld()) return blocked({ ...before, ok: false, status: "WEB_SESSION_LEASE_BUSY", reason: "CROSS_PROCESS_LEASE_UNAVAILABLE" }, name.startsWith("write."));
+            if (processLease?.ok && !processLease.isHeld()) {
+              const denial=blocked({ ...before, ok: false, status: "WEB_SESSION_LEASE_BUSY", reason: "CROSS_PROCESS_LEASE_UNAVAILABLE" }, name.startsWith("write.")) as {content:{type:string;text:string}[]};
+              // Retain the already-returned worker evidence identity; never
+              // retain its success claim after Console loses its own lease.
+              for(const item of response.content??[]) {
+                if(item.type!=="text")continue;
+                try {
+                  const body=record(JSON.parse(item.text));
+                  if(typeof body.actionEvidenceId==="string" && /^[a-f0-9-]{36}$/.test(body.actionEvidenceId)
+                      && ["isolated","visible","grants"].includes(String(body.browserSession))) {
+                    denial.content[0].text=JSON.stringify({...JSON.parse(denial.content[0].text),actionEvidenceId:body.actionEvidenceId,browserSession:body.browserSession,manual_reconciliation_required:true});
+                  }
+                } catch {}
+              }
+              return denial;
+            }
             return response;
           } finally {
             try { if (processLease?.ok) await processLease.release(); }

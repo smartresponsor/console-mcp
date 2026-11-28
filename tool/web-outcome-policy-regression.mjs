@@ -124,9 +124,19 @@ for (const failure of [
   assert.equal(result.automaticRetryAllowed, false);
 }
 const verifiedWithActionFlag = classifyWebConsumerOutcome({
-  ok: true, status: 'WEB_SUBMIT_VERIFIED', externalActionMayHaveOccurred: true,
+  ok: true, verified: true, retrySafe: false, status: 'WEB_SUBMIT_VERIFIED', externalActionMayHaveOccurred: true,
 });
 assert.equal(verifiedWithActionFlag.disposition, 'terminal_success');
 assert.equal(verifiedWithActionFlag.finalExternalActionMayHaveOccurred, true);
 assert.equal(verifiedWithActionFlag.automaticRetryAllowed, false);
 console.log('Status-only granular Web failures regression passed.');
+
+const proven = { ok:true, verified:true, retrySafe:false, status:'WEB_SUBMIT_VERIFIED' };
+for (const override of [{ok:false},{verified:false},{verified:undefined},{retrySafe:true},{retrySafe:undefined},{outcome_unknown:true},{automatic_retry_allowed:true},{reason:'POST_OPERATION_VISIBILITY_UNKNOWN'}]) {
+  const q=classifyWebConsumerOutcome({...proven,...override});
+  assert.equal(q.disposition,'terminal_uncertain');
+  assert.equal(q.automaticRetryAllowed,false);
+  assert.equal(q.finalExternalActionMayHaveOccurred,true);
+}
+assert.equal(classifyWebConsumerOutcome(proven).disposition,'terminal_success');
+console.log('Contradictory submit envelope regression passed.');

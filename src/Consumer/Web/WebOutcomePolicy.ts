@@ -53,7 +53,22 @@ export function classifyWebConsumerOutcome(value: unknown): WebOutcomeClassifica
       "Do not capture, retry or submit. A local operator must review quarantine, close the recorded browser and audit local cleanup before a fresh bind and approval.");
   }
 
+  // A recovery query observes worker evidence only. It cannot promote a lost
+  // Console-side response, visibility proof, or backend effect to success.
+  if (status === "WEB_ACTION_EVIDENCE_OBSERVED" || status === "WEB_ACTION_EVIDENCE_UNAVAILABLE"
+      || status === "WEB_ACTION_EVIDENCE_ID_MISMATCH" || status === "WEB_ACTION_EVIDENCE_RESPONSE_UNVERIFIED"
+      || status === "WEB_ACTION_EVIDENCE_TERMINAL_UNVERIFIED") {
+    return classification(status, "terminal_uncertain", false, true, true,
+      "Inspect the existing action evidence and reconcile the external outcome. Never automatically replay the action.");
+  }
+
   if (status === "WEB_SUBMIT_VERIFIED") {
+    if (result.ok !== true || result.verified !== true || result.outcome_unknown === true
+        || result.retrySafe !== false || result.automatic_retry_allowed === true
+        || result.reason === "POST_OPERATION_VISIBILITY_UNKNOWN") {
+      return classification(status, "terminal_uncertain", false, true, true,
+        "The claimed submission success lacks consistent confirmation evidence. Reconcile the external outcome; never automatically repeat submit.");
+    }
     return classification(status, "terminal_success", false, false, true,
       "Treat the external submission as complete and preserve confirmation evidence.");
   }
