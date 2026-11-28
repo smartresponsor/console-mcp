@@ -135,9 +135,9 @@ try {
   assert.match(rightOutput.stdout, /cataloging:/);
   assert.match(rightOutput.stdout, new RegExp(escapeRegex(path.resolve(catalogingScope.workspacePath))));
 
-  const leftCrashStatus = await waitForTerminal(locatingScope.workspacePath, locatingRun.run_id);
-  assert.equal(leftCrashStatus.status, "failed", "durable state should survive worker loss with deterministic recovery status");
-  assert.equal(leftCrashStatus.stop_reason, "process_not_running");
+  const leftCrashStatus = await waitForTerminal(locatingScope.workspacePath, locatingRun.run_id,true);
+  assert.equal(leftCrashStatus.recovery_required,true,"lost worker outcome requires recovery review");
+  assert.equal(leftCrashStatus.stop_reason,"process_recovery_required");
 
   const eventLoopStarted = Date.now();
   let timerDelayMs = null;
@@ -205,11 +205,11 @@ async function waitForWorkerRetirement(scopeId) {
   throw new Error(`idle repository worker was not retired: ${scopeId}`);
 }
 
-async function waitForTerminal(workspacePath, runId) {
+async function waitForTerminal(workspacePath, runId,allowRecovery=false) {
   const deadline = Date.now() + 8000;
   while (Date.now() < deadline) {
     const state = await getAsyncCommandRunStatus(workspacePath, runId);
-    if (state.status !== "running" && state.status !== "stopping") return state;
+    if ((allowRecovery&&state.recovery_required===true) || (state.status !== "running" && state.status !== "stopping")) return state;
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
   throw new Error(`run did not finish: ${runId}`);

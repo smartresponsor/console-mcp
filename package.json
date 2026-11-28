@@ -4,6 +4,7 @@
   "type": "module",
   "version": "1.0.0",
   "scripts": {
+    "test:durable-process-identity": "npm run build && node tool/durable-process-identity-regression.mjs",
     "test:repository-worker-ipc": "npm run build && node tool/repository-worker-ipc-regression.mjs",
     "test:git-merge-review": "npm run build && node tool/git-readonly-merge-regression.mjs",
     "test:git-ownership-diagnostics": "npm run build && node --test tool/git-ownership-diagnostic.test.mjs && node tool/git-status-fsmonitor-regression.mjs",
