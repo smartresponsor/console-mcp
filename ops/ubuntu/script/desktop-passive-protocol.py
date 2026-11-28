@@ -32,7 +32,9 @@ def run_passive(request,client,argv,env):
     # EOF or extra bytes before dispatch are never permission to execute.
     import socket
     def peer_closed():
-        try:return client.recv(1,socket.MSG_PEEK|socket.MSG_DONTWAIT)!=None
+        try:
+            client.recv(1,socket.MSG_PEEK|socket.MSG_DONTWAIT)
+            return True
         except BlockingIOError:return False
         except OSError:return True
     if peer_closed():return deny('PEER_DISCONNECTED')
@@ -58,9 +60,17 @@ def run_passive(request,client,argv,env):
                         if len(data)>MAX_REPLY:result=deny('RESPONSE_LIMIT');break
                     else:
                         sel.unregister(child.stdout)
-                        # Do not reap the group leader until cleanup has run.
-                        # EOF is not a guarantee that descendants are gone.
+                        # Observe exit without reaping: the PID cannot be
+                        # reused before the finally block kills its group.
+                        witness=None
+                        while time.monotonic_ns()<deadline:
+                            if peer_closed():break
+                            witness=os.waitid(os.P_PID,child.pid,os.WEXITED|os.WNOHANG|os.WNOWAIT)
+                            if witness is not None:break
+                            time.sleep(.005)
                         result=deny('PROBE_FAILED')
+                        if witness is None or witness.si_code!=os.CLD_EXITED or witness.si_status!=0:
+                            break
                         try:
                             body=json.loads(data)
                             if isinstance(body,dict) and body.get('target_id')==request['targetId'] and body.get('status')=='PASSIVE_NATIVE_WINDOW_OBSERVED' and body.get('ok') is True:
