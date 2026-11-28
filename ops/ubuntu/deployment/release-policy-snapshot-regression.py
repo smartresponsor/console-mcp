@@ -2,6 +2,7 @@
 """Read-only broker policy snapshot regression (no root or runtime required)."""
 import importlib.util
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -12,6 +13,7 @@ SOURCE = Path(__file__).with_name("release-broker.py")
 spec = importlib.util.spec_from_file_location("release_broker_snapshot", SOURCE)
 broker = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(broker)
+snapshot_reader=broker._policy_snapshot_at
 
 
 class PolicySnapshotRegression(unittest.TestCase):
@@ -23,8 +25,9 @@ class PolicySnapshotRegression(unittest.TestCase):
                 "schemaVersion": 1, "authorizedSha": "a" * 40,
                 "enabledOperations": ["prepare"]
             }))
+            path.chmod(0o600)
             with patch.object(broker, "BASE", base), patch.object(broker, "POLICY", path), \
-                 patch.object(broker, "protected", lambda _: None):
+                 patch.object(broker, "_policy_snapshot_at", side_effect=lambda p, _: snapshot_reader(p, os.geteuid())):
                 snapshot = broker.policy()
                 expected_digest = broker.hashlib.sha256(path.read_bytes()).hexdigest()
                 path.write_text(json.dumps({
@@ -86,11 +89,51 @@ class PolicySnapshotRegression(unittest.TestCase):
             base = Path(folder)
             path = base / "policy.json"
             path.write_text('{"schemaVersion": 999}')
+            path.chmod(0o600)
             with patch.object(broker, "BASE", base), patch.object(broker, "POLICY", path), \
-                 patch.object(broker, "protected", lambda _: None):
+                 patch.object(broker, "_policy_snapshot_at", side_effect=lambda p, _: snapshot_reader(p, os.geteuid())):
                 with self.assertRaisesRegex(RuntimeError, "POLICY_INVALID"):
                     broker.policy()
 
+
+    def test_private_snapshot_custody(self):
+        import os
+        with tempfile.TemporaryDirectory() as folder:
+            base=Path(folder);p=base/"policy.json";p.write_text('{"schemaVersion":1}');p.chmod(0o600)
+            get=lambda:broker._policy_snapshot_at(p,os.geteuid())
+            self.assertEqual(get()["schemaVersion"],1)
+            p.chmod(0o644)
+            with self.assertRaisesRegex(RuntimeError,"UNTRUSTED"):get()
+            p.chmod(0o600)
+            link=base/"alias";os.link(p,link)
+            with self.assertRaisesRegex(RuntimeError,"UNTRUSTED"):get()
+            link.unlink();p.unlink();p.symlink_to(base/"missing")
+            with self.assertRaises(OSError):get()
+            p.unlink();os.mkfifo(p,0o600)
+            with self.assertRaisesRegex(RuntimeError,"UNTRUSTED"):get()
+            p.unlink();p.write_bytes(b"x"*1048577);p.chmod(0o600)
+            with self.assertRaisesRegex(RuntimeError,"SIZE_INVALID"):get()
+
+    def test_duplicate_and_nonfinite_policy(self):
+        import os
+        with tempfile.TemporaryDirectory() as folder:
+            p=Path(folder)/"policy";p.touch(mode=0o600)
+            for raw in ('{"schemaVersion":1,"schemaVersion":1}','{"schemaVersion":1,"x":1e999}','{"schemaVersion":1,"x":NaN}'):
+                p.write_text(raw)
+                with self.assertRaises(ValueError):broker._policy_snapshot_at(p,os.geteuid())
+            p.write_text('{"schemaVersion":true}')
+            with self.assertRaisesRegex(RuntimeError,"POLICY_INVALID"):broker._policy_snapshot_at(p,os.geteuid())
+
+    def test_ancestor_symlink_and_acl_denial(self):
+        import os
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder);base=root/"private";base.mkdir(mode=0o700)
+            p=base/"policy";p.write_text('{"schemaVersion":1}');p.chmod(0o600)
+            alias=root/"alias";alias.symlink_to(base,target_is_directory=True)
+            with self.assertRaises(OSError):broker._policy_snapshot_at(alias/"policy",os.geteuid())
+            # Explicit ACL positive witness is simulated; actual absence is native.
+            with patch.object(broker.os,"getxattr",return_value=b"acl"):
+                with self.assertRaisesRegex(RuntimeError,"EXTENDED_ACL"):broker._policy_snapshot_at(p,os.geteuid())
 
 if __name__ == "__main__":
     unittest.main()

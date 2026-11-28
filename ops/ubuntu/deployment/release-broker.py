@@ -57,14 +57,90 @@ class PolicySnapshot(dict):
         self.generation = digest
 
 
-def policy():
-    protected(BASE)
-    protected(POLICY)
-    raw = POLICY.read_bytes()
-    data = json.loads(raw)
-    if data.get("schemaVersion") != 1:
+def _policy_snapshot_at(path, trusted_uid):
+    """Single bounded read anchored in a trusted no-follow directory chain."""
+    import errno
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    if not path.is_absolute() or ".." in path.parts:
+        raise RuntimeError("RELEASE_BROKER_POLICY_PATH_INVALID")
+    def trusted_dir(fd):
+        st = os.fstat(fd)
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid not in (0, trusted_uid):
+            raise RuntimeError("RELEASE_BROKER_UNTRUSTED_ADMIN_PATH")
+        if st.st_mode & 0o022 and not (st.st_uid == 0 and st.st_mode & stat.S_ISVTX):
+            raise RuntimeError("RELEASE_BROKER_UNTRUSTED_ADMIN_PATH")
+    def no_acl(fd):
+        try:
+            os.getxattr(fd, "system.posix_acl_access")
+        except OSError as e:
+            if e.errno != errno.ENODATA:
+                raise RuntimeError("RELEASE_BROKER_POLICY_ACL_UNVERIFIED") from e
+        else:
+            raise RuntimeError("RELEASE_BROKER_POLICY_EXTENDED_ACL")
+    def stamp(st):
+        return (st.st_dev, st.st_ino, st.st_mode, st.st_uid, st.st_gid,
+                st.st_nlink, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    fd = os.open("/", flags)
+    try:
+        trusted_dir(fd)
+        for name in path.parent.parts[1:]:
+            child = os.open(name, flags, dir_fd=fd)
+            try:
+                trusted_dir(child)
+            except BaseException:
+                os.close(child)
+                raise
+            os.close(fd)
+            fd = child
+        parent = os.fstat(fd)
+        if parent.st_uid != trusted_uid or parent.st_mode & 0o022:
+            raise RuntimeError("RELEASE_BROKER_UNTRUSTED_ADMIN_PATH")
+        no_acl(fd)
+        member = os.open(path.name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+        try:
+            before = os.fstat(member)
+            if not stat.S_ISREG(before.st_mode) or before.st_uid != trusted_uid or before.st_mode & 0o077 or before.st_nlink != 1:
+                raise RuntimeError("RELEASE_BROKER_UNTRUSTED_ADMIN_PATH")
+            no_acl(member)
+            if before.st_size > 1048576:
+                raise RuntimeError("RELEASE_BROKER_POLICY_SIZE_INVALID")
+            raw = bytearray()
+            while True:
+                chunk = os.read(member, 65536)
+                if not chunk:
+                    break
+                raw.extend(chunk)
+                if len(raw) > 1048576:
+                    raise RuntimeError("RELEASE_BROKER_POLICY_SIZE_INVALID")
+            if len(raw) != before.st_size or stamp(before) != stamp(os.fstat(member)) or stamp(before) != stamp(os.stat(path.name, dir_fd=fd, follow_symlinks=False)):
+                raise RuntimeError("RELEASE_BROKER_POLICY_READ_DRIFT")
+            # Detect replacement of the directory pathname as well as the file.
+            if (parent.st_dev, parent.st_ino) != (path.parent.lstat().st_dev, path.parent.lstat().st_ino):
+                raise RuntimeError("RELEASE_BROKER_POLICY_READ_DRIFT")
+            no_acl(member)
+            no_acl(fd)
+            raw = bytes(raw)
+        finally:
+            os.close(member)
+    finally:
+        os.close(fd)
+    data = exact_json(raw)
+    if type(data) is not dict or type(data.get("schemaVersion")) is not int or data["schemaVersion"] != 1:
         raise RuntimeError("RELEASE_BROKER_POLICY_INVALID")
+    # Retain legacy policies without leases, but reject malformed numeric JSON.
+    def finite(value):
+        if type(value) is float and not math.isfinite(value):
+            raise ValueError("RELEASE_BROKER_POLICY_NONFINITE")
+        if isinstance(value, dict):
+            for v in value.values():finite(v)
+        elif isinstance(value, list):
+            for v in value:finite(v)
+    finite(data)
     return PolicySnapshot(data, hashlib.sha256(raw).hexdigest())
+
+
+def policy():
+    return _policy_snapshot_at(POLICY, 0)
 
 
 def policy_identity(config):
