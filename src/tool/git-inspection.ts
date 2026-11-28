@@ -1382,7 +1382,7 @@ function normalizeExplicitRepoPath(value: string): string {
   return normalized;
 }
 
-function isGitOperationInProgress(cwd: string, markers: string[]): boolean {
+export function isGitOperationInProgress(cwd: string, markers: string[]): boolean {
   return markers.some((marker) => {
     try {
       // Resolve per-worktree metadata rather than assuming .git is a directory.

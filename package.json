@@ -4,6 +4,7 @@
   "type": "module",
   "version": "1.0.0",
   "scripts": {
+    "test:git-marker": "npm run build && node tool/git-operation-marker-regression.mjs",
     "build": "tsc -p tsconfig.json",
     "start": "node -e \"console.error('Direct runtime start is disabled. Use cmcp start or cmcp restart.'); process.exit(78)\"",
     "smoke": "npm run build && node tool/smoke-test.mjs",

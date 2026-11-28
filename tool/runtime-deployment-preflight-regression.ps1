@@ -1,4 +1,10 @@
+param([switch]$GitMarkerRegression)
 $ErrorActionPreference = 'Stop'
+if ($GitMarkerRegression) {
+  & node (Join-Path $PSScriptRoot 'git-operation-marker-regression.mjs')
+  if ($LASTEXITCODE -ne 0) { throw 'GIT_MARKER_REGRESSION_FAILED' }
+  exit 0
+}
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 # Trust only this isolated checkout for this test process and its child processes.
 $existingGitConfigCount = 0
