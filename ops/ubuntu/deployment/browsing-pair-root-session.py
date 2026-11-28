@@ -1,7 +1,7 @@
 """Existing deploy.py lock and transaction.json custody, no second controller.
 Root-only library. It never grants maintenance/activation authority.
 """
-import copy,fcntl,hashlib,json,os,re,stat,runpy,uuid,ctypes
+import ast,copy,fcntl,hashlib,json,os,re,stat,runpy,uuid,ctypes
 from pathlib import Path
 BASE=Path('/opt/console-mcp-deploy')
 LIMIT=4*1024*1024
@@ -169,6 +169,24 @@ def load_operator(name,hashes):
     need(stat.S_ISREG(s.st_mode) and s.st_uid==0 and s.st_nlink==1 and not s.st_mode&0o022,'ROOT_SESSION_OPERATOR_CUSTODY')
     need(type(hashes.get(name)) is str and digest(p.read_bytes())==hashes[name],'ROOT_SESSION_OPERATOR_PIN')
     return runpy.run_path(str(p),run_name='root_session_operator')
+def declared_operator_scope(raw,h):
+    # Read the literal install inventory from the already pinned prepare.py.
+    # Do not execute it, scan ambient siblings, or accidentally treat the
+    # independent evidence sealing tool as a deployment dependency.
+    tree=ast.parse(raw);matches=[n.value for n in tree.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='OPERATORS' for t in n.targets)]
+    need(len(matches)==1,'ROOT_SESSION_OPERATOR_DECLARATION')
+    names=ast.literal_eval(matches[0])
+    need(type(names) is tuple and len(names)==len(set(names)) and all(type(n) is str and re.fullmatch('[a-z0-9-]+[.](py|mjs|ps1)',n) for n in names),'ROOT_SESSION_OPERATOR_DECLARATION')
+    need({'deploy.py','prepare.py','gates.py','release-store-selector.py','preservation-admission.py','browsing-pair-root-session.py','browsing-pair-cutover.py','browsing-pair-lifecycle.py','browsing-pair-fixed-host.py'}<=set(names),'ROOT_SESSION_OPERATOR_REQUIRED')
+    need(type(h) is dict and set(h)==set(names) and all(type(v) is str and re.fullmatch('[a-f0-9]{64}',v) for v in h.values()),'ROOT_SESSION_OPERATOR_SET')
+    return names
+def verify_operator_member(parent,name,h):
+    need(re.fullmatch('[a-z0-9-]+[.](py|mjs|ps1)',name) is not None,'ROOT_SESSION_OPERATOR_SCOPE')
+    p=parent/name;s=p.lstat()
+    need(stat.S_ISREG(s.st_mode) and s.st_uid==0 and s.st_nlink==1 and not s.st_mode&0o022,'ROOT_SESSION_OPERATOR_CUSTODY')
+    raw=p.read_bytes()
+    need(stamp(p.lstat())==stamp(s) and type(h.get(name)) is str and digest(raw)==h[name],'ROOT_SESSION_OPERATOR_PIN')
+    return raw
 def dispatch(lock,reg,deploy,*,recover=False):
     """Only callable by the admitted branch of existing deploy.main.
     Host construction comes from fixed sealed operator source.
@@ -177,15 +195,10 @@ def dispatch(lock,reg,deploy,*,recover=False):
     h=reg.get('operatorHashes')
     need(type(h) is dict,'ROOT_SESSION_OPERATOR_HASHES')
     parent=Path(__file__).parent
-    # Required dependency set is exact sealed prepare operator inventory.
-    # Verify before runpy imports sibling modules.
-    required={'deploy.py','prepare.py','gates.py','release-store-selector.py','preservation-admission.py'}|{p.name for p in parent.glob('browsing-pair-*.py')}
-    need(required<=set(h),'ROOT_SESSION_OPERATOR_SET')
-    for name in required:
-        need(re.fullmatch('[a-z0-9-]+[.]py',name),'ROOT_SESSION_OPERATOR_SCOPE')
-        p=parent/name;s=p.lstat()
-        need(stat.S_ISREG(s.st_mode) and s.st_uid==0 and s.st_nlink==1 and not s.st_mode&0o022,'ROOT_SESSION_OPERATOR_CUSTODY')
-        need(type(h[name]) is str and digest(p.read_bytes())==h[name],'ROOT_SESSION_OPERATOR_PIN')
+    # Exact registry scope must match the signed preparation inventory.
+    # Check every declared member before running dependency modules.
+    required=declared_operator_scope(verify_operator_member(parent,'prepare.py',h),h)
+    for name in required:verify_operator_member(parent,name,h)
     cut=load_operator('browsing-pair-cutover.py',h);life=load_operator('browsing-pair-lifecycle.py',h)
     session=RootSession(lock,reg,deploy)
     try:

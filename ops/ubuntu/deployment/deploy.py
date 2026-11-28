@@ -183,13 +183,19 @@ def paired_transaction(lock,reg,*,recover=False):
         raise RuntimeError('PAIR_ROOT_SESSION_PIN')
     return runpy.run_path(str(p),run_name='paired_root_session')['dispatch'](lock,reg,globals(),recover=recover)
 
-def recover(reg):
+def recover(reg,*,lock=None):
     state = BASE / 'transaction.json'
     if state.exists() and json.loads(state.read_text())['phase'] not in ('committed','rolled_back'):
         saved=json.loads(state.read_text())
         # Never feed paired runtime journals into the Console-only recovery path.
-        if saved.get('kind') == 'browsing-pair-first-rollout' or reg.get('browsingPair') is not None:
-            raise RuntimeError('PAIRED_RECOVERY_ADAPTER_NOT_ADMITTED')
+        paired=saved.get('kind') == 'browsing-pair-first-rollout'
+        if paired or reg.get('browsingPair') is not None:
+            if not paired or reg.get('browsingPair') is None:
+                raise RuntimeError('PAIRED_RECOVERY_JOURNAL_MISMATCH')
+            if lock is None:raise RuntimeError('PAIRED_DEPLOYMENT_LOCK_REQUIRED')
+            return paired_transaction(lock,reg,recover=True)
+        if any(reg.get(k) is not None for k in ('maintenanceBootstrap','guardedRollback','browsingRuntimePlan')):
+            raise RuntimeError('PAIRED_RECOVERY_REGISTRY_MISMATCH')
         if saved.get('rollback',reg['rollback']) != reg['rollback']: raise RuntimeError('pending rollback identity conflicts with registry')
         old = release(reg,'rollback'); verify(old); restart(old)
         subprocess.run(['/usr/bin/python3','-I',str(BASE/'gates.py'),'rollback'],check=True,timeout=60)
@@ -198,11 +204,19 @@ def recover(reg):
         state.rename(BASE / ('rollback-receipt-'+uuid.uuid4().hex+'.json'))
         print('ROLLBACK_COMPLETE')
 
-def apply(reg):
+def apply(reg,*,lock=None):
     new = release(reg,'candidate'); old = release(reg,'rollback')
     manifest=verify(new); verify(old)
     if not re.fullmatch(r'[0-9a-f]{40}',reg.get('sourceSHA','')) or manifest.get('sourceCommit') != reg['sourceSHA']:
         raise RuntimeError('candidate source identity is not attested')
+    # Route only complete paired registry metadata to the single pinned
+    # controller. Never fall through to the legacy Console-only switch.
+    if pair_required(new) or any(reg.get(k) is not None for k in ('browsingPair','browsingRuntimePlan','maintenanceBootstrap','guardedRollback')):
+        if not PRESERVATION_CUTOVER_ENABLED:raise RuntimeError('PAIRED_CUTOVER_NOT_ADMITTED')
+        if not pair_required(new) or any(reg.get(k) is None for k in ('browsingPair','browsingRuntimePlan','maintenanceBootstrap','guardedRollback')):
+            raise RuntimeError('PAIRED_APPLY_REGISTRY_MISMATCH')
+        if lock is None:raise RuntimeError('PAIRED_DEPLOYMENT_LOCK_REQUIRED')
+        return paired_transaction(lock,reg)
     # This gate precedes the cutover journal and any runtime restart.
     if ((new / 'src/engine/preservation-baseline.ts').exists() or (new / 'dist/engine/preservation-baseline.js').exists()) and not PRESERVATION_CUTOVER_ENABLED:
         raise RuntimeError('PRESERVATION_CUTOVER_NOT_ADMITTED')
@@ -222,25 +236,35 @@ def apply(reg):
         atomic(BASE/'transaction.json',json.dumps({'phase':'committed','at':time.time(),'candidate':reg['candidate'],'rollback':reg['rollback'],'sourceSHA':reg['sourceSHA']}).encode())
         print('CUTOVER_COMMITTED')
     except BaseException:
-        recover(reg); raise
+        recover(reg,lock=lock); raise
 
 def main():
     if os.geteuid()!=0: raise SystemExit('root required')
-    if len(sys.argv)!=2 or sys.argv[1] not in ('verify','apply','rollback','recover','status'): raise SystemExit('invalid operation')
+    expected=None
+    if len(sys.argv)==4 and sys.argv[1]=='apply' and sys.argv[2]=='--registry-sha256' and re.fullmatch('[a-f0-9]{64}',sys.argv[3]):
+        expected=sys.argv[3]
+    elif len(sys.argv)!=2 or sys.argv[1] not in ('verify','apply','rollback','recover','status'):
+        raise SystemExit('invalid operation')
     with (BASE/'lock').open('a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        reg=json.loads((BASE/'registry.json').read_text())
+        registry_raw=(BASE/'registry.json').read_bytes()
+        if expected is not None and hashlib.sha256(registry_raw).hexdigest()!=expected:
+            raise RuntimeError('PAIRED_BROKER_REGISTRY_DRIFT')
+        reg=json.loads(registry_raw)
         if sys.argv[1]=='verify':
             for key in ('candidate','rollback'): verify(release(reg,key))
             print('SEALED_RELEASES_VERIFIED')
         elif sys.argv[1]=='apply':
             if (BASE/'transaction.json').exists() and json.loads((BASE/'transaction.json').read_text())['phase'] not in ('committed','rolled_back'): raise RuntimeError('recover pending transaction first')
-            apply(reg)
+            apply(reg,lock=lock)
         elif sys.argv[1]=='rollback':
-            if reg.get('browsingPair') is not None:
+            if any(reg.get(k) is not None for k in ('browsingPair','browsingRuntimePlan','maintenanceBootstrap','guardedRollback')):
+                raise RuntimeError('PAIRED_RECOVERY_ADAPTER_NOT_ADMITTED')
+            state=BASE/'transaction.json'
+            if state.exists() and json.loads(state.read_text()).get('kind')=='browsing-pair-first-rollout':
                 raise RuntimeError('PAIRED_RECOVERY_ADAPTER_NOT_ADMITTED')
             verify(release(reg,'rollback'))
-            atomic(BASE/'transaction.json',json.dumps({'phase':'pending','rollback':reg['rollback']}).encode());recover(reg)
-        elif sys.argv[1]=='recover': recover(reg)
+            atomic(BASE/'transaction.json',json.dumps({'phase':'pending','rollback':reg['rollback']}).encode());recover(reg,lock=lock)
+        elif sys.argv[1]=='recover': recover(reg,lock=lock)
         else: print((BASE/'transaction.json').read_text() if (BASE/'transaction.json').exists() else 'NOT_STARTED')
 if __name__=='__main__': main()

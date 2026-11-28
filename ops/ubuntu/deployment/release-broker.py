@@ -4,6 +4,8 @@
 Do not execute this source checkout as root. Install the reviewed file into the
 root-owned /opt/console-mcp-deploy/release-broker.py before enabling its unit.
 """
+import ast
+import stat
 import fcntl
 import hashlib
 import json
@@ -270,7 +272,7 @@ def premerge_cleanup_helper(sha):
     return runpy.run_path(str(helper),run_name='installed_premerge_cleanup')['cleanup_run']
 
 
-def execute_operation(operation, sha, config, admission_run=None, lock_fd=None):
+def execute_operation(operation, sha, config, admission_run=None, lock_fd=None, expected_binding=None):
     if operation == PREMERGE_OPERATION:
         # Only an independently installed, root-owned operator can execute this path.
         # Never import or execute candidate controller code as root.
@@ -343,6 +345,10 @@ def execute_operation(operation, sha, config, admission_run=None, lock_fd=None):
         if not current or current.get("sourceSHA") != sha:
             return {"ok": False, "status": "RELEASE_REGISTRY_SHA_MISMATCH"}
         # Existing deploy controller retains its own protected lock and gates.
+        if expected_binding is not None and 'browsingPair' in expected_binding:
+            if operation!='activate' or 'pairedJournalBinding' not in expected_binding:
+                return {"ok":False,"status":"RELEASE_PAIRED_OPERATION_NOT_ADMITTED"}
+            return run("deploy",["apply","--registry-sha256",expected_binding["registrySha256"]])
         return run("deploy", ["apply" if operation == "activate" else "rollback"])
     return {"ok": False, "status": "RELEASE_OPERATION_INVALID"}
 
@@ -423,10 +429,52 @@ def read_transaction(transaction_id):
         return {"ok": False, "status": "RELEASE_TRANSACTION_EVIDENCE_INVALID"}
 
 
+def exact_json(raw):
+    def unique(pairs):
+        result={}
+        for k,v in pairs:
+            if k in result:raise ValueError('RELEASE_DUPLICATE_JSON')
+            result[k]=v
+        return result
+    return json.loads(raw,object_pairs_hook=unique)
+
+def stable_member(path,limit=32*1024*1024):
+    protected(path)
+    stamp=lambda x:(x.st_dev,x.st_ino,x.st_mode,x.st_uid,x.st_gid,x.st_nlink,x.st_size,x.st_mtime_ns,x.st_ctime_ns)
+    a=path.lstat()
+    if not stat.S_ISREG(a.st_mode) or a.st_nlink!=1 or a.st_size>limit:raise RuntimeError('RELEASE_ADMIN_MEMBER_INVALID')
+    with os.fdopen(os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb') as f:
+        if stamp(os.fstat(f.fileno()))!=stamp(a):raise RuntimeError('RELEASE_ADMIN_MEMBER_DRIFT')
+        raw=f.read(limit+1)
+        if len(raw)!=a.st_size or stamp(os.fstat(f.fileno()))!=stamp(a) or stamp(path.lstat())!=stamp(a):
+            raise RuntimeError('RELEASE_ADMIN_MEMBER_DRIFT')
+    return raw
+
+def paired_validator(registry):
+    # Verify exact installed operator bytes BEFORE importing the pure
+    # journal validator and its fixed sibling dependencies.
+    h=registry.get('operatorHashes')
+    if type(h) is not dict:raise RuntimeError('RELEASE_PAIRED_OPERATOR_HASHES')
+    def member(name):
+        if not re.fullmatch('[a-z0-9-]+[.](py|mjs|ps1)',name):raise RuntimeError('RELEASE_PAIRED_OPERATOR_SCOPE')
+        raw=stable_member(BASE/name)
+        if hashlib.sha256(raw).hexdigest()!=h.get(name):raise RuntimeError('RELEASE_PAIRED_OPERATOR_PIN')
+        return raw
+    tree=ast.parse(member('prepare.py'))
+    values=[n.value for n in tree.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='OPERATORS' for t in n.targets)]
+    if len(values)!=1:raise RuntimeError('RELEASE_PAIRED_OPERATOR_DECLARATION')
+    names=ast.literal_eval(values[0])
+    required={'prepare.py','deploy.py','browsing-pair-cutover.py','browsing-pair-maintenance.py','browsing-pair-resume.py','browsing-pair-journal-adoption.py','browsing-pair-repo-tunnel-transition.py','browsing-pair-guarded-rollback.py','browsing-pair-producer-transition.py'}
+    if type(names) is not tuple or len(names)!=len(set(names)) or set(names)!=set(h) or not required<=set(names):
+        raise RuntimeError('RELEASE_PAIRED_OPERATOR_SET')
+    for name in names:member(name)
+    return runpy.run_path(str(BASE/'browsing-pair-cutover.py'),run_name='broker_paired_journal_validator')
+
 def deployment_binding(sha):
     registry_path = BASE / "registry.json"
     protected(registry_path)
-    registry = json.loads(registry_path.read_text())
+    registry_raw=stable_member(registry_path)
+    registry=exact_json(registry_raw)
     checkpoint = registry.get("checkpoint")
     rollback = registry.get("rollback")
     if (registry.get("schemaVersion") != 2 or registry.get("candidate") != sha
@@ -470,6 +518,21 @@ def deployment_binding(sha):
         binding['browsingRuntimePlan']=plan
     elif 'browsingRuntimePlan' in registry:
         raise RuntimeError('RELEASE_PAIR_RUNTIME_PLAN_WITHOUT_PAIR')
+    # Legacy pair inventory records remain readable but never authorize
+    # guarded activation. Any guarded fields require the full contract.
+    guarded=('maintenanceBootstrap','guardedRollback','checkpointManifestSha256')
+    if any(k in registry for k in guarded):
+        if 'browsingPair' not in registry or any(registry.get(k) is None for k in guarded):
+            raise RuntimeError('RELEASE_GUARDED_BINDING_INCOMPLETE')
+        validator=paired_validator(registry)
+        b=validator['binding'](registry)
+        if b.get('maintenanceBootstrap') is None or b.get('guardedRollback') is None or b['maintenanceBootstrap']['activationApprovalSha256']!=b['guardedRollback']['admissionSha256']:
+            raise RuntimeError('RELEASE_GUARDED_BINDING_INVALID')
+        binding['pairedJournalBinding']=b
+        binding['pairedJournalBindingSha256']=validator['pin'](b)
+        binding['registrySha256']=hashlib.sha256(registry_raw).hexdigest()
+        binding['operatorHashes']=registry['operatorHashes']
+        if stable_member(registry_path)!=registry_raw:raise RuntimeError('RELEASE_GUARDED_REGISTRY_DRIFT')
     return binding
 
 
@@ -483,6 +546,44 @@ def transaction_generation_matches(transaction, sha):
         return False
 
 
+def classify_paired_result(expected,sha,result):
+    # Broker lock is held by caller; the deployment lock prevents a
+    # cooperating owner from replacing the journal during classification.
+    # A subprocess exit code alone is never activation evidence.
+    outcome=dict(result)
+    def fail(status,**extra):
+        return dict(outcome,ok=False,status=status,**extra)
+    try:
+        with (BASE/'lock').open('rb') as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            if deployment_binding(sha)!=expected:return fail('RELEASE_TRANSACTION_SUPERSEDED',pairedDisposition='review_required')
+            registry=exact_json(stable_member(BASE/'registry.json'))
+            if hashlib.sha256(stable_member(BASE/'registry.json')).hexdigest()!=expected['registrySha256']:
+                return fail('RELEASE_TRANSACTION_SUPERSEDED',pairedDisposition='review_required')
+            validator=paired_validator(registry)
+            journal_raw=stable_member(BASE/'transaction.json');journal=exact_json(journal_raw)
+            validator['validate'](journal,registry)
+            if journal['binding']!=expected['pairedJournalBinding'] or journal['bindingSha256']!=expected['pairedJournalBindingSha256']:
+                return fail('RELEASE_PAIRED_JOURNAL_BINDING_DRIFT',pairedDisposition='review_required')
+            phase=journal['phase'];decision=journal['decision']
+            if phase not in ('committed','rolled_back'):
+                return fail('RELEASE_PAIRED_RECOVERY_REQUIRED',pairedDisposition='review_required',journalPhase=phase,durableDecision=decision)
+            selected=sha if phase=='committed' else journal['binding']['guardedRollback']['sourceSHA']
+            runtime=registry_status()['runtime']
+            pid=runtime.get('pid')
+            if runtime.get('activeState')!='active' or runtime.get('loadedRelease')!=selected or not isinstance(pid,str) or not pid.isdigit() or int(pid)<=0:
+                return fail('RELEASE_PAIRED_TERMINAL_RUNTIME_MISMATCH',pairedDisposition='review_required',journalPhase=phase)
+            if stable_member(BASE/'transaction.json')!=journal_raw or hashlib.sha256(stable_member(BASE/'registry.json')).hexdigest()!=expected['registrySha256']:
+                return fail('RELEASE_PAIRED_TERMINAL_DRIFT',pairedDisposition='review_required')
+            evidence=dict(journalPhase=phase,durableDecision=decision,journalSha256=hashlib.sha256(journal_raw).hexdigest(),selectedRuntimeSHA=selected,runtimePid=pid)
+            if phase=='rolled_back':
+                return fail('RELEASE_ACTIVATION_ROLLED_BACK',pairedDisposition='rolled_back',**evidence)
+            if result.get('ok') is not True or result.get('exitCode')!=0:
+                return fail('RELEASE_PAIRED_COMMITTED_REVIEW_REQUIRED',pairedDisposition='review_required',**evidence)
+            return dict(outcome,ok=True,status='RELEASE_PAIRED_ACTIVATION_COMMITTED',pairedDisposition='activated',**evidence)
+    except (OSError,ValueError,RuntimeError,KeyError,TypeError,subprocess.SubprocessError) as error:
+        return fail('RELEASE_PAIRED_RESULT_UNVERIFIED',pairedDisposition='review_required',classificationErrorType=type(error).__name__)
+
 def transaction_worker(transaction_id, operation, sha, config):
     try:
         with LOCK.open("a+") as lock:
@@ -495,7 +596,10 @@ def transaction_worker(transaction_id, operation, sha, config):
                 result = {"ok": False, "status": "RELEASE_TRANSACTION_SUPERSEDED"}
             else:
                 try:
-                    result = execute_operation(operation, sha, config)
+                    expected=transaction.get('deploymentBinding',{})
+                    if operation in ('activate','rollback') and 'browsingPair' in expected:
+                        result=execute_operation(operation,sha,config,expected_binding=expected)
+                    else:result = execute_operation(operation, sha, config)
                 except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
                     result = {"ok": False, "status": "RELEASE_CONTROLLER_EXCEPTION", "errorType": type(error).__name__}
                 if result.get("ok") and operation == "prepare":
@@ -506,11 +610,14 @@ def transaction_worker(transaction_id, operation, sha, config):
                                   "errorType": type(error).__name__}
                 elif result.get("ok") and not transaction_generation_matches(transaction, sha):
                     result = {"ok": False, "status": "RELEASE_TRANSACTION_SUPERSEDED"}
+            expected=transaction.get('deploymentBinding',{})
+            if operation=='activate' and 'pairedJournalBinding' in expected and result.get('status')!='RELEASE_TRANSACTION_SUPERSEDED':
+                result=classify_paired_result(expected,sha,result)
             evidence = dict(transaction.get("evidence") or {})
             evidence[operation] = result
             success_states = {"prepare": "prepared", "validate": "validated", "activate": "activated", "rollback": "rolled_back"}
             transaction.update({
-                "state": success_states[operation] if result.get("ok") else operation + "_failed",
+                "state": result.get("pairedDisposition") or (success_states[operation] if result.get("ok") else operation + "_failed"),
                 "operation": operation,
                 "updatedAt": time.time(),
                 "evidence": evidence,
@@ -554,6 +661,9 @@ def handle_transaction(request):
         if transaction.get("state") not in ((expected_state,) if isinstance(expected_state, str) else expected_state):
             return {"ok": False, "status": "RELEASE_TRANSACTION_PHASE_MISMATCH",
                     "transactionId": transaction_id, "observedState": transaction.get("state")}
+        expected=transaction.get('deploymentBinding',{})
+        if 'browsingPair' in expected and (operation=='rollback' or operation=='activate' and 'pairedJournalBinding' not in expected):
+            return {"ok":False,"status":"RELEASE_PAIRED_OPERATION_NOT_ADMITTED","transactionId":transaction_id}
         evidence = transaction.get("evidence")
         required = {"validate": "prepare", "activate": "validate", "rollback": "activate"}[operation]
         if not isinstance(evidence, dict) or not isinstance(evidence.get(required), dict):
