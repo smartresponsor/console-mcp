@@ -168,6 +168,21 @@ def restart(tree):
         ctl('stop', WORKER_UNIT) if worker_unit_installed() else None
     ctl('restart', UNIT)
 
+def paired_transaction(lock,reg,*,recover=False):
+    # Internal source hook only; live admission is deliberately not enabled.
+    # The caller must be the existing root main holding its existing lock.
+    # The root session loads a fixed pinned operator, never a caller factory.
+    if not PRESERVATION_CUTOVER_ENABLED:
+        raise RuntimeError('PAIRED_CUTOVER_NOT_ADMITTED')
+    import stat
+    p=pathlib.Path(__file__).with_name('browsing-pair-root-session.py')
+    s=p.lstat()
+    if not stat.S_ISREG(s.st_mode) or s.st_uid!=0 or s.st_nlink!=1 or s.st_mode&0o022:
+        raise RuntimeError('PAIR_ROOT_SESSION_UNTRUSTED')
+    if hashlib.sha256(p.read_bytes()).hexdigest()!=reg.get('operatorHashes',{}).get(p.name):
+        raise RuntimeError('PAIR_ROOT_SESSION_PIN')
+    return runpy.run_path(str(p),run_name='paired_root_session')['dispatch'](lock,reg,globals(),recover=recover)
+
 def recover(reg):
     state = BASE / 'transaction.json'
     if state.exists() and json.loads(state.read_text())['phase'] not in ('committed','rolled_back'):

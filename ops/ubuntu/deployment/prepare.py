@@ -20,7 +20,7 @@ import uuid
 B = Path('/opt/console-mcp-deploy')
 L = Path('/home/alex/smartresponse/mcp/console-mcp')
 SYSTEM = Path('/etc/systemd/system')
-OPERATORS = ('deploy.py', 'gates.py', 'permissions-check.py', 'lease-check.mjs', 'diagnostic-test.ps1', 'prepare.py', 'release-store-selector.py', 'preservation-admission.py', 'browsing-pair-admission.py', 'browsing-pair-runtime.py', 'browsing-pair-cutover.py', 'browsing-pair-live-witness.py', 'browsing-pair-publication.py', 'browsing-pair-lifecycle.py')
+OPERATORS = ('deploy.py', 'gates.py', 'permissions-check.py', 'lease-check.mjs', 'diagnostic-test.ps1', 'prepare.py', 'release-store-selector.py', 'preservation-admission.py', 'browsing-pair-admission.py', 'browsing-pair-runtime.py', 'browsing-pair-cutover.py', 'browsing-pair-live-witness.py', 'browsing-pair-publication.py', 'browsing-pair-lifecycle.py', 'browsing-pair-checkpoint.py', 'browsing-pair-ingress-publication.py', 'browsing-pair-maintenance.py', 'browsing-pair-replay-publication.py', 'browsing-pair-host-fence.py', 'browsing-pair-legacy-unix-fence.py', 'browsing-pair-startup-transition.py', 'browsing-pair-diagnostic-receiver.py', 'browsing-pair-diagnostic-host.py', 'browsing-pair-host-files.py', 'browsing-pair-resume.py', 'browsing-pair-journal-adoption.py', 'browsing-pair-repo-tunnel-transition.py', 'browsing-pair-host-service.py', 'browsing-pair-guarded-rollback.py', 'browsing-pair-producer-transition.py', 'browsing-pair-runtime-switch.py', 'browsing-pair-guarded-host-operations.py', 'browsing-pair-root-session.py', 'browsing-pair-root-boundaries.py', 'browsing-pair-fixed-host.py', 'browsing-pair-independent-witness.py')
 STORE_SELECTOR = runpy.run_path(str(Path(__file__).with_name('release-store-selector.py')))['store']
 
 
@@ -196,7 +196,12 @@ def prepare(sha, source, deploy, gates):
     if runtime_plan is not None and runtime_plan['baseline']['consolePid'] != pid:
         raise RuntimeError('PAIR_RUNTIME_PID_DRIFT')
     generation = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + '-' + uuid.uuid4().hex
-    checkpoint(generation, pid)
+    saved_checkpoint=checkpoint(generation, pid)
+    checkpoint_pin=None
+    if pair is not None:
+        checkpoint_module=runpy.run_path(str(source/'browsing-pair-checkpoint.py'),run_name='pair_checkpoint')
+        checkpoint_pin=checkpoint_module['seal'](saved_checkpoint,generation)
+        checkpoint_module['verify_console_config'](saved_checkpoint,generation,checkpoint_pin,SYSTEM/'console-mcp.service',SYSTEM/'console-mcp.service.d',Path('/etc/console-mcp/console-mcp.env'))
     reg = dict(schemaVersion=2, candidate=sha, sourceSHA=sha, rollback=old.name, oldPid=pid,
                checkpoint=generation, preparedAt=time.time(), probePort=53446, rollbackProbePort=53447,
                targetPort=9224, expectedWindowCount=len(browser['windows']),
@@ -204,6 +209,7 @@ def prepare(sha, source, deploy, gates):
                rollbackRegistryFingerprint=health['canonicalRegistryFingerprint'],
                operatorHashes={name: digest(source / name) for name in OPERATORS})
     if pair is not None:
+        reg['checkpointManifestSha256']=checkpoint_pin
         reg['browsingPair']=pair
         reg['browsingRuntimePlan']=runtime_plan
     for name in OPERATORS:
@@ -229,6 +235,9 @@ def validate(sha, deploy, gates):
         if digest(B / name) != expected:
             raise RuntimeError('Administrative controller drift')
     pair=deploy['check_pair_generation'](deploy['release'](reg,'candidate'),reg)
+    if pair is not None:
+        checkpoint_module=runpy.run_path(str(B/'browsing-pair-checkpoint.py'),run_name='pair_checkpoint')
+        checkpoint_module['verify_console_config'](B/'checkpoints'/reg['checkpoint'],reg['checkpoint'],reg['checkpointManifestSha256'],SYSTEM/'console-mcp.service',SYSTEM/'console-mcp.service.d',Path('/etc/console-mcp/console-mcp.env'))
     if pair is not None and deploy['pair_runtime_plan'](deploy['release'](reg,'candidate'),pair,gates['show'])!=reg.get('browsingRuntimePlan'):
         raise RuntimeError('PAIR_RUNTIME_PLAN_DRIFT')
     gates['queue']()

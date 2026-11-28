@@ -1,3 +1,4 @@
+import { maintenanceReplayHeld, maintenanceReplayDenied } from "./maintenance-replay-hold.js";
 import { withDirectBrowserOperationLease } from "../service/direct-browser-operation-lease.js";
 import { isEngineEphemeralCleanupSafe } from "./engine-core.js";
 import type { ConsolePolicy } from "../Policy/ConsolePolicy.js";
@@ -50,6 +51,7 @@ const ENGINE_CHAT_URL_BLOCKLIST = ["#settings", "/settings", "/connectors", "con
 export function createEngineBrowserCycleExecutor(options: EngineBrowserCycleExecutorOptions): EngineCycleExecutor {
   return {
     async executeStage(stage: EngineCycleStage, context: EngineCycleContext): Promise<Record<string, unknown>> {
+      if (maintenanceReplayHeld()) return maintenanceReplayDenied(context.taskId);
       const cooldown = inspectEngineRateLimitCooldown(context.task);
       if (cooldown.active && stage !== "answer_capture" && stage !== "gateway_decision" && stage !== "complete") {
         return { ok: false, stage, status: "ENGINE_CYCLE_STAGE_NOT_READY", rate_limit_cooldown: cooldown, next_action: "wait for durable rate-limit cooldown; then resume the same task" };
@@ -235,6 +237,7 @@ async function readEngineRuntimeSlotLease(lockPath: string): Promise<Record<stri
 // the "go" cmcp flow, so orphan-detection (ENGINE_CYCLE_ANSWER_ORPHANED) and stage blocking stay
 // in effect on both the manual and automatic paths.
 export async function runEngineCycleRounds(paths: EnginePaths, executorOptions: EngineBrowserCycleExecutorOptions, roundOptions: EngineCycleRoundOptions): Promise<Record<string, unknown>> {
+  if (maintenanceReplayHeld()) return { ...maintenanceReplayDenied(roundOptions.taskId), round_count: 0 };
   const managementSnapshot = await getEngineTaskStatus(paths, roundOptions.taskId);
   const managedTask = managementSnapshot.task && typeof managementSnapshot.task === "object" ? managementSnapshot.task as Record<string, unknown> : {};
   if (["paused", "stopped", "cancelled"].includes(String(managedTask.management_state ?? "")) || ["cancelled", "paused"].includes(String(managedTask.status ?? ""))) {
@@ -1407,6 +1410,7 @@ async function executePromptSubmitStage(options: EngineBrowserCycleExecutorOptio
   const beforeSubmit = await runChatGptMessageCapture({ ports: options.ports, preferredChatId: typeof context.task.chat_id === "string" ? String(context.task.chat_id) : undefined, expectedTargetId: targetId, requireChatId: typeof context.task.chat_id === "string", maxMessages: options.maxMessages, timeoutMs: options.timeoutMs });
   const latestAssistant = typeof beforeSubmit.latest_assistant === "object" && beforeSubmit.latest_assistant !== null ? beforeSubmit.latest_assistant as Record<string, unknown> : {};
   const baselineAssistantHash = stringField(latestAssistant, "hash");
+  if (maintenanceReplayHeld()) return maintenanceReplayDenied(context.taskId);
   const sent = await submitBrowserSession({ ports: options.ports, expectedTargetId: targetId, expectedDraftHash: String(context.task.draft_hash), expectedDraftLength: Number(context.task.draft_length), confirmSubmit: true, timeoutMs: options.timeoutMs });
   const irreversibleSubmit = sent.submitted === true || sent.retry_safe === false;
   if (!irreversibleSubmit) return { ok: false, stage: "prompt_submit", status: "ENGINE_CYCLE_STAGE_BLOCKED", sent, recovery: classifySubmitRecovery(sent), next_action: "resolve submit blocker" };
@@ -1683,6 +1687,7 @@ async function executeReplySubmitStage(options: EngineBrowserCycleExecutorOption
   if (!targetId) return bindingRequired("reply_submit", context);
   const experience = await assertChatGptNormalChatExperience({ ports: options.ports, targetId, timeoutMs: options.timeoutMs });
   if (experience.ok !== true) return { ok: false, stage: "reply_submit", status: "ENGINE_CYCLE_STAGE_BLOCKED", experience, next_action: "normal Chat experience was not confirmed before continuation submit; stop the CMCP cycle without submitting" };
+  if (maintenanceReplayHeld()) return maintenanceReplayDenied(context.taskId);
   const dispatched = await submitBrowserSession({ ports: options.ports, expectedTargetId: targetId, expectedDraftHash: String(context.task.reply_back_hash), expectedDraftLength: Number(context.task.reply_back_length), confirmSubmit: true, timeoutMs: options.timeoutMs });
   if (dispatched.submitted !== true) return { ok: false, stage: "reply_submit", status: "ENGINE_CYCLE_STAGE_BLOCKED", dispatched };
   const recorded = await recordEngineReplyBackDispatch(context.paths, context.taskId, { ...dispatched, experience });

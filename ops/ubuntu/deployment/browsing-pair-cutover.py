@@ -8,6 +8,19 @@ import copy
 import hashlib
 import json
 import re
+import runpy
+from pathlib import Path
+
+MAINTENANCE=runpy.run_path(str(Path(__file__).with_name("browsing-pair-maintenance.py")),run_name="pair_maintenance_contract")
+
+RESUME=runpy.run_path(str(Path(__file__).with_name('browsing-pair-resume.py')),run_name='pair_resume_contract')
+
+ADOPTION=runpy.run_path(str(Path(__file__).with_name('browsing-pair-journal-adoption.py')),run_name='pair_journal_adoption')
+REPO=runpy.run_path(str(Path(__file__).with_name('browsing-pair-repo-tunnel-transition.py')),run_name='pair_repo_transition')
+
+BRIDGE=runpy.run_path(str(Path(__file__).with_name('browsing-pair-guarded-rollback.py')),run_name='guarded_rollback_contract')
+
+PRODUCER=runpy.run_path(str(Path(__file__).with_name('browsing-pair-producer-transition.py')),run_name='pair_producer_transition')
 
 FORWARD=('quiesce','install_pair','start_worker','restart_console','verify_pair','resume_ingress')
 ROLLBACK=('quiesce','drain_worker','stop_worker','restore_config','restart_legacy','verify_legacy','resume_ingress')
@@ -24,10 +37,17 @@ def binding(reg):
     require(isinstance(c,str) and SHA.fullmatch(c) and reg.get('sourceSHA')==c,'PAIR_TX_SOURCE')
     require(isinstance(reg.get('rollback'),str) and re.fullmatch('[A-Za-z0-9][A-Za-z0-9._-]{0,100}',reg['rollback']) and reg['rollback']!=c,'PAIR_TX_ROLLBACK')
     require(isinstance(reg.get('checkpoint'),str) and CHECKPOINT.fullmatch(reg['checkpoint']),'PAIR_TX_CHECKPOINT')
+    checkpoint_pin=reg.get('checkpointManifestSha256')
+    require(isinstance(checkpoint_pin,str) and re.fullmatch('[0-9a-f]{64}',checkpoint_pin),'PAIR_TX_CHECKPOINT_PIN')
     require(type(pair) is dict and pair.get('consoleSHA')==c and pair.get('activationEligible') is False,'PAIR_TX_PAIR')
     require(type(plan) is dict and plan.get('pair')==pair and plan.get('activationEligible') is False and plan.get('baseline',{}).get('consolePid')==reg.get('oldPid'),'PAIR_TX_PLAN')
-    return dict(candidate=c,rollback=reg['rollback'],sourceSHA=c,checkpoint=reg['checkpoint'],
+    result=dict(candidate=c,rollback=reg['rollback'],sourceSHA=c,checkpoint=reg['checkpoint'],checkpointManifestSha256=checkpoint_pin,
                 pair=copy.deepcopy(pair),plan=copy.deepcopy(plan))
+    maintenance=MAINTENANCE['plan'](reg)
+    if maintenance is not None:result['maintenanceBootstrap']=maintenance
+    bridge=BRIDGE['binding'](reg)
+    if bridge is not None:result['guardedRollback']=bridge
+    return result
 
 def pin(b):
     return hashlib.sha256(json.dumps(b,sort_keys=True,separators=(',',':')).encode()).hexdigest()
@@ -57,6 +77,9 @@ def validate(state,reg):
     require(phase in ('pending','committed','rolled_back'),'PAIR_TX_PHASE')
     if phase!='pending':
         require(intent is None and done==list(steps) and decision==phase and ((phase=='committed')==(direction=='forward')),'PAIR_TX_TERMINAL')
+    RESUME['validate_progress'](state)
+    PRODUCER['validate'](state)
+    if b.get('guardedRollback') is None:ADOPTION['validate_state'](state,REPO)
     return steps
 
 def durable(write,state):
@@ -76,6 +99,10 @@ def execute(state,reg,write,backend):
         # Backend must be idempotent on recovery and independently verify
         # its own postcondition. An exception leaves the intent durable.
         require(backend.step(state['direction'],step,copy.deepcopy(state['binding'])) is True,'PAIR_TX_STEP_UNVERIFIED:'+step)
+        if state['binding'].get('maintenanceBootstrap') is not None:
+            observed=backend.resume_journal()
+            validate(observed,reg)
+            state=(PRODUCER['adopt_parent'](state,observed,step,RESUME) if state['binding'].get('guardedRollback') is not None else ADOPTION['adopt_parent'](state,observed,step,REPO,RESUME))
         state['completed'].append(step)
         state['intent']=None
         durable(write,state)
@@ -87,6 +114,10 @@ def recover(state,reg,write,backend,explicit=False):
     validate(state,reg)
     if state['phase']=='rolled_back':return copy.deepcopy(state)
     if state['phase']=='committed' and not explicit:return copy.deepcopy(state)
+    # A healthy committed forward generation must not be disrupted by an
+    # explicit maintenance rollback whose legacy startup cannot yet be fenced.
+    if state['phase']=='committed' and explicit and state['binding'].get('maintenanceBootstrap') is not None:
+        raise RuntimeError('PAIR_TX_LEGACY_ROLLBACK_NOT_ADMITTED')
     if state['phase']=='pending' and state['decision'] is not None:
         # Finish reopening/finalization, never undo already accepted requests.
         # Explicit rollback requires a separate call after finalization.
@@ -95,6 +126,8 @@ def recover(state,reg,write,backend,explicit=False):
         # Before the decision, never resume a partial forward switch.
         prior=dict(completed=copy.deepcopy(state['completed']),intent=state['intent'],phase=state['phase'],decision=state['decision'])
         state=copy.deepcopy(state)
+        if 'resumeProgress' in state:
+            prior['resumeProgress']=state.pop('resumeProgress')
         state.update(phase='pending',direction='rollback',completed=[],intent=None,decision=None,forwardEvidence=prior)
         durable(write,state)
     return execute(state,reg,write,backend)

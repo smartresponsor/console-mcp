@@ -159,15 +159,31 @@ def ingress_health(health,pid,generation=None):
         require(re.fullmatch('[a-f0-9]{32}',generation) and info.get('generation')==generation and info.get('state')=='quiescing' and count==0 and info.get('drained') is True,'PAIR_WITNESS_INGRESS_NOT_DRAINED')
     return {'protocol':1,'state':info.get('state'),'activeHandlers':count,'drained':info.get('drained') is True}
 
-def witness(console,browsing,pair,runtime,show,rpc,generation):
+def witness(console,browsing,pair,runtime,show,rpc,generation,*,diagnostic=None):
     require(os.getuid()==os.geteuid()==0,'PAIR_WITNESS_ADMIN_REQUIRED')
     cp=unit_pid(show,CONSOLE_UNIT);wp=unit_pid(show,WORKER_UNIT)
     ci,wi=proc_identity(cp),proc_identity(wp)
     require(listener_pid(3334)==cp and listener_pid(8791)==wp,'PAIR_WITNESS_LISTENER_MISMATCH')
     c=proc_snapshot(cp,console,browsing);w=proc_snapshot(wp,console,browsing,True)
     result=runtime['verify_effective'](console,browsing,pair,c,w)
-    ingress=ingress_health(rpc(cp,3334,'read_.system.console.health'),cp,generation)
-    worker=worker_protocol(w['env']['BROWSER_MCP_BROWSER_WORKER_TOKEN'],w['env']['BROWSER_MCP_WORKER_DRAIN_TOKEN'],generation=generation)
+    if diagnostic is None:
+        ingress=ingress_health(rpc(cp,3334,'read_.system.console.health'),cp,generation)
+        worker=worker_protocol(w['env']['BROWSER_MCP_BROWSER_WORKER_TOKEN'],w['env']['BROWSER_MCP_WORKER_DRAIN_TOKEN'],generation=generation)
+    else:
+        # Maintenance path: cold fence remains intact. Never fall back to TCP.
+        require(type(generation) is str and re.fullmatch('[a-f0-9]{32}',generation),'PAIR_DIAGNOSTIC_GENERATION')
+        require(diagnostic.g==generation and diagnostic.b['pair']==pair,'PAIR_DIAGNOSTIC_BINDING')
+        a=diagnostic.probe('console',cp); b=diagnostic.probe('worker',wp)
+        for role,pid,s in (('console',cp,a),('worker',wp,b)):
+            require(type(s) is dict and set(s)=={'protocol','role','generation','state','activeCount','drained','pid'} and type(s['protocol']) is int and s['protocol']==1 and s['role']==role and s['generation']==generation and s['state']=='quiescing' and type(s['activeCount']) is int and s['activeCount']==0 and s['drained'] is True and type(s['pid']) is int and s['pid']==pid,'PAIR_DIAGNOSTIC_SNAPSHOT')
+        ingress={'protocol':1,'state':'quiescing','activeHandlers':0,'drained':True,'transport':'unix-status'}
+        worker={'status':'PAIR_WORKER_DIAGNOSTIC_PASS','draining':True,'activeOperations':0,'drained':True,'ingressProtocol':1,'ingressState':'quiescing','ingressGeneration':generation,'transport':'unix-status'}
     require(worker['drained'] is True and worker['activeOperations']==0,'PAIR_WITNESS_WORKER_NOT_DRAINED')
     require(unit_pid(show,CONSOLE_UNIT)==cp and unit_pid(show,WORKER_UNIT)==wp and proc_identity(cp)==ci and proc_identity(wp)==wi and listener_pid(3334)==cp and listener_pid(8791)==wp,'PAIR_WITNESS_RUNTIME_DRIFT')
     return dict(result,ingress=ingress,worker=worker,activationEligible=False)
+
+def maintenance_witness(console,browsing,pair,runtime,show,generation,diagnostic):
+    require(diagnostic is not None,'PAIR_DIAGNOSTIC_REQUIRED')
+    def denied(*args,**kwargs):
+        raise RuntimeError('PAIR_MAINTENANCE_TCP_FORBIDDEN')
+    return witness(console,browsing,pair,runtime,show,denied,generation,diagnostic=diagnostic)

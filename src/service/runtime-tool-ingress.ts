@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import type { ServerResponse } from "node:http";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 const markerPath = "/var/lib/console-mcp-deployment-quiesce";
@@ -85,7 +86,18 @@ export function createRuntimeToolIngress(marker: () => IngressMarker, enabled: b
       },
     }) as McpServer;
   }
-  return { snapshot, invoke, wrap };
+  function rejectClosedUnixRequest(res: ServerResponse): boolean {
+    const state = read();
+    if (state.state === "open") return false;
+    // Check before HTTP routing, auth, trace, body parsing or dispatch.
+    // Applies to every request, including a reused/accepted descriptor.
+    res.writeHead(503, { "Content-Type": "application/json; charset=utf-8",
+      "Connection": "close", "Cache-Control": "no-store" });
+    res.end(JSON.stringify({ ok: false, status: "RUNTIME_UNIX_INGRESS_QUIESCED",
+      reason: state.state, mutation_attempted: false, automatic_retry_allowed: false }));
+    return true;
+  }
+  return { snapshot, invoke, wrap, rejectClosedUnixRequest };
 }
 
 export const runtimeToolIngress = createRuntimeToolIngress(readMarker,

@@ -165,19 +165,26 @@ def main():
   h=rpc(pid,3334,'read_.system.console.health');assert h['ok'] and h['pid']==pid
   assert (B/'sandbox-result.json').exists();s=json.loads((B/'sandbox-result.json').read_text());assert s['candidate']==reg['candidate'] and s['sourceSHA']==reg['sourceSHA'] and s['passed'] and time.time()-s['at']<600,'sandbox proof stale'
   # Refresh the actual service sandbox: native visibility and independent inert lease test.
-  subprocess.run(['/usr/bin/systemctl','restart','console-mcp-candidate-check.service'],check=True,timeout=60,stdout=subprocess.DEVNULL)
-  assert show('console-mcp-candidate-check.service','ActiveState')=='active'
-  probe=int(show('console-mcp-candidate-check.service','MainPID'))
-  health=rpc(probe,reg['probePort'],'read_.system.console.health')
-  manifest=json.loads((STORE_SELECTOR(B)/reg['candidate']/'release.json').read_text())
-  assert manifest['sourceCommit']==reg['sourceSHA'] and health['buildFingerprint']==manifest['buildFingerprint']
-  assert health['canonicalRegistryFingerprint']==s['registryFingerprint'],'candidate command registry drift'
-  result=rpc(probe,reg['probePort'],'write.web.browser.bind',{'browserSession':'visible','targetId':(B/'target-id').read_text().strip()})
-  assert result.get('ok') and result.get('status')=='WEB_TARGET_BOUND',str(result.get('nonJsonToolError','sandbox browser bind failed'))
-  assert result['visible_session']['visibility_verified'] and result['visible_session']['user_interaction_ready']
-  # Browser inventory must remain stable through the test.
-  assert browser()==actual
-  queue()
+  try:
+   subprocess.run(['/usr/bin/systemctl','restart','console-mcp-candidate-check.service'],check=True,timeout=60,stdout=subprocess.DEVNULL)
+   assert show('console-mcp-candidate-check.service','ActiveState')=='active'
+   probe=int(show('console-mcp-candidate-check.service','MainPID'))
+   health=rpc(probe,reg['probePort'],'read_.system.console.health')
+   manifest=json.loads((STORE_SELECTOR(B)/reg['candidate']/'release.json').read_text())
+   assert manifest['sourceCommit']==reg['sourceSHA'] and health['buildFingerprint']==manifest['buildFingerprint']
+   assert health['canonicalRegistryFingerprint']==s['registryFingerprint'],'candidate command registry drift'
+   result=rpc(probe,reg['probePort'],'write.web.browser.bind',{'browserSession':'visible','targetId':(B/'target-id').read_text().strip()})
+   assert result.get('ok') and result.get('status')=='WEB_TARGET_BOUND',str(result.get('nonJsonToolError','sandbox browser bind failed'))
+   assert result['visible_session']['visibility_verified'] and result['visible_session']['user_interaction_ready']
+   # Browser inventory must remain stable through the test.
+   assert browser()==actual
+   queue()
+  finally:
+   if reg.get('browsingPair') is not None:
+    subprocess.run(['/usr/bin/systemctl','stop','console-mcp-candidate-check.service'],check=True,timeout=60,stdout=subprocess.DEVNULL)
+    assert show('console-mcp-candidate-check.service','ActiveState')=='inactive'
+    assert show('console-mcp-candidate-check.service','MainPID')=='0'
+    assert show('console-mcp-candidate-check.service','Job')==''
  elif mode in ('post','rollback'):
   expected=json.loads((STORE_SELECTOR(B)/reg['candidate' if mode=='post' else 'rollback']/'release.json').read_text())['buildFingerprint']
   h=None

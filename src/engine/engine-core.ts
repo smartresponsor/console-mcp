@@ -1,3 +1,4 @@
+import { maintenanceReplayHeld, maintenanceReplayDenied } from "./maintenance-replay-hold.js";
 import { mkdir, open, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
 import crypto from "node:crypto";
 import { existsSync } from "node:fs";
@@ -472,6 +473,7 @@ export function isEngineTaskPreSubmitReconfigurable(task: Record<string, unknown
 }
 
 export async function resetEngineTaskForPreSubmitReconfiguration(paths: EnginePaths, taskId: string): Promise<Record<string, unknown>> {
+  if (maintenanceReplayHeld()) return maintenanceReplayDenied(taskId);
   await ensureWriteRuntime(paths);
   const task = await readTask(paths, taskId);
   if (!task) return { ok: false, status: "ENGINE_PRE_SUBMIT_RECONFIGURATION_TASK_NOT_FOUND", task_id: taskId };
@@ -584,6 +586,7 @@ export async function getEngineStatus(paths: EnginePaths): Promise<Record<string
 }
 
 export async function setEngineManagementState(paths: EnginePaths, taskId: string, action: "pause" | "resume"): Promise<Record<string, unknown>> {
+  if (action === "resume" && maintenanceReplayHeld()) return maintenanceReplayDenied(taskId);
   await ensureWriteRuntime(paths);
   if (!/^engine-[a-zA-Z0-9-]+$/.test(taskId)) return { ok: false, status: "ENGINE_TASK_ID_INVALID" };
   const lockPath = path.join(paths.lockDir, taskId + ".management.lock");
@@ -621,6 +624,7 @@ export async function listEngineTask(paths: EnginePaths): Promise<Record<string,
 }
 
 export async function workerTick(paths: EnginePaths, taskId?: string): Promise<Record<string, unknown>> {
+  if (maintenanceReplayHeld()) return maintenanceReplayDenied(taskId);
   await ensureWriteRuntime(paths);
   const task = taskId ? await readTask(paths, taskId) : (await readTaskSummary(paths)).find((item) => (item.status === "queued" || item.status === "planned" || item.status === "running") && !["paused", "stopped", "cancelled"].includes(item.management_state ?? "active"));
   if (!task) {
@@ -1124,6 +1128,7 @@ export async function recoverEnginePreSubmitBaseline(paths: EnginePaths, taskId:
 }
 
 export async function authorizeEngineTaskExecution(paths: EnginePaths, taskId: string, input: { authorizedBy: "adopt" | "go"; maxAutoIterations: number }): Promise<Record<string, unknown>> {
+  if (maintenanceReplayHeld()) return maintenanceReplayDenied(taskId);
   await ensureWriteRuntime(paths);
   const task = await readTask(paths, taskId);
   if (!task) return { ok: false, error: "task_not_found", task_id: taskId };
@@ -1223,6 +1228,7 @@ export async function recordEngineExecutionSpecification(paths: EnginePaths, tas
 }
 
 export async function isEngineTaskExecutionAuthorized(paths: EnginePaths, taskId: string): Promise<boolean> {
+  if (maintenanceReplayHeld()) return false;
   await ensureReadRuntime(paths);
   const task = await readTask(paths, taskId);
   return task !== null && isTaskExecutionAuthorized(task);
@@ -1585,6 +1591,7 @@ export async function recordEngineReplyBackDispatch(paths: EnginePaths, taskId: 
 }
 
 export async function resetEngineCycleRoundState(paths: EnginePaths, taskId: string): Promise<Record<string, unknown>> {
+  if (maintenanceReplayHeld()) return maintenanceReplayDenied(taskId);
   await ensureWriteRuntime(paths);
   const task = await readTask(paths, taskId);
   if (!task) return { ok: false, error: "task_not_found", task_id: taskId };
