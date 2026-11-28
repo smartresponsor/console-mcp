@@ -43,7 +43,7 @@ class RootSession:
         # owner fails immediately. No separate lock file or unlock here.
         fcntl.flock(self.lock.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
     def read_member(self,name,optional=False):
-        need(name in ('registry.json','transaction.json') or re.fullmatch(r'(maintenance-plan|maintenance-custody|maintenance-admission|maintenance-producer-outcomes|maintenance-outcomes|maintenance-lease-root)-[a-f0-9]{32}\.json',name),'ROOT_SESSION_FILE_SCOPE')
+        need(name in ('registry.json','transaction.json') or re.fullmatch(r'(maintenance-plan|maintenance-custody|maintenance-admission|maintenance-producer-outcomes|maintenance-outcomes|maintenance-lease-root|maintenance-reconciliation)-[a-f0-9]{32}\.json',name),'ROOT_SESSION_FILE_SCOPE')
         self.lock_guard()
         try:n=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=self.fd)
         except FileNotFoundError:
@@ -95,6 +95,33 @@ class RootSession:
         finally:
             try:os.unlink(tmp,dir_fd=self.fd)
             except FileNotFoundError:pass
+    def verify_fresh_reconciliation(self,state,pin):
+        # Exact owner-supplied record under existing root custody, not an
+        # inferred approval from outcome counts or the durable decision.
+        need(self.read()==state and state['phase'] in ('committed','rolled_back') and state['decision']==state['phase'],'ROOT_SESSION_FRESH_TERMINAL')
+        b=state['binding'];g=b['checkpoint'].rsplit('-',1)[-1]
+        raw=self.pin_member('maintenance-reconciliation-'+g+'.json',pin)
+        legacy=self.read_member('maintenance-outcomes-'+g+'.json')
+        p=state['producerProgress'];producer=self.pin_member('maintenance-producer-outcomes-'+g+'.json',p['outcomeSha256'])
+        l=decode(legacy);v=decode(producer)
+        need(l['bindingSha256']==v['bindingSha256']==state['bindingSha256'] and l['generation']==v['generation']==g and l['automaticReplayAllowed'] is False and v['automaticReplayAllowed'] is False,'ROOT_SESSION_FRESH_OUTCOME_BINDING')
+        expected={'schemaVersion':1,'kind':'owner-fresh-execution-reconciliation','generation':g,'bindingSha256':state['bindingSha256'],'decision':state['decision'],'legacyOutcomeSha256':digest(legacy),'producerOutcomeSha256':p['outcomeSha256'],'historicalReplayAllowed':False,'freshExecutionAllowed':True,'historicalDisposition':'retain_quarantined'}
+        need(type(decode(raw).get('schemaVersion')) is int and decode(raw)==expected,'ROOT_SESSION_FRESH_RECONCILIATION_BINDING')
+        need(self.read()==state,'ROOT_SESSION_FRESH_DRIFT')
+        return True
+    def publish_fresh_execution(self,pin):
+        # Internal root API, deliberately NOT wired to an automatic lifecycle
+        # step or a public tool. The owner must explicitly supply the record.
+        need(self.uid==0 and os.getuid()==os.geteuid()==0,'ROOT_SESSION_FRESH_ROOT')
+        s=self.read();need(self.verify_fresh_reconciliation(s,pin) is True,'ROOT_SESSION_FRESH_AUTHORITY')
+        g=s['binding']['checkpoint'].rsplit('-',1)[-1];h=self.reg['operatorHashes']
+        replay=load_operator('browsing-pair-replay-publication.py',h)
+        ingress=load_operator('browsing-pair-ingress-publication.py',h)
+        fd=ingress['open_production_parent']()
+        try:
+            need(ingress['read'](fd,0) is None,'ROOT_SESSION_FRESH_INGRESS_CLOSED')
+            return replay['publish_fresh'](fd,g,0,self.read,self.reg,self.validate,pin,self.verify_fresh_reconciliation)
+        finally:os.close(fd)
     def current(self):
         self.guard();raw=self.read_member('transaction.json',optional=True)
         return None if raw is None else decode(raw)

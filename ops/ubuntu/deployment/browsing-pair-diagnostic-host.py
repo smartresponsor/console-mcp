@@ -4,7 +4,7 @@ No entrypoint, deployment authority, service start/stop, or ingress mutation.
 import os, pathlib, re, runpy, stat
 P=pathlib.Path
 BASE=P('/run/console-mcp-diagnostic')
-UID=993;GID=1001
+UID=993;GID=988
 UNITS={'console':'console-mcp.service','worker':'browser-mcp-worker.service'}
 PUBLISHER='dist/service/maintenance-diagnostic-publisher.js'
 LIVE=P('/home/alex/smartresponse/mcp/console-mcp')
@@ -96,7 +96,7 @@ class DiagnosticWitness:
             need(pid==expected_pid,'DIAG_ADAPTER_MAINPID')
             # Fresh just-in-time bind: no queued pre-start publisher attempts.
             # The runtime retries status-only publication once per second.
-            r=self.receiver['Receiver'](d,self.g,role,authorized)
+            r=self.receiver['Receiver'](d,self.g,role,authorized,gid=GID)
             visible=P('/proc')/str(pid)/'root'/str(r.path).lstrip('/')
             need(inode(visible)==inode(r.path),'DIAG_ADAPTER_MOUNT_VISIBILITY')
             result=r.receive(pid,pin,timeout=5)

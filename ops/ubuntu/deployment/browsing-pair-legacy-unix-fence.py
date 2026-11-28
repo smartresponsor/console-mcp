@@ -59,6 +59,22 @@ class DirectoryFence:
         allowed={original,(b['uid'],b['gid'],0),(self.admin_uid,self.admin_gid,0),(self.admin_uid,self.admin_gid,0o700)}
         need(actual in allowed,'UNIX_FENCE_METADATA_DRIFT')
         return actual
+    def observation(self):
+        # Read-only classification of the *actual* pinned directory state.
+        # Mixed crash states are not sufficient for runtime start.
+        self.guard('verify')
+        states=[]
+        for path in PATHS:
+            fd=open_member(self.parent,Path(path).name)
+            try:
+                a=self.inspect(path,fd);self.state(path,a)
+                if a==self.base[path]:states.append('original')
+                elif (a['uid'],a['gid'],a['mode'])==(self.admin_uid,self.admin_gid,0o700):states.append('closed')
+                else:states.append('partial')
+            finally:os.close(fd)
+        if all(x=='original' for x in states):return 'original'
+        if all(x=='closed' for x in states):return 'closed'
+        return 'partial'
     def verify(self):
         self.guard('verify')
         for path in PATHS:

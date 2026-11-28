@@ -23,3 +23,22 @@ def publish(fd,g,uid,journal,reg,validate,verify_external):
     P['publish_one'](fd,NAME,expected(g,state),g,uid)
     require(journal()==state,'REPLAY_HOLD_JOURNAL_DRIFT')
     return verify(fd,g,uid,state)
+
+RESUME_NAME='console-mcp-maintenance-replay-resume'
+def fresh_expected(g,state,reconciliation_pin):
+    require(type(reconciliation_pin) is str and re.fullmatch('[a-f0-9]{64}',reconciliation_pin),'REPLAY_RECONCILIATION_PIN')
+    expected(g,state)
+    return (json.dumps(dict(schemaVersion=1,generation=g,bindingSha256=state['bindingSha256'],reconciliationSha256=reconciliation_pin,freshExecutionAllowed=True,historicalReplayAllowed=False),sort_keys=True,separators=(',',':'))+'\n').encode()
+def publish_fresh(fd,g,uid,journal,reg,validate,reconciliation_pin,verify_reconciliation):
+    """Only after a terminal selected-runtime decision and exact separately
+    authorized reconciliation. No historical task is rewritten or released.
+    The original hold remains present; no automatic call from cutover."""
+    state=journal();validate(state,reg)
+    require(state['phase'] in ('committed','rolled_back') and state['decision']==state['phase'] and state['intent'] is None,'REPLAY_FRESH_TERMINAL_REQUIRED')
+    require(verify_reconciliation(state,reconciliation_pin) is True and journal()==state,'REPLAY_FRESH_RECONCILIATION_REQUIRED')
+    P['check_dir'](fd,uid)
+    require(verify(fd,g,uid,state) is True,'REPLAY_FRESH_HOLD_REQUIRED')
+    raw=fresh_expected(g,state,reconciliation_pin)
+    P['publish_one'](fd,RESUME_NAME,raw,g,uid)
+    require(P['read_member'](fd,RESUME_NAME,uid)==raw and verify(fd,g,uid,state) is True and journal()==state,'REPLAY_FRESH_POST')
+    return True

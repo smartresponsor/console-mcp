@@ -232,12 +232,14 @@ def protected():
         listeners[str(port)]=executable(int(next(iter(pids))))
     return {'units':out,'cdp':listeners}
 def checked_scan(label):
-    a,owners,refs,races,errors,mounts,metrics=scan(label)
-    # Deliberately conservative: no missing descriptor table, namespace or
-    # process race can be silently interpreted as absence.
-    need(not (races or errors or mounts or metrics['deadlineReached'] or metrics['unverifiedThreadTables']),'HOST_WITNESS_SCAN_INCOMPLETE')
-    need(len(refs)<=64,'HOST_WITNESS_NAMESPACE_LIMIT')
-    return a,owners,refs
+    for attempt in range(3):
+        a,owners,refs,races,errors,mounts,metrics=scan(label+':'+str(attempt+1))
+        # Retry churn only. All access, table and namespace coverage failures
+        # remain fail-closed. Never merge partial observations into a pass.
+        need(not (errors or mounts or metrics['deadlineReached'] or metrics['unverifiedThreadTables']),'HOST_WITNESS_SCAN_INCOMPLETE')
+        need(len(refs)<=64,'HOST_WITNESS_NAMESPACE_LIMIT')
+        if not races:return a,owners,refs
+    raise RuntimeError('HOST_WITNESS_SCAN_INCOMPLETE')
 def host_namespace():return os.readlink('/proc/1/ns/net')
 def no_old_unix(old,selected_pid=None):
     need(type(old) is list and len(old)<=4096 and old==sorted(set(old)) and all(type(i) is int and i>0 for i in old),'HOST_WITNESS_OLD_INODE_PIN')
@@ -279,4 +281,31 @@ def restored(u,props,pin,approved):
         p=executable(int(a['MainPID']))
         need(p['uid']==approved['uid'] and p['executableSha256']==approved['executableSha256'] and p['cgroup']=='0::/system.slice/'+u,'HOST_WITNESS_RESTORE_PROCESS')
     z=unit(u);need(z['MainPID']==a['MainPID'] and z['InvocationID']==a['InvocationID'] and z['ActiveState']=='active','HOST_WITNESS_RESTORE_DRIFT')
+    return True
+
+def bounded_exclusion(selected_pid,excluded_units,phase):
+    # A complete native observation of relevant endpoints and processes.
+    # Not a proof against a hostile administrator or future process launch.
+    need(phase in ('predecision','resume-held'),'HOST_WITNESS_EXCLUSION_PHASE')
+    need(selected_pid is None or type(selected_pid) is int and selected_pid>0,'HOST_WITNESS_EXCLUSION_PID')
+    need(type(excluded_units) in (list,tuple) and all(type(u) is str and re.fullmatch('[a-z0-9.-]+[.](service|timer)',u) for u in excluded_units),'HOST_WITNESS_EXCLUSION_UNITS')
+    def observe(label):
+        procs,owners,refs=checked_scan(label)
+        for v in procs.values():
+            c=v['cgroup'].splitlines()
+            need(not any(x=='0::/system.slice/'+u or x.startswith('0::/system.slice/'+u+'/') for x in c for u in excluded_units),'HOST_WITNESS_EXCLUDED_CGROUP_MEMBER')
+        deadline=time.monotonic()+45
+        for key,paths in sorted(refs.items()):
+            n=inspect_namespace(key,paths,owners,deadline)
+            if key!=host_namespace():need(not n['nonLoopbackInterfaces'],'HOST_WITNESS_NAMESPACE_ROUTE')
+            if phase=='predecision':
+                # Unix DAC does not revoke existing descriptors. Before
+                # ingress release, every selected endpoint/peer must be
+                # exclusively owned by the selected Console (or absent).
+                for row in n['unix']:
+                    for inode in {row['inode'],row['peerInode']}-{0}:
+                        need(selected_pid is not None and owners.get(inode,set())=={selected_pid},'HOST_WITNESS_EXTERNAL_UNIX_PEER')
+        return set(refs)
+    x=observe('bounded-exclusion-before');y=observe('bounded-exclusion-after')
+    need(x==y,'HOST_WITNESS_NAMESPACE_DRIFT')
     return True

@@ -45,17 +45,56 @@ class FixedHost:
         self.same(b);return self.files.checkpoint_verify(b)
     def verify_maintenance_authority(self,b):
         self.same(b)
-        # Never transform inventory, source build, or root ownership alone
-        # into owner admission. No approved live record exists yet.
-        raise RuntimeError('FIXED_HOST_MAINTENANCE_AUTHORITY_NOT_ADMITTED')
+        m=b['maintenanceBootstrap'];p=b['guardedRollback']
+        need(m['activationApprovalSha256']==p['admissionSha256'],'FIXED_HOST_APPROVAL_PIN')
+        raw=self.session.pin_member('maintenance-admission-'+self.g+'.json',m['activationApprovalSha256'])
+        record=self.m['session']['decode'](raw)
+        expected={'schemaVersion':1,'kind':'owner-maintenance-admission','candidate':b['candidate'],'checkpoint':b['checkpoint'],'incumbent':b['rollback'],'bridge':p['sourceSHA'],'bridgeManifestSha256':p['manifestSha256'],'bootId':m['bootId'],'externalFencePlanSha256':m['externalFencePlanSha256'],'browserIdentitySha256':m['browserIdentitySha256'],'outstandingInventorySha256':m['outstandingInventorySha256'],'unknownOutcomePolicy':m['unknownOutcomePolicy']}
+        need(type(record.get('schemaVersion')) is int and record==expected,'FIXED_HOST_APPROVAL_BINDING')
+        need(self.session.guard() is True,'FIXED_HOST_APPROVAL_DRIFT')
+        # This verifies an existing owner record, not independent replay or
+        # exclusion. Production cutover remains disabled.
+        return True
     def verify_maintenance_bootstrap_contract(self,b):
-        self.same(b)
-        raise RuntimeError('FIXED_HOST_INDEPENDENT_WITNESSES_NOT_ADMITTED')
+        self.same(b);s=self.session.read()
+        need(s is None or s.get('phase') in ('committed','rolled_back'),'FIXED_HOST_PREFLIGHT_PENDING')
+        need(self.verify_maintenance_authority(b) is True and self.verify_recovery_identity(b) is True,'FIXED_HOST_BOOTSTRAP_AUTHORITY')
+        need(self.ops.switch.verify_incumbent()==b['maintenanceBootstrap']['incumbentPid'],'FIXED_HOST_BOOTSTRAP_INCUMBENT')
+        need(self.browser_identity_sha256()==b['maintenanceBootstrap']['browserIdentitySha256'],'FIXED_HOST_BOOTSTRAP_BROWSER')
+        self.outstanding_inventory(b)
+        # Explicitly not a claim of handler drain or producer no-replay.
+        need(self.session.read()==s,'FIXED_HOST_BOOTSTRAP_DRIFT')
+        return True
     def verify_external_quiescence_contract(self,b):
-        self.same(b)
-        raise RuntimeError('FIXED_HOST_INDEPENDENT_WITNESSES_NOT_ADMITTED')
+        self.same(b);s=self.session.read()
+        need(s is None or s.get('phase') in ('committed','rolled_back'),'FIXED_HOST_PREFLIGHT_PENDING')
+        need(self.verify_maintenance_authority(b) is True,'FIXED_HOST_EXTERNAL_APPROVAL')
+        # Native observation, not an assertion of future exclusion. Inspect
+        # the exact Unix baseline and host network namespace without calling
+        # any transaction-scoped authority or modifying firewall state.
+        fd=os.open('/run',os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+        try:need(self.m['unix']['capture'](fd)==self.boundary.baseline,'FIXED_HOST_EXTERNAL_UNIX_BASELINE')
+        finally:os.close(fd)
+        boot,ns,host=self.m['tcp']['identity']()
+        need(boot==b['maintenanceBootstrap']['bootId'] and ns==host,'FIXED_HOST_EXTERNAL_NAMESPACE')
+        tables=json.loads(self.m['tcp']['invoke'](['-j','list','tables']))
+        need(not any(x.get('table',{}).get('name','').startswith('cmcp_maintenance_') for x in tables['nftables']),'FIXED_HOST_EXTERNAL_FOREIGN_FENCE')
+        ingress=self.files.m['ingress'];fd=ingress['open_production_parent']()
+        try:need(ingress['read'](fd,0) is None,'FIXED_HOST_EXTERNAL_FOREIGN_MARKER')
+        finally:os.close(fd)
+        a=self.ops.producers.preflight()
+        # Independent legacy check services are not included in the bounded
+        # producer stop set. Both must already be absent after validation.
+        for u in ('console-mcp-candidate-check.service','console-mcp-rollback-check.service','console-mcp-repository-write.service','openai-looping-tunnel.service'):
+            props=self.m['independent']['unit'](u)
+            need(props['LoadState'] in ('loaded','not-found') and props['ActiveState']=='inactive' and props['MainPID'] in ('','0') and not props['ControlGroup'],'FIXED_HOST_EXTERNAL_UNADMITTED_PRODUCER:'+u)
+        need(self.ops.producers.preflight()==a and self.session.read()==s,'FIXED_HOST_EXTERNAL_PREFLIGHT_DRIFT')
+        return True
     def verify_guarded_rollback_admission(self,p,tree):
-        raise RuntimeError('FIXED_HOST_ROLLBACK_TARGET_NOT_ADMITTED')
+        self.same(self.b)
+        need(p==self.b['guardedRollback'] and tree==self.ops.switch.bridge and tree.name==p['sourceSHA'],'FIXED_HOST_BRIDGE_APPROVAL_SCOPE')
+        need(self.verify_maintenance_authority(self.b) is True,'FIXED_HOST_BRIDGE_APPROVAL')
+        return True
     def read_journal(self):return self.session.read()
     def close_ingress(self,g):return self.boundary.close(g)
     def verify_cold_tcp_fence(self,b,g):return self.boundary.verify_cold_tcp_fence(b,g)
@@ -183,12 +222,23 @@ class FixedHost:
         p=s.get('producerProgress');pins=p['pins'] if p is not None else record.get('pins',{})
         need(record==self.producer_outcome_record(b,g,s,pins) and (p is None or p['outcomeSha256']==pin) and self.session.read()==s,'FIXED_HOST_OUTCOME_DRIFT')
         return True
-    def verify_producer_no_automatic_replay(self,b,g,u,pin):
-        self.same(b);need(g==self.g and u in self.ops.producers.m['UNITS'],'FIXED_HOST_REPLAY_SCOPE')
-        need(self.verify_producer_outcomes_preserved(b,g,pin) is True,'FIXED_HOST_OUTCOME_DRIFT')
-        # A conservative outcome record alone is not a proof of transport
-        # or auxiliary executable replay behavior.
-        raise RuntimeError('FIXED_HOST_PRODUCER_REPLAY_NOT_ADMITTED')
+    def restart_policy(self,b):
+        self.same(b)
+        raw=self.session.pin_member('maintenance-plan-'+self.g+'.json',b['maintenanceBootstrap']['externalFencePlanSha256'])
+        plan=self.m['session']['decode'](raw)
+        expected={'schemaVersion':1,'kind':'bounded-maintenance-restart','administratorModel':'trusted_cooperative_admin','historicalEngineReplayAllowed':False,'externalDeliveryGuarantee':'not_proven','externalRetryRiskExplicitlyAccepted':True,'producerScope':sorted(self.ops.producers.m['UNITS']),'requireCompleteNativeExclusion':True}
+        policy=plan.get('restartPolicy')
+        need(type(policy) is dict and type(policy.get('schemaVersion')) is int and policy==expected,'FIXED_HOST_RESTART_POLICY_NOT_APPROVED')
+        need(self.verify_maintenance_authority(b) is True,'FIXED_HOST_RESTART_AUTHORITY')
+        return policy
+    def verify_producer_restart_admission(self,b,g,u,pin):
+        self.same(b);need(g==self.g and u in self.ops.producers.m['UNITS'],'FIXED_HOST_RESTART_SCOPE')
+        self.restart_policy(b)
+        s=self.session.read()
+        need(s['phase']=='pending' and s['intent']=='resume_ingress' and s['decision']==('committed' if s['direction']=='forward' else 'rolled_back'),'FIXED_HOST_RESTART_DECISION')
+        need(self.verify_producer_outcomes_preserved(b,g,pin) is True and self.verify_replay_hold(g,b) is True,'FIXED_HOST_RESTART_HOLD')
+        need(self.session.read()==s,'FIXED_HOST_RESTART_DRIFT')
+        return True
     def verify_producer_job_authority(self,b,g,phase):
         self.same(b);need(g==self.g and phase in ('close','open'),'FIXED_HOST_PRODUCER_PHASE')
         s=self.session.read()
@@ -269,7 +319,7 @@ class FixedHost:
     def verify_worker_startup_exclusion(self,b):
         self.same(b);s=self.session.read();switch=self.ops.switch
         if s is None or s.get('binding')!=b or s.get('phase')!='pending':
-            actual=self.m['runtime']['verify_plan'](b['plan'],switch.console,switch.browsing,fixed_show,os.path.lexists)
+            actual=self.m['runtime']['verify_plan'](b['plan'],switch.console,switch.browsing,b['pair'],fixed_show,os.path.lexists)
             return actual==b['plan']
         need(s['direction']=='forward' and s['intent']=='start_worker' and s['decision'] is None,'FIXED_HOST_WORKER_START_INTENT')
         need(self.assert_excluded(self.g,b) is True and self.files.verify_publication(b,self.g,True) is True,'FIXED_HOST_WORKER_START_EXCLUSION')
@@ -279,9 +329,16 @@ class FixedHost:
         return True
     def verify_recovery_readiness(self,b):
         self.same(b)
-        # Current transport/restart compatibility is not admitted. Refuse
-        # before writing the first journal or stopping any service.
-        raise RuntimeError('FIXED_HOST_RECOVERY_PLAN_NOT_ADMITTED')
+        # Owner explicitly approves bounded interruption and residual
+        # external retry risk, not a false no-replay attestation. Resolve
+        # this before the first transaction write. Actual native exclusion
+        # is still checked after the close transition and before stopping
+        # the incumbent. No policy is created by this method.
+        self.restart_policy(b)
+        # dispatch immediately invokes Lifecycle.preflight under the same
+        # lock. Do not repeat queue, protected PID or producer inventory.
+        # That preflight performs the actual target and baseline checks.
+        return True
     def witness_plan(self,b):
         self.same(b)
         # Exact generation-bound root plan; prior observations are not an
@@ -320,17 +377,49 @@ class FixedHost:
     def assert_external_excluded(self,g,b):
         self.same(b);need(g==self.g,'FIXED_HOST_GENERATION')
         s=self.session.read()
-        need(self.verify_cold_tcp_fence(b,g) is True and self.verify_unix_startup_marker(b,g) is True and self.verify_maintenance_unix_custody(b,g) is True,'FIXED_HOST_EXTERNAL_BOUNDARY')
+        need(self.verify_cold_tcp_fence(b,g) is True and self.verify_unix_startup_marker(b,g) is True and self.boundary.verify_predecision_unix_exclusion(b,g) is True,'FIXED_HOST_EXTERNAL_BOUNDARY')
         need(self.browser_identity_sha256()==b['maintenanceBootstrap']['browserIdentitySha256'],'FIXED_HOST_BROWSER_DRIFT')
         need(self.verify_root_producer_exclusion(b,g) is True and self.session.read()==s,'FIXED_HOST_EXTERNAL_WITNESS')
         return True
     def verify_root_producer_exclusion(self,b,g):
         self.same(b)
-        # No implication from an observed empty cgroup to future admission.
-        raise RuntimeError('FIXED_HOST_INDEPENDENT_WITNESSES_NOT_ADMITTED')
+        need(g==self.g,'FIXED_HOST_GENERATION')
+        self.restart_policy(b);s=self.session.read()
+        need(s['binding']==b and s['phase']=='pending','FIXED_HOST_EXCLUSION_SCOPE')
+        need(self.ops.producers.verify_execution_hold(s) is True,'FIXED_HOST_PRODUCER_HOLD')
+        # Check separate validation services, not just the managed set.
+        extra=('console-mcp-candidate-check.service','console-mcp-rollback-check.service','console-mcp-repository-write.service','openai-looping-tunnel.service')
+        for u in extra:
+            q=self.m['independent']['unit'](u)
+            need(q['ActiveState']=='inactive' and q['MainPID'] in ('','0') and not q['ControlGroup'],'FIXED_HOST_EXCLUSION_EXTRA:'+u)
+        if s['decision'] is None:
+            need(self.verify_cold_tcp_fence(b,g) is True and self.verify_unix_startup_marker(b,g) is True,'FIXED_HOST_EXCLUSION_BOUNDARY')
+            selected=None
+            if fixed_show(UNIT,'ActiveState')=='active':
+                sw=self.ops.switch;m=b['maintenanceBootstrap'];pid=int(fixed_show(UNIT,'MainPID'))
+                if pid==m['incumbentPid']:selected=sw.verify_incumbent()
+                else:
+                    # Recovery may have selected forward before rollback
+                    # quiesce. Exact durable evidence determines direction.
+                    prior=s.get('forwardEvidence') or {}
+                    forward=s['direction']=='forward' or s['intent']=='quiesce' and ('restart_console' in prior.get('completed',[]) or prior.get('intent')=='restart_console')
+                    selected=sw.verify_console('forward' if forward else 'rollback')
+                need(selected==pid,'FIXED_HOST_EXCLUSION_SELECTED')
+            else:need(fixed_show(UNIT,'ActiveState')=='inactive','FIXED_HOST_EXCLUSION_CONSOLE_STATE')
+            phase='predecision'
+        else:
+            need(s['intent']=='resume_ingress','FIXED_HOST_EXCLUSION_RESUME')
+            # After ingress release, ordinary requests are allowed. Only
+            # the still-held producers are being attested here.
+            selected=None;phase='resume-held'
+        m=self.m['independent']
+        need(m['bounded_exclusion'](selected,tuple(self.ops.producers.m['UNITS'])+extra,phase) is True,'FIXED_HOST_EXCLUSION_NATIVE')
+        need(self.ops.producers.verify_execution_hold(s) is True and self.session.read()==s,'FIXED_HOST_EXCLUSION_DRIFT')
+        return True
     def assert_excluded(self,g,b):
-        self.same(b)
-        raise RuntimeError('FIXED_HOST_INDEPENDENT_WITNESSES_NOT_ADMITTED')
+        # Single exclusion contract for all predecision lifecycle steps.
+        # Root-producer proof is still required by assert_external_excluded.
+        return self.assert_external_excluded(g,b)
 def session_module():
     p=Path(__file__).with_name('browsing-pair-root-session.py')
     s=p.lstat();need(stat.S_ISREG(s.st_mode) and s.st_uid==0 and s.st_nlink==1 and not s.st_mode&0o022,'FIXED_HOST_OPERATOR')

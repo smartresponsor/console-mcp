@@ -74,6 +74,30 @@ class RootBoundaries:
         self.same(b,g);s=self.state()
         need(self.with_unix(lambda f:f.verify()) is True and self.session.read()==s,'ROOT_BOUNDARY_UNIX_DRIFT')
         return True
+    def verify_predecision_unix_exclusion(self,b,g):
+        self.same(b,g);s=self.state()
+        need(s['decision'] is None,'ROOT_BOUNDARY_PREDECISION')
+        observed=self.with_unix(lambda f:f.observation())
+        if observed=='closed':
+            need(self.verify_maintenance_unix_custody(b,g) is True,'ROOT_BOUNDARY_CLOSED_CUSTODY')
+        elif observed=='original':
+            # Only the durable startup step can transfer directory custody.
+            # After transfer, the immutable request marker and exact runtime
+            # guard replace DAC exclusion. Never accept a partial transfer.
+            step='restart_console' if s['direction']=='forward' else 'restart_legacy'
+            need(s['intent']==step or step in s['completed'],'ROOT_BOUNDARY_UNAUTHORIZED_TRANSFER')
+            need(self.host.verify_replay_hold(g,b) is True,'ROOT_BOUNDARY_TRANSFER_REPLAY')
+            if s['intent']==step:
+                need(self.host.verify_no_old_unix_descriptors(b,g,s['direction']) is True,'ROOT_BOUNDARY_TRANSFER_DESCRIPTORS')
+            else:
+                need(self.host.ops.switch.verify_console(s['direction'])>0,'ROOT_BOUNDARY_TRANSFER_RUNTIME')
+            if s['direction']=='forward':
+                need(self.host.verify_candidate_unix_guard(b,g) is True,'ROOT_BOUNDARY_TRANSFER_GUARD')
+            else:
+                need(self.host.verify_guarded_rollback(b) is True and self.host.verify_guarded_rollback_unix_guard(b,g) is True,'ROOT_BOUNDARY_TRANSFER_GUARD')
+        else:raise RuntimeError('ROOT_BOUNDARY_PARTIAL_UNIX_TRANSFER')
+        need(self.files.marker_verify(b,g) is True and self.session.read()==s,'ROOT_BOUNDARY_TRANSFER_DRIFT')
+        return True
     def transfer(self,b,g,direction):
         self.same(b,g)
         return self.with_unix(lambda f:self.m['startup']['transfer'](self.session.read,self.session.reg,self.cut['validate'],g,b,direction,f,self.host))

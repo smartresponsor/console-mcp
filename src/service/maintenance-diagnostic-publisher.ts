@@ -10,7 +10,7 @@ const BASE="/run/console-mcp-diagnostic";
 const GEN=/^[a-f0-9]{32}$/;
 const validGeneration=(value:unknown):value is string=>typeof value==="string"&&value.length===32&&GEN.test(value);
 const CHALLENGE=/^\{"generation":"([a-f0-9]{32})","nonce":"([a-f0-9]{64})","protocol":1,"role":"(console|worker)"\}\n$/;
-const GID=1001;
+const GID=988;
 const MAX=1024;
 const roles=new Set(["console","worker"]);
 function need(ok:unknown,reason:string):asserts ok {if(!ok)throw new Error(reason);}

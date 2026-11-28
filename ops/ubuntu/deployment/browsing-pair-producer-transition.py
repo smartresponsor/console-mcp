@@ -2,7 +2,7 @@
 Uses the existing root deployment journal and native ServiceHost.
 No new controller, service, lock, CLI, or independent journal.
 """
-import copy,re,runpy
+import copy,os,re,runpy
 from pathlib import Path
 TIMER='console-mcp-watchdog.timer';WATCHDOG='console-mcp-watchdog.service'
 VISIBLE='console-mcp-visible-worker.service';GRANTS='console-mcp-grants-web-worker.service';REPO='openai-repo-tunnel.service'
@@ -85,6 +85,20 @@ class Transition:
         need(b.get('guardedRollback') is not None and b['checkpoint'].endswith('-'+g),'PRODUCER_BINDING')
         self.m=runpy.run_path(str(Path(__file__).with_name('browsing-pair-host-service.py')))
         self.service=service if service is not None else self.m['ServiceHost'](b,g,journal,validate_tx,reg,self.authority)
+    def preflight(self):
+        """Read-only concrete producer baseline before creating a journal.
+        Capture the exact service scope; never invoke a ServiceHost effect."""
+        m=self.m;pins={}
+        for u in UNITS:
+            props=self.service.observe(u)
+            need(self.service.read_hold(u) is None,'PRODUCER_PREFLIGHT_FOREIGN_HOLD')
+            pin=dict(unit=u,active=props['ActiveState']=='active',invocation=props.get('InvocationID'),mainPid=props.get('MainPID','0'),config=m['config'](u,props,False),conditions=m['conditions'](u))
+            need(props['ActiveState'] in ('active','inactive'),'PRODUCER_PREFLIGHT_STATE')
+            validate_pin(u,pin)
+            if u==WATCHDOG:need(m['empty'](u),'PRODUCER_PREFLIGHT_WATCHDOG')
+            need(self.service.observe(u)==props and self.service.read_hold(u) is None,'PRODUCER_PREFLIGHT_DRIFT')
+            pins[u]=pin
+        return pins
     def guard(self,phase):
         s=self.journal();self.validate_tx(s,self.reg);validate(s)
         need(s['binding']==self.b and s['phase']=='pending','PRODUCER_JOURNAL')
@@ -112,7 +126,7 @@ class Transition:
         original=p['pins'][u];expected=original if phase=='close' else self.selected_pin(s,u,original)
         if pin!=expected:return False
         if self.host.verify_producer_outcomes_preserved(self.b,self.g,p['outcomeSha256']) is not True:return False
-        if phase=='open' and (self.host.verify_decided_runtime_identity(self.b,self.g,s['direction']) is not True or self.host.verify_producer_no_automatic_replay(self.b,self.g,u,p['outcomeSha256']) is not True):return False
+        if phase=='open' and (self.host.verify_decided_runtime_identity(self.b,self.g,s['direction']) is not True or self.host.verify_producer_restart_admission(self.b,self.g,u,p['outcomeSha256']) is not True):return False
         intent=p['closeIntent' if phase=='close' else 'openIntent']
         if action=='verify':return True
         return intent==u+':'+('restore' if action=='start' else action)
@@ -180,6 +194,44 @@ class Transition:
             need(m['conditions'](u)==expected_conditions,'PRODUCER_RECOVERY_CONDITION')
         need(self.host.verify_guarded_pair_publication_for_recovery(self.b,self.g) is True,'PRODUCER_RECOVERY_PUBLICATION_DRIFT')
         return True
+    def verify_execution_hold(self,s):
+        # Physical observation, independent of the quiesce-only service
+        # authority. No service action, no recursive journal transition.
+        p=validate(s);complete(s,'close')
+        need(s['binding']==self.b and s['phase']=='pending' and not p['opened'] and p['openIntent'] is None,'PRODUCER_EXECUTION_HOLD_SCOPE')
+        need(self.host.verify_producer_outcomes_preserved(self.b,self.g,p['outcomeSha256']) is True,'PRODUCER_EXECUTION_OUTCOME')
+        m=self.m
+        for u in UNITS:
+            v=m['show'](u);m['safe_dependencies'](u,v)
+            need(v['LoadState']=='loaded' and v['Job']=='' and v['ActiveState']=='inactive' and v.get('MainPID','0')=='0' and (u==TIMER or m['empty'](u)),'PRODUCER_EXECUTION_NOT_HELD')
+            need(self.service.read_hold(u)==m['hold_bytes'](u,self.g),'PRODUCER_EXECUTION_HOLD_FILE')
+            need(str(m['hold_path'](u)) in v.get('DropInPaths','').split(),'PRODUCER_EXECUTION_HOLD_NOT_LOADED')
+            pin=p['pins'][u]
+            observed=copy.deepcopy(v)
+            allowed=[pin['config']]
+            # A planned paired watchdog configuration may have been
+            # published before reload, or still be loaded during rollback.
+            pair_step=s['direction']=='forward' and ('install_pair' in s['completed'] or s['intent']=='install_pair')
+            prior=s.get('forwardEvidence') or {}
+            recovery=s['direction']=='rollback' and ('install_pair' in prior.get('completed',[]) or prior.get('intent')=='install_pair')
+            if u==WATCHDOG and (pair_step or recovery):
+                key='/etc/systemd/system/'+u+'.d/91-paired-runtime.conf'
+                h=self.b['plan']['files'].get(key)
+                need(digest(h),'PRODUCER_EXECUTION_PAIR_PIN')
+                allowed.append(dict(pin['config'],**{key:h}))
+                # During exact rollback publication the old drop-in may
+                # still be loaded after its planned file was removed.
+                # The independently loaded execution-hold condition stays
+                # mandatory. No arbitrary missing config is tolerated.
+                if recovery and s['intent']=='restore_config' and v.get('NeedDaemonReload')=='yes' and key in v.get('DropInPaths','').split() and not os.path.lexists(key):
+                    need(self.host.verify_guarded_pair_publication_for_recovery(self.b,self.g) is True,'PRODUCER_EXECUTION_REMOVAL_AUTHORITY')
+                    observed['DropInPaths']=' '.join(x for x in v['DropInPaths'].split() if x!=key)
+            config=m['config'](u,observed,True)
+            need(config in allowed,'PRODUCER_EXECUTION_CONFIG')
+            need(m['conditions'](u)==sorted(pin['conditions']+[['ConditionPathExists',False,True,str(m['hold_path'](u))]]),'PRODUCER_EXECUTION_CONDITION')
+            need(m['show'](u)==v,'PRODUCER_EXECUTION_DRIFT')
+        need(self.journal()==s,'PRODUCER_EXECUTION_JOURNAL')
+        return True
     def observe_resume(self,s):
         """Physical hold, loaded condition, and service-state observation.
         Never infer execution exclusion from journal progress alone."""
@@ -196,7 +248,8 @@ class Transition:
             removed=raw is None
             need((remove not in done or removed) and (not removed or remove in done or intent==remove),'PRODUCER_UNAUTHORIZED_HOLD_REMOVAL')
             v=m['show'](u);m['safe_dependencies'](u,v)
-            need(v['LoadState']=='loaded' and v['Job']=='','PRODUCER_OBSERVE_UNSTABLE')
+            natural_watchdog=u==WATCHDOG and timer_may_run and v['ActiveState'] in ('activating','active','deactivating')
+            need(v['LoadState']=='loaded' and (v['Job']=='' or natural_watchdog),'PRODUCER_OBSERVE_UNSTABLE')
             loaded=str(m['hold_path'](u)) in v.get('DropInPaths','').split()
             need((reload not in done or not loaded) and (loaded or removed),'PRODUCER_OBSERVE_RELOAD_DRIFT')
             # Removal and reload are separate effects. Another authorized
@@ -207,8 +260,8 @@ class Transition:
             active=v['ActiveState']=='active'
             # Once the timer is authorized to start, its oneshot watchdog
             # may naturally become active/inactive independently.
-            watchdog_running=u==WATCHDOG and timer_may_run and active
-            need(v['ActiveState'] in ('active','inactive') or u==WATCHDOG and timer_may_run and v['ActiveState']=='activating','PRODUCER_OBSERVE_STATE')
+            watchdog_running=natural_watchdog
+            need(v['ActiveState'] in ('active','inactive') or watchdog_running,'PRODUCER_OBSERVE_STATE')
             if active or watchdog_running:
                 need(not loaded and removed and (restore in done or intent==restore or watchdog_running),'PRODUCER_UNAUTHORIZED_START')
                 need(u==WATCHDOG or pin['active'],'PRODUCER_UNEXPECTED_ACTIVE')
@@ -217,7 +270,7 @@ class Transition:
             elif u!=WATCHDOG or not timer_may_run:
                 need(v.get('MainPID','0')=='0' and (u==TIMER or m['empty'](u)),'PRODUCER_RESIDUAL_CGROUP')
                 need(not pin['active'] or restore not in done,'PRODUCER_RESTORE_REGRESSION')
-            changed=changed or removed or not loaded or active
+            changed=changed or removed or not loaded or active or watchdog_running
         if p['opened']==list(OPEN) and intent is None:return 'open'
         return 'partial' if changed else 'closed'
     def transition(self,phase):
@@ -239,7 +292,7 @@ class Transition:
             need(self.guard(phase)==s,'PRODUCER_JOURNAL_DRIFT')
             need(self.host.verify_producer_outcomes_preserved(self.b,self.g,p['outcomeSha256']) is True,'PRODUCER_OUTCOMES_DRIFT')
             if phase=='open':
-                need(self.host.verify_decided_runtime_identity(self.b,self.g,s['direction']) is True and self.host.verify_producer_no_automatic_replay(self.b,self.g,u,p['outcomeSha256']) is True,'PRODUCER_REPLAY_UNADMITTED')
+                need(self.host.verify_decided_runtime_identity(self.b,self.g,s['direction']) is True and self.host.verify_producer_restart_admission(self.b,self.g,u,p['outcomeSha256']) is True,'PRODUCER_REPLAY_UNADMITTED')
             observed=self.observe(s,u,a,pin,phase)
             if p[i] is None:
                 # Already inactive watchdog is a valid baseline; reload can
@@ -255,7 +308,5 @@ class Transition:
         if phase=='close':
             need(self.verify_closed(s,p) is True,'PRODUCER_CLOSED_POST')
         else:
-            for u in UNITS:
-                if u!=WATCHDOG:need(self.observe(s,u,'restore',self.selected_pin(s,u,p['pins'][u]),phase),'PRODUCER_RESTORED_POST')
-                else:self.service.verify_config(u,self.selected_pin(s,u,p['pins'][u]),False)
+            need(self.observe_resume(s)=='open','PRODUCER_RESTORED_POST')
         return True

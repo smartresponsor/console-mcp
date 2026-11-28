@@ -15,8 +15,8 @@ import { buildActionMarkerDecisionAdvisory, classifyActionMarkerFromText } from 
 import { evaluateJevShadow } from "../engine/jev-shadow-evaluator.js";
 import { runEngineCycleStep as runSharedEngineCycleStep } from "../engine/engine-cycle.js";
 import { applyBrowserSessionTitlePrefix, draftBrowserSessionInput, openChatGptChat, submitBrowserSession as rawEngineSubmit } from "./chatgpt-chat-open.js";
-const submitBrowserSession: typeof rawEngineSubmit = async (input) => {
-  if (maintenanceReplayHeld()) return maintenanceReplayDenied();
+const submitBrowserSession = async (input: Parameters<typeof rawEngineSubmit>[0], taskId: string): Promise<Awaited<ReturnType<typeof rawEngineSubmit>>> => {
+  if (maintenanceReplayHeld(taskId)) return maintenanceReplayDenied(taskId);
   return rawEngineSubmit(input);
 };
 import { runChatGptAnswerSettle } from "./chatgpt-message-capture.js";
@@ -257,6 +257,7 @@ export function registerEngineTools(server: McpServer, policy: ConsolePolicy, ba
     description: "Run exactly one bounded engine worker tick through the shared runtime.",
     inputSchema: tickSchema,
   }, async ({ taskId, maxTicks, stopOnIdle, stopOnWaitingUser }) => {
+    if (maintenanceReplayHeld(taskId)) return textResult(maintenanceReplayDenied(taskId));
     const paths = enginePathFor(policy, baseDir);
     if (maxTicks && maxTicks > 1) return textResult(await runWorkerLoop(paths, { taskId, maxTicks, stopOnIdle, stopOnWaitingUser }));
     return textResult(await workerTick(paths, taskId));
@@ -267,6 +268,9 @@ export function registerEngineTools(server: McpServer, policy: ConsolePolicy, ba
     description: "Open or reuse a ChatGPT browser document and persist a durable engine task-to-chat binding without drafting or submitting input.",
     inputSchema: chatBindSchema,
   }, async ({ taskId, ports, url, activate, confirmBind, timeoutMs }) => {
+    if (maintenanceReplayHeld(taskId)) return textResult(maintenanceReplayDenied(taskId));
+    const replayTask = await getEngineTaskStatus(enginePathFor(policy, baseDir), taskId);
+    if (replayTask.ok !== true || (replayTask.task as {task_id?: string} | undefined)?.task_id !== taskId || maintenanceReplayHeld(taskId)) return textResult(maintenanceReplayDenied(taskId));
     if (!confirmBind) return textResult({ ok: false, status: "CONFIRM_ENGINE_CHAT_BIND_REQUIRED", task_id: taskId, will_open_browser_document: true, will_submit: false });
     const paths = enginePathFor(policy, baseDir);
     const opened = await openChatGptChat(policy, { ports, url, activate, confirmOpen: true, timeoutMs });
@@ -279,6 +283,7 @@ export function registerEngineTools(server: McpServer, policy: ConsolePolicy, ba
     description: "Persist a browser-neutral consumer binding for an engine task, such as Claude, CLI, or API, without opening a browser or submitting prompts.",
     inputSchema: consumerBindSchema,
   }, async ({ taskId, consumer, transport, conversationId, sessionId, targetId, currentUrl, model, metadata, confirmBind }) => {
+    if (maintenanceReplayHeld(taskId)) return textResult(maintenanceReplayDenied(taskId));
     if (!confirmBind) return textResult({ ok: false, status: "CONFIRM_ENGINE_CONSUMER_BIND_REQUIRED", task_id: taskId, consumer, transport, will_open_browser: false, will_submit: false });
     return textResult(await bindEngineConsumerSession(enginePathFor(policy, baseDir), taskId, { consumer, transport, conversationId, sessionId, targetId, currentUrl, model, metadata }));
   });
@@ -288,6 +293,7 @@ export function registerEngineTools(server: McpServer, policy: ConsolePolicy, ba
     description: "Build the current engine phase prompt, draft it into the bound ChatGPT target, and persist draft metadata without submitting.",
     inputSchema: promptDraftSchema,
   }, async ({ taskId, ports, expectedTargetId, allowOverwrite, confirmDraft, timeoutMs }) => {
+    if (maintenanceReplayHeld(taskId)) return textResult(maintenanceReplayDenied(taskId));
     if (!confirmDraft) return textResult({ ok: false, status: "CONFIRM_ENGINE_PROMPT_DRAFT_REQUIRED", task_id: taskId, will_write_input: true, will_submit: false });
     const paths = enginePathFor(policy, baseDir);
     const built = await buildEnginePhasePrompt(paths, taskId);
@@ -305,6 +311,7 @@ export function registerEngineTools(server: McpServer, policy: ConsolePolicy, ba
     description: "Submit the already drafted bound ChatGPT target for an engine task and persist submit metadata. It does not poll or capture the answer.",
     inputSchema: promptSendSchema,
   }, async ({ taskId, ports, expectedTargetId, confirmSend, timeoutMs }) => {
+    if (maintenanceReplayHeld(taskId)) return textResult(maintenanceReplayDenied(taskId));
     const paths = enginePathFor(policy, baseDir);
     const autoAuthorized = await isEngineTaskExecutionAuthorized(paths, taskId);
     if (!confirmSend && !autoAuthorized) return textResult({ ok: false, status: "CONFIRM_ENGINE_PROMPT_SEND_REQUIRED", task_id: taskId, will_send_existing_draft: true, will_poll: false });
@@ -315,7 +322,7 @@ export function registerEngineTools(server: McpServer, policy: ConsolePolicy, ba
     const draftHash = typeof task.draft_hash === "string" ? task.draft_hash : undefined;
     const draftLength = typeof task.draft_length === "number" ? task.draft_length : undefined;
     if (!targetId || !draftHash || typeof draftLength !== "number") return textResult({ ok: false, status: "ENGINE_PROMPT_SEND_DRAFT_METADATA_REQUIRED", task_id: taskId, has_target_id: Boolean(targetId), has_draft_hash: Boolean(draftHash), has_draft_length: typeof draftLength === "number" });
-    const sent = await submitBrowserSession({ ports, expectedTargetId: targetId, expectedDraftHash: draftHash, expectedDraftLength: draftLength, confirmSubmit: true, timeoutMs });
+    const sent = await submitBrowserSession({ ports, expectedTargetId: targetId, expectedDraftHash: draftHash, expectedDraftLength: draftLength, confirmSubmit: true, timeoutMs }, taskId);
     if (sent.ok !== true) return textResult({ ok: false, status: "ENGINE_PROMPT_SEND_BLOCKED", task_id: taskId, target_id: targetId, sent });
     const recorded = await recordEnginePromptSubmit(paths, taskId, sent);
     return textResult({ ok: recorded.ok === true, status: "ENGINE_PROMPT_SENT", task_id: taskId, target_id: targetId, sent, recorded, polling_started: false });
@@ -340,6 +347,7 @@ export function registerEngineTools(server: McpServer, policy: ConsolePolicy, ba
     description: "Wait for a stable bound ChatGPT assistant answer and persist answer metadata in the engine task. It does not run ASK/gateway or reply back.",
     inputSchema: answerCaptureSchema,
   }, async ({ taskId, ports, preferredChatId, requireChatId, maxMessages, timeoutMs, readinessProfile, maxWaitMs, observationBudgetMs, pollMs, confirmCapture }) => {
+    if (maintenanceReplayHeld(taskId)) return textResult(maintenanceReplayDenied(taskId));
     if (!confirmCapture) return textResult({ ok: false, status: "CONFIRM_ENGINE_ANSWER_CAPTURE_REQUIRED", task_id: taskId, will_wait_for_answer: true, will_run_gateway: false, will_reply_back: false });
     const paths = enginePathFor(policy, baseDir);
     const status = await getEngineTaskStatus(paths, taskId);
@@ -359,6 +367,7 @@ export function registerEngineTools(server: McpServer, policy: ConsolePolicy, ba
     description: "Re-verify that the previously submitted prompt is orphaned (zero assistant messages long after submit) and, only then, redraft and resubmit the same phase prompt into the bound ChatGPT target. It does not run gateway or reply-back.",
     inputSchema: answerResubmitOrphanedSchema,
   }, async ({ taskId, ports, allowOverwrite, maxMessages, timeoutMs, readinessProfile, maxWaitMs, observationBudgetMs, pollMs, confirmResubmit }) => {
+    if (maintenanceReplayHeld(taskId)) return textResult(maintenanceReplayDenied(taskId));
     const paths = enginePathFor(policy, baseDir);
     const autoAuthorized = await isEngineTaskExecutionAuthorized(paths, taskId);
     if (!confirmResubmit && !autoAuthorized) return textResult({ ok: false, status: "CONFIRM_ENGINE_ANSWER_RESUBMIT_REQUIRED", task_id: taskId, will_redraft_input: true, will_resubmit: true });
@@ -380,7 +389,7 @@ export function registerEngineTools(server: McpServer, policy: ConsolePolicy, ba
     if (built.ok !== true) return textResult(built);
     const drafted = await draftBrowserSessionInput({ ports, expectedTargetId: targetId, draftText: String(built.prompt), allowOverwrite, confirmDraft: true, timeoutMs });
     if (drafted.ok !== true) return textResult({ ok: false, status: "ENGINE_ANSWER_RESUBMIT_DRAFT_BLOCKED", task_id: taskId, drafted });
-    const sent = await submitBrowserSession({ ports, expectedTargetId: targetId, expectedDraftHash: String(drafted.draft_hash), expectedDraftLength: Number(drafted.draft_length), confirmSubmit: true, timeoutMs });
+    const sent = await submitBrowserSession({ ports, expectedTargetId: targetId, expectedDraftHash: String(drafted.draft_hash), expectedDraftLength: Number(drafted.draft_length), confirmSubmit: true, timeoutMs }, taskId);
     if (sent.ok !== true) return textResult({ ok: false, status: "ENGINE_ANSWER_RESUBMIT_SUBMIT_BLOCKED", task_id: taskId, sent });
     const recorded = await recordEnginePromptSubmit(paths, taskId, sent);
     return textResult({ ok: recorded.ok === true, status: "ENGINE_ANSWER_RESUBMITTED", task_id: taskId, target_id: targetId, prompt: { prompt_hash: built.prompt_hash, prompt_length: built.prompt_length }, drafted, sent, recorded, next_action: "capture assistant answer" });
@@ -391,6 +400,7 @@ export function registerEngineTools(server: McpServer, policy: ConsolePolicy, ba
     description: "Classify the captured engine answer through the deterministic action-marker router and persist the engine decision. It does not call Ask and does not reply back to ChatGPT.",
     inputSchema: gatewayDecisionSchema,
   }, async ({ taskId, model, maxOutputTokens, temperature, timeoutMs, raw, jevShadow, consoleEndpoint, confirmDecision }) => {
+    if (maintenanceReplayHeld(taskId)) return textResult(maintenanceReplayDenied(taskId));
     if (!confirmDecision) return textResult({ ok: false, status: "CONFIRM_ENGINE_GATEWAY_DECISION_REQUIRED", task_id: taskId, will_call_gateway: jevShadow, will_reply_back: false });
     const paths = enginePathFor(policy, baseDir);
     const status = await getEngineTaskStatus(paths, taskId);
@@ -420,6 +430,7 @@ export function registerEngineTools(server: McpServer, policy: ConsolePolicy, ba
     description: "Draft a reply-back message into the bound ChatGPT target from the recorded gateway decision. It does not submit.",
     inputSchema: replyBackDraftSchema,
   }, async ({ taskId, ports, expectedTargetId, allowOverwrite, confirmDraft, timeoutMs }) => {
+    if (maintenanceReplayHeld(taskId)) return textResult(maintenanceReplayDenied(taskId));
     if (!confirmDraft) return textResult({ ok: false, status: "CONFIRM_ENGINE_REPLY_BACK_DRAFT_REQUIRED", task_id: taskId, will_write_input: true, will_submit: false });
     const paths = enginePathFor(policy, baseDir);
     const status = await getEngineTaskStatus(paths, taskId);
@@ -442,6 +453,7 @@ export function registerEngineTools(server: McpServer, policy: ConsolePolicy, ba
     description: "Submit the already drafted reply-back message for a bound engine task and persist dispatch metadata. It does not capture the next answer.",
     inputSchema: replyBackSubmitSchema,
   }, async ({ taskId, ports, expectedTargetId, confirmSubmit, timeoutMs }) => {
+    if (maintenanceReplayHeld(taskId)) return textResult(maintenanceReplayDenied(taskId));
     if (!confirmSubmit) return textResult({ ok: false, status: "CONFIRM_ENGINE_REPLY_BACK_SUBMIT_REQUIRED", task_id: taskId, will_submit_existing_reply_draft: true, will_capture: false });
     const paths = enginePathFor(policy, baseDir);
     const status = await getEngineTaskStatus(paths, taskId);
@@ -452,7 +464,7 @@ export function registerEngineTools(server: McpServer, policy: ConsolePolicy, ba
     const replyHash = typeof task.reply_back_hash === "string" ? task.reply_back_hash : undefined;
     const replyLength = typeof task.reply_back_length === "number" ? task.reply_back_length : undefined;
     if (!targetId || !replyHash || typeof replyLength !== "number") return textResult({ ok: false, status: "ENGINE_REPLY_BACK_SUBMIT_DRAFT_METADATA_REQUIRED", task_id: taskId, has_target_id: Boolean(targetId), has_reply_back_hash: Boolean(replyHash), has_reply_back_length: typeof replyLength === "number" });
-    const dispatched = await submitBrowserSession({ ports, expectedTargetId: targetId, expectedDraftHash: replyHash, expectedDraftLength: replyLength, confirmSubmit: true, timeoutMs });
+    const dispatched = await submitBrowserSession({ ports, expectedTargetId: targetId, expectedDraftHash: replyHash, expectedDraftLength: replyLength, confirmSubmit: true, timeoutMs }, taskId);
     if (dispatched.ok !== true) return textResult({ ok: false, status: "ENGINE_REPLY_BACK_SUBMIT_BLOCKED", task_id: taskId, target_id: targetId, dispatched });
     const recorded = await recordEngineReplyBackDispatch(paths, taskId, dispatched);
     return textResult({ ok: recorded.ok === true, status: "ENGINE_REPLY_BACK_SUBMITTED", task_id: taskId, target_id: targetId, dispatched, recorded, capture_started: false });
@@ -463,6 +475,7 @@ export function registerEngineTools(server: McpServer, policy: ConsolePolicy, ba
     description: "Execute exactly one missing stage for an engine task lifecycle and return the next safe action.",
     inputSchema: cycleStepSchema,
   }, async (input) => {
+    if (maintenanceReplayHeld(input.taskId)) return textResult(maintenanceReplayDenied(input.taskId));
     const authorizationPaths = enginePathFor(policy, baseDir);
     const autoAuthorized = await isEngineTaskExecutionAuthorized(authorizationPaths, input.taskId);
     if (!input.confirmStep && !autoAuthorized) return textResult({ ok: false, status: "CONFIRM_ENGINE_CYCLE_STEP_REQUIRED", task_id: input.taskId, executes_exactly_one_stage: true });
@@ -506,7 +519,7 @@ export function registerEngineTools(server: McpServer, policy: ConsolePolicy, ba
       return textResult({ ok: recorded.ok === true, stage: "prompt_draft", result: recorded, next_action: "submit phase prompt" });
     }
     if (typeof task.submitted_at !== "string") {
-      const sent = await submitBrowserSession({ ports: input.ports, expectedTargetId: String(task.target_id), expectedDraftHash: String(task.draft_hash), expectedDraftLength: Number(task.draft_length), confirmSubmit: true, timeoutMs: input.timeoutMs });
+      const sent = await submitBrowserSession({ ports: input.ports, expectedTargetId: String(task.target_id), expectedDraftHash: String(task.draft_hash), expectedDraftLength: Number(task.draft_length), confirmSubmit: true, timeoutMs: input.timeoutMs }, input.taskId);
       if (sent.ok !== true) return textResult({ ok: false, stage: "prompt_submit", status: "ENGINE_CYCLE_STAGE_BLOCKED", sent });
       const recorded = await recordEnginePromptSubmit(paths, input.taskId, sent);
       return textResult({ ok: recorded.ok === true, stage: "prompt_submit", result: recorded, next_action: "capture assistant answer" });
@@ -531,7 +544,7 @@ export function registerEngineTools(server: McpServer, policy: ConsolePolicy, ba
       return textResult({ ok: recorded.ok === true, stage: "reply_draft", result: recorded, next_action: "submit reply-back" });
     }
     if (typeof task.reply_back_sent_at !== "string") {
-      const dispatched = await submitBrowserSession({ ports: input.ports, expectedTargetId: String(task.target_id), expectedDraftHash: String(task.reply_back_hash), expectedDraftLength: Number(task.reply_back_length), confirmSubmit: true, timeoutMs: input.timeoutMs });
+      const dispatched = await submitBrowserSession({ ports: input.ports, expectedTargetId: String(task.target_id), expectedDraftHash: String(task.reply_back_hash), expectedDraftLength: Number(task.reply_back_length), confirmSubmit: true, timeoutMs: input.timeoutMs }, input.taskId);
       if (dispatched.ok !== true) return textResult({ ok: false, stage: "reply_submit", status: "ENGINE_CYCLE_STAGE_BLOCKED", dispatched });
       const recorded = await recordEngineReplyBackDispatch(paths, input.taskId, dispatched);
       return textResult({ ok: recorded.ok === true, stage: "reply_submit", result: recorded, next_action: "cycle complete; capture next answer when ready" });
@@ -544,6 +557,7 @@ export function registerEngineTools(server: McpServer, policy: ConsolePolicy, ba
     description: "Run a bounded sequence of engine cycle stages for one task. It is synchronous, finite, and never starts a daemon.",
     inputSchema: cycleRunSchema,
   }, async (input) => {
+    if (maintenanceReplayHeld(input.taskId)) return textResult(maintenanceReplayDenied(input.taskId));
     const authorizationPaths = enginePathFor(policy, baseDir);
     const autoAuthorized = await isEngineTaskExecutionAuthorized(authorizationPaths, input.taskId);
     if (!input.confirmRun && !autoAuthorized) return textResult({ ok: false, status: "CONFIRM_ENGINE_CYCLE_RUN_REQUIRED", task_id: input.taskId, max_steps: input.maxSteps, starts_daemon: false });
@@ -567,6 +581,7 @@ export function registerEngineTools(server: McpServer, policy: ConsolePolicy, ba
     description: "Run up to a configurable maxRounds full engine cycles (chat_bind..reply_submit/complete, repeated on the same bound chat/target) for one task. Stops on the round limit, the terminal action marker done, a blocked or not-ready stage, or an orphaned answer. Non-terminal markers such as fix fail and continue allow another bounded continuation. It is synchronous, finite, and never starts a daemon; it is unrelated to the read-only implementation-run-capture watcher's maxAutoIterations.",
     inputSchema: cycleRunNSchema,
   }, async (input) => {
+    if (maintenanceReplayHeld(input.taskId)) return textResult(maintenanceReplayDenied(input.taskId));
     const paths = enginePathFor(policy, baseDir);
     const autoAuthorized = await isEngineTaskExecutionAuthorized(paths, input.taskId);
     if (!input.confirmRun && !autoAuthorized) return textResult({ ok: false, status: "CONFIRM_ENGINE_CYCLE_RUN_N_REQUIRED", task_id: input.taskId, max_rounds: input.maxRounds, starts_daemon: false });
@@ -600,6 +615,9 @@ export function registerEngineTools(server: McpServer, policy: ConsolePolicy, ba
     description: "Start full engine cycle rounds asynchronously and return a durable run ID immediately. Use this for long-running execution instead of holding one synchronous MCP request open.",
     inputSchema: cycleRunAsyncStartSchema,
   }, async (input) => {
+    if (maintenanceReplayHeld(input.taskId)) return textResult(maintenanceReplayDenied(input.taskId));
+    const replayTask = await getEngineTaskStatus(enginePathFor(policy, baseDir), input.taskId);
+    if (replayTask.ok !== true || (replayTask.task as {task_id?: string} | undefined)?.task_id !== input.taskId || maintenanceReplayHeld(input.taskId)) return textResult(maintenanceReplayDenied(input.taskId));
     const engineRoot = assertAllowedRoot(path.resolve(baseDir), policy.allowedRoots);
     const paths = createEnginePaths(engineRoot);
     const autoAuthorized = await isEngineTaskExecutionAuthorized(paths, input.taskId);
@@ -713,7 +731,7 @@ async function executeEngineCycleStep(policy: ConsolePolicy, baseDir: string, in
     return { ok: recorded.ok === true, stage: "prompt_draft", result: recorded, next_action: "submit phase prompt" };
   }
   if (typeof task.submitted_at !== "string") {
-    const sent = await submitBrowserSession({ ports: input.ports, expectedTargetId: String(task.target_id), expectedDraftHash: String(task.draft_hash), expectedDraftLength: Number(task.draft_length), confirmSubmit: true, timeoutMs: input.timeoutMs });
+    const sent = await submitBrowserSession({ ports: input.ports, expectedTargetId: String(task.target_id), expectedDraftHash: String(task.draft_hash), expectedDraftLength: Number(task.draft_length), confirmSubmit: true, timeoutMs: input.timeoutMs }, input.taskId);
     const irreversibleSubmit = sent.submitted === true || sent.retry_safe === false;
     if (!irreversibleSubmit) return { ok: false, stage: "prompt_submit", status: "ENGINE_CYCLE_STAGE_BLOCKED", sent };
     const recorded = await recordEnginePromptSubmit(paths, input.taskId, { ...sent, submit_action_dispatched: true });
@@ -748,7 +766,7 @@ async function executeEngineCycleStep(policy: ConsolePolicy, baseDir: string, in
     return { ok: recorded.ok === true, stage: "reply_draft", result: recorded, next_action: "submit reply-back" };
   }
   if (typeof task.reply_back_sent_at !== "string") {
-    const dispatched = await submitBrowserSession({ ports: input.ports, expectedTargetId: String(task.target_id), expectedDraftHash: String(task.reply_back_hash), expectedDraftLength: Number(task.reply_back_length), confirmSubmit: true, timeoutMs: input.timeoutMs });
+    const dispatched = await submitBrowserSession({ ports: input.ports, expectedTargetId: String(task.target_id), expectedDraftHash: String(task.reply_back_hash), expectedDraftLength: Number(task.reply_back_length), confirmSubmit: true, timeoutMs: input.timeoutMs }, input.taskId);
     if (dispatched.ok !== true) return { ok: false, stage: "reply_submit", status: "ENGINE_CYCLE_STAGE_BLOCKED", dispatched };
     const recorded = await recordEngineReplyBackDispatch(paths, input.taskId, dispatched);
     return { ok: recorded.ok === true, stage: "reply_submit", result: recorded, next_action: "cycle complete; capture next answer when ready" };

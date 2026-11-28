@@ -80,13 +80,15 @@ class Lifecycle:
             checked(h.verify_worker_startup_exclusion(b),'PAIR_LIFECYCLE_WORKER_STARTUP_UNPROVEN')
             checked(h.start_drained_worker(b,g),'PAIR_LIFECYCLE_WORKER_START')
         elif direction=='forward' and step=='restart_console':
-            checked(h.assert_excluded(g,b),'PAIR_LIFECYCLE_EXCLUSION_LOST')
-            if b.get('maintenanceBootstrap') is not None:
+            if b.get('maintenanceBootstrap') is None:
+                checked(h.assert_excluded(g,b),'PAIR_LIFECYCLE_EXCLUSION_LOST')
+            else:
                 # The closed Unix directory custody would prevent UID 993 from
                 # binding a socket. Transfer to the candidate's persistent
                 # request barrier only after exact incumbent absence and
                 # independent startup attestation, under durable switch intent.
                 checked(h.prepare_candidate_unix_startup(b,g),'PAIR_LIFECYCLE_UNIX_STARTUP_TRANSFER')
+                checked(h.assert_excluded(g,b),'PAIR_LIFECYCLE_EXCLUSION_LOST')
             checked(h.switch_console(b,g,True),'PAIR_LIFECYCLE_CONSOLE_SWITCH')
         elif direction=='forward' and step=='verify_pair':
             checked(h.assert_excluded(g,b),'PAIR_LIFECYCLE_EXCLUSION_LOST')
@@ -103,7 +105,6 @@ class Lifecycle:
             checked(h.restore_checkpoint(b,g),'PAIR_LIFECYCLE_CHECKPOINT_RESTORE')
             checked(h.reload_units(),'PAIR_LIFECYCLE_RELOAD')
         elif direction=='rollback' and step=='restart_legacy':
-            checked(h.assert_excluded(g,b),'PAIR_LIFECYCLE_EXCLUSION_LOST')
             if b.get('maintenanceBootstrap') is not None:
                 # Legacy has neither the Unix request guard nor replay hold.
                 # Do not restore its pathname admission before reconciliation.
@@ -113,8 +114,10 @@ class Lifecycle:
                 need(b.get('guardedRollback') is not None,'PAIR_LIFECYCLE_LEGACY_STARTUP_NOT_ADMITTED')
                 checked(h.verify_guarded_rollback(b),'PAIR_LIFECYCLE_GUARDED_ROLLBACK_UNVERIFIED')
                 checked(h.prepare_guarded_rollback_startup(b,g),'PAIR_LIFECYCLE_BRIDGE_STARTUP_TRANSFER')
+                checked(h.assert_excluded(g,b),'PAIR_LIFECYCLE_EXCLUSION_LOST')
                 checked(h.start_guarded_rollback(b,g),'PAIR_LIFECYCLE_BRIDGE_START')
                 return True
+            checked(h.assert_excluded(g,b),'PAIR_LIFECYCLE_EXCLUSION_LOST')
             checked(h.switch_console(b,g,False),'PAIR_LIFECYCLE_CONSOLE_RESTORE')
         elif direction=='rollback' and step=='verify_legacy':
             checked(h.assert_excluded(g,b),'PAIR_LIFECYCLE_EXCLUSION_LOST')

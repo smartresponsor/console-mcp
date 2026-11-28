@@ -58,7 +58,7 @@ def execute(journal,write,reg,validate,b,g,host):
             # leave the TCP/Unix ingress already open by construction.
             progress=PRODUCER['validate'](state);PRODUCER['complete'](state,'close')
             for unit in PRODUCER['UNITS']:
-                need(host.verify_producer_no_automatic_replay(b,g,unit,progress['outcomeSha256']) is True,'RESUME_PRODUCER_REPLAY_UNADMITTED')
+                need(host.verify_producer_restart_admission(b,g,unit,progress['outcomeSha256']) is True,'RESUME_PRODUCER_RESTART_UNADMITTED')
             current()
         evidence=host.capture_pre_exposure(b,g)
         need(type(evidence) is dict and set(evidence)==set(PINS) and all(pin(evidence[k]) for k in PINS),'RESUME_EVIDENCE')
