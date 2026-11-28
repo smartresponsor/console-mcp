@@ -584,6 +584,25 @@ def classify_paired_result(expected,sha,result):
     except (OSError,ValueError,RuntimeError,KeyError,TypeError,subprocess.SubprocessError) as error:
         return fail('RELEASE_PAIRED_RESULT_UNVERIFIED',pairedDisposition='review_required',classificationErrorType=type(error).__name__)
 
+def dispatch_policy_failure(config, operation, sha):
+    """Revalidate the accepted request under the worker lock before any effects.
+    Each phase is independently authorized; no transaction-wide policy pin.
+    Premerge has a distinct exact policy/lease recheck in execute_operation.
+    """
+    if operation == PREMERGE_OPERATION:
+        return None
+    try:
+        fresh = policy()
+    except (OSError, ValueError, RuntimeError, TypeError):
+        return "RELEASE_DISPATCH_AUTHORIZATION_UNVERIFIED"
+    generation = getattr(config, "generation", None)
+    if (not isinstance(generation, str) or not re.fullmatch(r"[0-9a-f]{64}", generation)
+            or getattr(fresh, "generation", None) != generation or dict(fresh) != dict(config)
+            or fresh.get("authorizedSha") != sha or operation not in fresh.get("enabledOperations", [])):
+        return "RELEASE_DISPATCH_POLICY_SUPERSEDED"
+    return authorization_lease_failure(fresh)
+
+
 def transaction_worker(transaction_id, operation, sha, config):
     try:
         with LOCK.open("a+") as lock:
@@ -592,10 +611,20 @@ def transaction_worker(transaction_id, operation, sha, config):
             if not snapshot.get("ok"):
                 return
             transaction = snapshot["transaction"]
-            if operation != "prepare" and not transaction_generation_matches(transaction, sha):
+            if (transaction.get("state") != operation + "_running"
+                    or transaction.get("operation") != operation or transaction.get("sha") != sha):
+                transaction.update({"state": "review_required", "updatedAt": time.time()})
+                write_transaction(transaction_id, transaction)
+                return
+            attempted = False
+            denied = dispatch_policy_failure(config, operation, sha)
+            if denied:
+                result = {"ok": False, "status": denied, "pairedDisposition": "review_required", "dispatchAttempted": False}
+            elif operation != "prepare" and not transaction_generation_matches(transaction, sha):
                 result = {"ok": False, "status": "RELEASE_TRANSACTION_SUPERSEDED"}
             else:
                 try:
+                    attempted = True
                     expected=transaction.get('deploymentBinding',{})
                     if operation in ('activate','rollback') and 'browsingPair' in expected:
                         result=execute_operation(operation,sha,config,expected_binding=expected)
@@ -611,7 +640,7 @@ def transaction_worker(transaction_id, operation, sha, config):
                 elif result.get("ok") and not transaction_generation_matches(transaction, sha):
                     result = {"ok": False, "status": "RELEASE_TRANSACTION_SUPERSEDED"}
             expected=transaction.get('deploymentBinding',{})
-            if operation=='activate' and 'pairedJournalBinding' in expected and result.get('status')!='RELEASE_TRANSACTION_SUPERSEDED':
+            if attempted and operation=='activate' and 'pairedJournalBinding' in expected and result.get('status')!='RELEASE_TRANSACTION_SUPERSEDED':
                 result=classify_paired_result(expected,sha,result)
             evidence = dict(transaction.get("evidence") or {})
             evidence[operation] = result
@@ -705,7 +734,11 @@ def worker(run_id, operation, sha, config):
             record(run_id, {"runId": run_id, "operation": operation, "sha": sha,
                             "state": "running", "startedAt": time.time(), **({'admissionRunId':admission_run} if admission_run else {})})
             try:
-                result = execute_operation(operation, sha, config, admission_run, lock.fileno()) if admission_run else execute_operation(operation, sha, config)
+                denied = dispatch_policy_failure(config, operation, sha)
+                if denied:
+                    result = {"ok": False, "status": denied, "dispatchAttempted": False}
+                else:
+                    result = execute_operation(operation, sha, config, admission_run, lock.fileno()) if admission_run else execute_operation(operation, sha, config)
             except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
                 result = {"ok": False, "status": "RELEASE_CONTROLLER_EXCEPTION",
                           "errorType": type(error).__name__}

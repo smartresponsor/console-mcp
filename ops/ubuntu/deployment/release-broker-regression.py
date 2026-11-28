@@ -10,6 +10,9 @@ source = pathlib.Path(__file__).with_name("release-broker.py")
 spec = importlib.util.spec_from_file_location("release_broker_under_test", source)
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
+def fixture_snapshot(fields):
+    raw=json.dumps(fields,sort_keys=True).encode()
+    return mod.PolicySnapshot(fields,mod.hashlib.sha256(raw).hexdigest())
 original_execute_operation = mod.execute_operation
 original_sealed_candidate_prepare = mod.sealed_candidate_prepare
 original_sealed_candidate_exists = mod.sealed_candidate_exists
@@ -45,9 +48,9 @@ with tempfile.TemporaryDirectory(prefix="cmcp-release-broker-") as temporary:
     mod.TRANSACTIONS = root / "transactions"
     mod.LOCK = root / "lock"
     mod.protected = lambda path: None
-    mod.policy = lambda: {"schemaVersion": 1, "authorizedSha": sha, "enabledOperations": []}
+    mod.policy = lambda: fixture_snapshot({"schemaVersion": 1, "authorizedSha": sha, "enabledOperations": []})
     assert mod.handle({"version": 1, "operation": "prepare", "sha": sha})["status"] == "RELEASE_OPERATION_NOT_ENABLED"
-    mod.policy = lambda: {"schemaVersion": 1, "authorizedSha": sha, "enabledOperations": ["prepare"]}
+    mod.policy = lambda: fixture_snapshot({"schemaVersion": 1, "authorizedSha": sha, "enabledOperations": ["prepare"]})
     mod.execute_operation = lambda operation, sha, config: {"ok": True, "status": "FAKE_ONLY"}
     response = mod.handle({"version": 1, "operation": "prepare", "sha": sha})
     assert response["status"] == "RELEASE_OPERATION_ACCEPTED", response
@@ -64,8 +67,8 @@ with tempfile.TemporaryDirectory(prefix="cmcp-release-broker-") as temporary:
     assert mod.read_record("b" * 32)["run"]["state"] == "interrupted"
     assert mod.read_record("../x")["status"] == "RELEASE_RUN_ID_INVALID"
 
-    mod.policy = lambda: {"schemaVersion": 1, "authorizedSha": sha,
-                          "enabledOperations": ["prepare", "validate", "activate", "rollback"]}
+    mod.policy = lambda: fixture_snapshot({"schemaVersion": 1, "authorizedSha": sha,
+                          "enabledOperations": ["prepare", "validate", "activate", "rollback"]})
     planned = {"generation": 1, "rollback": "original-release"}
     transaction_calls = []
     def set_deployment(candidate, generation, rollback):
