@@ -220,7 +220,7 @@ function ensureWorker(scope: RepositoryWorkerScope, idleTtlMs: number): WorkerRe
   child.once("exit", (code, signal) => {
     if (workers.get(scope.scopeId) === record) workers.delete(scope.scopeId);
     clearIdleTimer(record);
-    const error = new Error(`Repository worker exited: scope=${scope.scopeId} pid=${child.pid ?? "unknown"} code=${code ?? "null"} signal=${signal ?? "null"}`);
+    const error = new Error("REPOSITORY_WORKER_EXIT_OUTCOME_UNKNOWN");
     rejectPending(record, error);
   });
   child.once("disconnect", () => {
