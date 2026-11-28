@@ -38,6 +38,7 @@ const discoveryWebBrowserPorts = [9222, 9223, 9224] as const;
 
 const webBrowserStatusSchema = z.object({
   ports: z.array(z.number().int().min(1024).max(65535)).max(20).default([...discoveryWebBrowserPorts]),
+  targetId: z.string().regex(/^[A-Fa-f0-9]{32}$/).optional(),
   timeoutMs: z.number().int().min(250).max(10000).default(3000),
 }).strict();
 
@@ -226,40 +227,59 @@ async function inspectWebCapabilityContract(): Promise<Record<string, unknown>> 
   }
 }
 
-async function inspectWebBrowserStatus(input: z.infer<typeof webBrowserStatusSchema>): Promise<Record<string, unknown>> {
-  const ports = normalizePorts(input.ports);
-  const timeoutMs = normalizeTimeout(input.timeoutMs);
-  const deadline = performance.now() + timeoutMs;
-  const attempts = await Promise.all(ports.map((port) => inspectPort(port, timeoutMs)));
-  const readyPorts = attempts.filter((attempt) => attempt.ok === true);
-  const pageTargetCount = attempts.reduce((total, attempt) => total + attempt.page_target_count, 0);
-  // Opt-in diagnostics only: no socket permission changes or GUI readiness inference.
-  // The interactive UID override is optional when Console runs as the desktop owner.
-  // Desktop eligibility is still determined by the agent; this never grants target readiness.
-  const desktopUid = process.env.CONSOLE_MCP_INTERACTIVE_UID ?? (process.platform !== "win32" ? process.getuid?.()?.toString() : undefined);
-  const desktopAgent = process.platform === "win32"
-    ? await inspectWindowsPassiveStatus(readyPorts[0]?.port, Math.floor(deadline - performance.now()))
-    : desktopUid === undefined
-    ? { ok: false, status: "DESKTOP_AGENT_NOT_CONFIGURED", desktopEligible: false, visibilityVerified: false, userInteractionReady: false }
-    : await inspectDesktopSessionAgent(Number(desktopUid));
+async function passiveDesktopDiagnostic(port:number|undefined,budget:number):Promise<Record<string,unknown>>{
+  if(process.platform==="win32")return inspectWindowsPassiveStatus(port,budget);
+  const desktopUid=process.env.CONSOLE_MCP_INTERACTIVE_UID??process.getuid?.()?.toString();
+  if(budget<100)return {ok:false,status:"DESKTOP_DIAGNOSTIC_DEADLINE_EXHAUSTED",desktopEligible:false,visibilityVerified:false,userInteractionReady:false};
+  if(desktopUid===undefined)return {ok:false,status:"DESKTOP_AGENT_NOT_CONFIGURED",desktopEligible:false,visibilityVerified:false,userInteractionReady:false};
+  return inspectDesktopSessionAgent(Number(desktopUid),Math.min(1000,budget));
+}
+async function withinDesktopDeadline(port:number|undefined,deadline:number,probe:typeof passiveDesktopDiagnostic):Promise<Record<string,unknown>>{
+  const budget=Math.floor(deadline-performance.now());
+  const denied={ok:false,status:"DESKTOP_DIAGNOSTIC_DEADLINE_EXHAUSTED",desktopEligible:false,visibilityVerified:false,userInteractionReady:false};
+  // Preserve the Windows passive no-endpoint diagnostic without invoking native code.
+  if(port===undefined&&process.platform==="win32")return inspectWindowsPassiveStatus(undefined,0);
+  if(budget<100)return denied;
+  let timer:ReturnType<typeof setTimeout>|undefined;
+  try{
+    const value=await Promise.race([probe(port,budget),new Promise<Record<string,unknown>>(resolve=>{timer=setTimeout(()=>resolve(denied),budget);})]);
+    // Eligibility is never target/window admission. Do not promote a delayed result.
+    if(performance.now()>=deadline)return denied;
+    return {...value,visibilityVerified:false,userInteractionReady:false};
+  }catch{return {...denied,status:"DESKTOP_DIAGNOSTIC_UNAVAILABLE"};}
+  finally{if(timer!==undefined)clearTimeout(timer);}
+}
 
+/** Passive observation only. Exact target presence is not native foreground
+ * verification. The active native verifier can alter focus emulation and its
+ * remote IPC does not yet provide end-to-end cancellation. Never invoke it here. */
+export async function inspectWebBrowserStatus(input:z.infer<typeof webBrowserStatusSchema>,desktopProbe=passiveDesktopDiagnostic):Promise<Record<string,unknown>>{
+  const ports=normalizePorts(input.ports);
+  const timeoutMs=normalizeTimeout(input.timeoutMs);
+  const deadline=performance.now()+timeoutMs;
+  const samples=await Promise.all(ports.map(port=>inspectPort(port,Math.max(1,Math.floor(deadline-performance.now())),input.targetId)));
+  const attempts=samples.map(({matches,...attempt})=>attempt);
+  const readyPorts=attempts.filter(attempt=>attempt.ok===true);
+  const pageTargetCount=attempts.reduce((total,attempt)=>total+attempt.page_target_count,0);
+  const desktopAgent=await withinDesktopDeadline(readyPorts[0]?.port,deadline,desktopProbe);
+  const matches=samples.flatMap(sample=>sample.matches);
+  const exact=input.targetId===undefined?undefined:{
+    ok:matches.length===1&&matches[0].endpointVerified,
+    status:matches.length>1?"EXACT_CDP_TARGET_AMBIGUOUS":matches.length===0?"EXACT_CDP_TARGET_NOT_FOUND":matches[0].endpointVerified?"EXACT_CDP_TARGET_OBSERVED":"EXACT_CDP_TARGET_ENDPOINT_UNVERIFIED",
+    target_id:input.targetId,matched_count:matches.length,endpoint:matches.length===1&&matches[0].endpointVerified?"http://127.0.0.1:"+matches[0].port:null,
+    complete_inventory:attempts.length>0&&attempts.every(a=>a.ok),visibility_verified:false,user_interaction_ready:false,execution_authorized:false
+  };
+  // An unavailable endpoint could hide a duplicate target. Never infer global
+  // uniqueness from a partial inventory.
+  if(exact?.ok&&!exact.complete_inventory){exact.ok=false;exact.status="EXACT_CDP_TARGET_INVENTORY_INCOMPLETE";}
   return {
-    ok: readyPorts.length > 0,
-    status: readyPorts.length > 0 ? "CDP_CONNECTED" : "WEB_BROWSER_BRIDGE_DOWN",
-    visibility_verified: false,
-    user_interaction_ready: false,
-    mode: "console-owned-browser-runtime",
-    boundary: {
-      runtime_owner: "console-mcp",
-      capability_owner: "web",
-      launches_browser: false,
-      uses_devtools_ports: true,
-    },
-    ports,
-    ready_port_count: readyPorts.length,
-    page_target_count: pageTargetCount,
-    desktop_agent: desktopAgent,
-    attempts,
+    ...(exact===undefined?{}:{target_observation:exact,foreground_target_proof:{ok:false,status:"WEB_FOREGROUND_PROBE_UNAVAILABLE",reason:"PASSIVE_NATIVE_TARGET_PROOF_NOT_ADMITTED",target_id:input.targetId,visibility_verified:false,user_interaction_ready:false,execution_authorized:false}}),
+    ok:readyPorts.length>0,
+    status:readyPorts.length>0?"CDP_CONNECTED":"WEB_BROWSER_BRIDGE_DOWN",
+    visibility_verified:false,user_interaction_ready:false,
+    mode:"console-owned-browser-runtime",
+    boundary:{runtime_owner:"console-mcp",capability_owner:"web",launches_browser:false,uses_devtools_ports:true},
+    ports,ready_port_count:readyPorts.length,page_target_count:pageTargetCount,desktop_agent:desktopAgent,attempts,
   };
 }
 
@@ -470,22 +490,40 @@ function normalizeWebExecutionCorrelation(input: z.infer<typeof webExecutionCorr
   };
 }
 
-async function inspectPort(port: number, timeoutMs: number): Promise<{ port: number; ok: boolean; page_target_count: number; error?: string }> {
-  try {
-    const raw = await devToolsTextRequest(port, "/json/list", "GET", timeoutMs);
-    const list = JSON.parse(raw) as BrowserDebugTarget[];
-    const pageTargetCount = (Array.isArray(list) ? list : []).filter((target) => target.type === "page").length;
-    return { port, ok: true, page_target_count: pageTargetCount };
-  } catch (error) {
-    return { port, ok: false, page_target_count: 0, error: error instanceof Error ? error.message : String(error) };
+async function inspectPort(port:number,timeoutMs:number,targetId?:string):Promise<{port:number;ok:boolean;page_target_count:number;matches:{port:number;endpointVerified:boolean}[];error?:string}>{
+  try{
+    const raw=await devToolsTextRequest(port,"/json/list","GET",timeoutMs,2*1024*1024);
+    const list:unknown=JSON.parse(raw);
+    if(!Array.isArray(list)||list.some(t=>!isRecord(t)))throw new Error("Invalid DevTools inventory");
+    const pages=list.filter(t=>t.type==="page");
+    const matches=targetId===undefined?[]:pages.filter(t=>t.id===targetId).map(t=>{
+      let endpointVerified=false;
+      try{
+        const socket=new URL(String(t.webSocketDebuggerUrl));
+        endpointVerified=socket.protocol==="ws:"&&["127.0.0.1","localhost","[::1]"].includes(socket.hostname)&&Number(socket.port)===port&&
+          socket.pathname==="/devtools/page/"+targetId&&!socket.username&&!socket.password&&!socket.search&&!socket.hash;
+      }catch{/* insufficient evidence */}
+      return {port,endpointVerified};
+    });
+    return {port,ok:true,page_target_count:pages.length,matches};
+  }catch{
+    return {port,ok:false,page_target_count:0,matches:[],error:"DevTools inventory unavailable or invalid"};
   }
 }
 
-function devToolsTextRequest(port: number, path: string, method: "GET" | "PUT", timeoutMs: number): Promise<string> {
+function devToolsTextRequest(port: number, path: string, method: "GET" | "PUT", timeoutMs: number, maxBytes=16*1024*1024): Promise<string> {
   return new Promise((resolve, reject) => {
     const req = request({ host: "127.0.0.1", port, path, method, timeout: timeoutMs }, (res) => {
       const chunks: Buffer[] = [];
-      res.on("data", (chunk) => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
+      let total=0;
+      res.on("data",chunk=>{
+        const buffer=Buffer.isBuffer(chunk)?chunk:Buffer.from(chunk);
+        total+=buffer.length;
+        if(total>maxBytes){req.destroy(new Error("DevTools response size limit exceeded"));return;}
+        chunks.push(buffer);
+      });
+      res.on("aborted",()=>reject(new Error("DevTools response aborted")));
+      res.on("error",reject);
       res.on("end", () => {
         const body = Buffer.concat(chunks).toString("utf8");
         const statusCode = res.statusCode ?? 0;
