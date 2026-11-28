@@ -51,6 +51,8 @@ export type AsyncCommandRunState = {
   pid: number;
   processIdentity?: ProcessIdentity|null;
   processExitObserved?: boolean;
+  outputPersistenceVerified?: boolean;
+  dispatchPhase?: "prepared"|"spawned"|"recovery_required";
   workspacePath: string;
   command: string;
   args: string[];
@@ -198,6 +200,7 @@ export async function startAsyncCommandRun(input: AsyncCommandRunStartInput): Pr
     kind: input.kind,
     status: "running",
     pid: 0,
+    dispatchPhase:"prepared",
     workspacePath: workspace,
     command: resolved.command,
     args: resolved.args,
@@ -223,44 +226,70 @@ export async function startAsyncCommandRun(input: AsyncCommandRunStartInput): Pr
     } : undefined,
   };
 
-  let child: ChildProcess;
+  // Publish admission before the first possible external effect.
+  // A crash between publication and spawn is deliberately uncertain.
+  await writeRunState(workspace,state);
+  if(dedupe)await writeDedupeLease(dedupe,state);
+  let child:ChildProcess|undefined;
+  let closed:Promise<number|null>|undefined;
+  let output:Promise<boolean>|undefined;
+  let transportError=false;
   try {
-    child = spawn(resolved.command, resolved.args, {
-      cwd: workspace,
-      windowsHide: true,
-      env: buildSafeEnv(),
-      shell: resolved.shell,
-      stdio: ["ignore", "pipe", "pipe"],
+    child=spawn(resolved.command,resolved.args,{
+      cwd:workspace,windowsHide:true,env:buildSafeEnv(),shell:resolved.shell,
+      stdio:["ignore","pipe","pipe"],
     });
+    // Attach synchronously, before any await or publication.
+    closed=new Promise(resolve=>child!.once("close",code=>resolve(code)));
+    child.on("error",()=>{transportError=true;});
+    output=Promise.all([
+      captureBoundedOutput(child.stdout,stdoutPath,state,"stdout"),
+      captureBoundedOutput(child.stderr,stderrPath,state,"stderr"),
+    ]).then(results=>results.every(Boolean));
     await waitForSpawn(child);
-    state.pid = child.pid ?? 0;
+    state.pid=child.pid??0;
+    state.dispatchPhase="spawned";
     state.processIdentity=await captureProcessIdentity(state.pid);
-    if (capacityLease) {
-      capacityLease = await bindAsyncCommandCapacityToChild(capacityLease, state.pid, runId, input.kind);
-      state.capacity = capacityLease;
+    if(capacityLease){
+      capacityLease=await bindAsyncCommandCapacityToChild(capacityLease,state.pid,runId,input.kind);
+      state.capacity=capacityLease;
     }
-  } catch (error) {
-    await releaseAsyncCommandCapacity(capacityLease);
+    activeRuns.set(runId,child);
+    localBindings.set(runId,{workspace,pid:state.pid});
+    await writeRunState(workspace,state);
     await startLock?.release();
-    throw error;
+  }catch(error){
+    // Only a proven lack of a spawned PID permits pre-dispatch release.
+    if(!child?.pid){
+      state.processExitObserved=false;
+      await finalizeRun(state,"failed",null,"spawn_not_confirmed");
+      await startLock?.release();
+      throw error;
+    }
+    state.dispatchPhase="recovery_required";
+    state.pid=child.pid;
+    await writeRunState(workspace,state).catch(()=>undefined);
+    // Keep capacity, dedupe and the exclusive lock. No persisted PID signal,
+    // no replay; the attached output readers drain any admitted child.
+    throw new Error("ASYNC_COMMAND_START_OUTCOME_UNKNOWN");
   }
-  await writeRunState(workspace, state);
-  if (dedupe) {
-    await writeDedupeLease(dedupe, state);
-  }
-  await startLock?.release();
-  activeRuns.set(runId, child);
-  localBindings.set(runId,{workspace,pid:state.pid});
-
-  captureBoundedOutput(child.stdout, stdoutPath, state, "stdout");
-  captureBoundedOutput(child.stderr, stderrPath, state, "stderr");
-  child.once("error", async (error) => finalizeRun(state, "failed", null, sanitizeText(error.message)));
-  child.once("close", async (code) => {
-    const current = await readRunState(workspace, runId);
-    if (!current || isTerminal(current.status)) return;
+  // The promise also records an exit that happened before publication.
+  void (async()=>{
+    const code=await closed!;
+    const persisted=await output!;
+    const current=await readRunState(workspace,runId);
+    if(!current||isTerminal(current.status))return;
     current.processExitObserved=true;
+    current.outputPersistenceVerified=persisted;
+    current.stdoutTruncated=state.stdoutTruncated;
+    current.stderrTruncated=state.stderrTruncated;
     const intent=terminationIntents.get(runId);
-    await finalizeRun(current,intent?.status??(code===0?"succeeded":"failed"),code,intent?.reason??(code===0?null:"process_exit"));
+    const unknown=transportError||!persisted;
+    await finalizeRun(current,unknown?"failed":intent?.status??(code===0?"succeeded":"failed"),
+      code,unknown?"process_outcome_unverified":intent?.reason??(code===0?null:"process_exit"));
+  })().catch(()=>{
+    // Preserve durable nonterminal journal/lease on failed terminal persistence.
+    // Recovery must not infer success or authorize replay from missing evidence.
   });
 
   const timer = setTimeout(async () => {
@@ -497,19 +526,11 @@ async function delay(ms: number): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function atomicWriteText(filePath: string, content: string): Promise<void> {
-  const tempPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
-  await writeFile(tempPath, content, "utf8");
-  try {
-    await rename(tempPath, filePath);
-  } catch (error) {
-    if (!(error instanceof Error) || !("code" in error) || !new Set(["EEXIST", "EPERM"]).has(String((error as NodeJS.ErrnoException).code))) {
-      await unlink(tempPath).catch(() => undefined);
-      throw error;
-    }
-    await unlink(filePath).catch(() => undefined);
-    await rename(tempPath, filePath);
-  }
+async function atomicWriteText(filePath:string,content:string):Promise<void>{
+  const tempPath=filePath+"."+process.pid+"."+randomUUID()+".tmp";
+  await writeFile(tempPath,content,{encoding:"utf8",flag:"wx",mode:0o600});
+  try{await rename(tempPath,filePath);}
+  catch(error){await unlink(tempPath).catch(()=>undefined);throw error;}
 }
 
 async function readJsonWithRetry<T>(filePath: string): Promise<T | null> {
@@ -533,20 +554,25 @@ async function readJsonWithRetry<T>(filePath: string): Promise<T | null> {
   return null;
 }
 
-function captureBoundedOutput(stream: NodeJS.ReadableStream | null, outputPath: string, state: AsyncCommandRunState, channel: "stdout" | "stderr"): void {
-  if (!stream) return;
-  stream.on("data", async (chunk: Buffer | string) => {
-    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    const byteKey = channel === "stdout" ? "stdoutBytes" : "stderrBytes";
-    const truncatedKey = channel === "stdout" ? "stdoutTruncated" : "stderrTruncated";
-    const remaining = Math.max(0, maxOutputBytes - state[byteKey]);
-    if (remaining > 0) {
-      const accepted = buffer.subarray(0, remaining);
-      await writeFile(outputPath, accepted, { flag: "a" });
-      state[byteKey] += accepted.length;
+async function captureBoundedOutput(stream:NodeJS.ReadableStream|null,outputPath:string,state:AsyncCommandRunState,channel:"stdout"|"stderr"):Promise<boolean>{
+  if(!stream)return true;
+  const byteKey=channel==="stdout"?"stdoutBytes":"stderrBytes";
+  const truncatedKey=channel==="stdout"?"stdoutTruncated":"stderrTruncated";
+  let verified=true;
+  try{
+    for await(const chunk of stream){
+      const buffer=Buffer.isBuffer(chunk)?chunk:Buffer.from(chunk);
+      const remaining=Math.max(0,maxOutputBytes-state[byteKey]);
+      if(buffer.length>remaining)state[truncatedKey]=true;
+      if(verified&&remaining>0){
+        const accepted=buffer.subarray(0,remaining);
+        try{await writeFile(outputPath,accepted,{flag:"a"});state[byteKey]+=accepted.length;}
+        catch{verified=false;}
+      }
+      // Continue draining after truncation or failed output persistence.
     }
-    if (buffer.length > remaining) state[truncatedKey] = true;
-  });
+  }catch{return false;}
+  return verified;
 }
 
 async function finalizeRun(state: AsyncCommandRunState, status: TerminalStatus, exitCode: number | null, stopReason: string | null): Promise<void> {
@@ -618,6 +644,10 @@ function summarizeState(state: AsyncCommandRunState): Record<string, unknown> {
     stderr_truncated: state.stderrTruncated,
     output_limit_reached: state.stdoutTruncated || state.stderrTruncated,
     child_timeout: state.status === "timed_out",
+    dispatch_phase:state.dispatchPhase??null,
+    process_exit_observed:state.processExitObserved===true,
+    descendant_tree_termination_verified:false,
+    output_persistence_verified:state.outputPersistenceVerified??null,
     capacity_class: state.capacity?.class ?? null,
     capacity_slot: state.capacity?.slot ?? null,
     capacity_limit: state.capacity?.limit ?? null,

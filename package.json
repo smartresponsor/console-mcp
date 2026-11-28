@@ -4,6 +4,7 @@
   "type": "module",
   "version": "1.0.0",
   "scripts": {
+    "test:async-supervision-startup": "npm run build && node tool/async-supervision-startup-regression.mjs",
     "test:durable-process-identity": "npm run build && node tool/durable-process-identity-regression.mjs",
     "test:repository-worker-ipc": "npm run build && node tool/repository-worker-ipc-regression.mjs",
     "test:git-merge-review": "npm run build && node tool/git-readonly-merge-regression.mjs",
