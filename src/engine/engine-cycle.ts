@@ -1,3 +1,4 @@
+import { maintenanceReplayHeld, maintenanceReplayDenied } from "./maintenance-replay-hold.js";
 import { getEngineTaskStatus, type EnginePaths } from "./engine-core.js";
 
 export type EngineCycleStage =
@@ -30,6 +31,7 @@ export type EngineCycleExecutor = {
 
 export async function runEngineCycleStep(paths: EnginePaths, options: EngineCycleStepOptions, executor?: EngineCycleExecutor): Promise<Record<string, unknown>> {
   const mode = options.mode ?? "plan";
+  if (mode === "execute" && maintenanceReplayHeld()) return maintenanceReplayDenied(options.taskId);
   const status = await getEngineTaskStatus(paths, options.taskId);
   if (status.ok !== true) return status;
   const task = typeof status.task === "object" && status.task !== null ? status.task as Record<string, unknown> : {};
@@ -53,6 +55,7 @@ export async function runEngineCycleStep(paths: EnginePaths, options: EngineCycl
   }
 
   if (executor) {
+    if (maintenanceReplayHeld()) return maintenanceReplayDenied(options.taskId);
     const executed = await executor.executeStage(stage, { paths, taskId: options.taskId, task, events });
     return {
       ok: executed.ok === true,

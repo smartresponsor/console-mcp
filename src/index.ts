@@ -1,5 +1,6 @@
 import { enforceVisibleBrowserTools } from "./service/visible-browser-tools.js";
 import { runtimeToolIngress } from "./service/runtime-tool-ingress.js";
+import { startMaintenanceDiagnosticPublisher } from "./service/maintenance-diagnostic-publisher.js";
 import { createServer } from "node:http";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -382,6 +383,7 @@ function createProfileServer(profile: RuntimeProfile) {
   const policySnapshot = { ...policy, host, port };
 
   const server = createServer(async (req, res) => {
+    if (profile.socketPath && runtimeToolIngress.rejectClosedUnixRequest(res)) return;
     const requestStartedAt = Date.now();
     const requestUrl = req.url ? new URL(req.url, `http://${req.headers.host ?? `${host}:${port}`}`) : null;
     const tracePath = requestUrl?.pathname ?? "";
@@ -677,6 +679,15 @@ function closeServersAndExit(exitCode: number, reason: string) {
       }
     });
   }
+}
+
+// Status-only witness while all TCP ingress remains fenced.
+if (process.platform === "linux" && managedRuntimeToken === "systemd") {
+  startMaintenanceDiagnosticPublisher("console", () => {
+    const s = runtimeToolIngress.snapshot();
+    return { protocol: s.protocol, state: s.state, generation: s.generation,
+      activeCount: s.activeHandlers, drained: s.drained };
+  });
 }
 
 process.on("SIGINT", () => closeServersAndExit(0, "SIGINT"));

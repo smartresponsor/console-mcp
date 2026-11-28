@@ -1,3 +1,4 @@
+import { maintenanceReplayHeld, maintenanceReplayDenied } from "../engine/maintenance-replay-hold.js";
 import { randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -13,7 +14,11 @@ import { buildReplyBackText as buildEngineCycleReplyBackText, createEngineBrowse
 import { buildActionMarkerDecisionAdvisory, classifyActionMarkerFromText } from "../engine/action-marker-router.js";
 import { evaluateJevShadow } from "../engine/jev-shadow-evaluator.js";
 import { runEngineCycleStep as runSharedEngineCycleStep } from "../engine/engine-cycle.js";
-import { applyBrowserSessionTitlePrefix, draftBrowserSessionInput, openChatGptChat, submitBrowserSession } from "./chatgpt-chat-open.js";
+import { applyBrowserSessionTitlePrefix, draftBrowserSessionInput, openChatGptChat, submitBrowserSession as rawEngineSubmit } from "./chatgpt-chat-open.js";
+const submitBrowserSession: typeof rawEngineSubmit = async (input) => {
+  if (maintenanceReplayHeld()) return maintenanceReplayDenied();
+  return rawEngineSubmit(input);
+};
 import { runChatGptAnswerSettle } from "./chatgpt-message-capture.js";
 import { buildConsoleMutationToolRegistration, buildConsoleToolRegistration, textResult } from "./common.js";
 
