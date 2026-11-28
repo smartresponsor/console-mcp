@@ -242,9 +242,10 @@ async function windowsEvidence(port: number, e: VisibleSessionEvidence, f: Visib
   // HWND ambiguity is a native denial; listener/process ownership is shared.
   f.ambiguous = !cdpOnly && proof.reason === "AMBIGUOUS_VISIBLE_SESSIONS";
 }
-export async function inspectVisibleTarget(options: { port: number; targetId?: string; correlationId?: string; expected?: VisibleSessionEvidence; background?: boolean; capability?: BrowserCapability }): Promise<VisibleSessionResult> {
+export async function inspectVisibleTarget(options: { port: number; targetId?: string; correlationId?: string; expected?: VisibleSessionEvidence; background?: boolean; capability?: BrowserCapability; passiveObservation?: boolean }): Promise<VisibleSessionResult> {
   const capability = options.capability ?? (platform() === "win32" ? "cdp" : "native-gui");
   const cdpOnly = capability === "cdp";
+  if(options.passiveObservation && (platform()!=="linux"||process.env.CONSOLE_MCP_DESKTOP_LOCAL!=="1"||process.getuid?.()!==1000||options.port!==9224||options.background||cdpOnly))throw new Error("PASSIVE_OBSERVATION_NOT_ADMITTED");
   const classify = cdpOnly ? classifyCdpSession : classifyVisibleSession;
   const correlationId = options.correlationId ?? randomUUID();
   const e: VisibleSessionEvidence = { host: hostname(), os: platform(), runtimeOwner: "console-mcp", interactiveUser: null, userId: null, guiSessionId: null, browserPid: null, processStartedAt: null, profile: null, display: null, windowId: null, cdpWindowId: null, endpoint: `http://127.0.0.1:${options.port}`, browserInstance: null, targetId: options.targetId ?? null, verifiedAt: null };
@@ -286,7 +287,7 @@ export async function inspectVisibleTarget(options: { port: number; targetId?: s
       const browsers = processes.processInfo?.filter((p: any) => p.type === "browser") ?? [];
       if (browsers.length !== 1 || browsers[0].id !== e.browserPid) { f.process = false; f.window = false; }
     }
-    if (!cdpOnly && !options.background && classifyVisibleSession(f) === null) {
+    if (!options.passiveObservation && !cdpOnly && !options.background && classifyVisibleSession(f) === null) {
       e.verificationStage = "PAGE_VISIBILITY_PROBE";
       const foreground = await visibleCdpCommand(candidates[0].webSocketDebuggerUrl, "Runtime.evaluate", {
         expression: "document.visibilityState === 'visible'", returnByValue: true,
@@ -334,6 +335,13 @@ export async function inspectVisibleTarget(options: { port: number; targetId?: s
       }
     }
   } catch { f.process = false; f.window = false; f.sameWindow = false; e.verificationStage = e.verificationStage ? `${e.verificationStage}_FAILED` : "CDP_OR_NATIVE_VERIFICATION_FAILED"; /* fail closed */ }
+  if(options.passiveObservation){
+    const observed=classifyVisibleSession(f)===null&&Boolean(e.processStartedAt&&e.profile&&e.guiSessionId&&e.windowId);
+    // Native active-window/geometry correlation is not active-tab proof.
+    const observation=result(e,{...f,window:false,sameWindow:false},correlationId,capability);
+    return {...observation,ok:false,status:observed?"PASSIVE_NATIVE_WINDOW_OBSERVED":"PASSIVE_NATIVE_OBSERVATION_UNAVAILABLE",
+      reason:observed?"ACTIVE_TAB_NOT_VERIFIED":observation.reason,visibility_verified:false,user_interaction_ready:false,native_gui_ready:false};
+  }
   const base = result(e, f, correlationId, capability);
   if (options.background && !base.ok) {
     base.reason = `${base.reason}:process=${f.process},gui=${f.gui},sameUser=${f.sameUser},sameDisplay=${f.sameDisplay},locked=${f.locked},window=${f.window}`;

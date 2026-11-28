@@ -11,9 +11,11 @@ import signal
 import socket
 import struct
 import subprocess
+import time
 from importlib.machinery import SourceFileLoader
 session = SourceFileLoader('visible_session', str(Path(__file__).with_name('visible-session.py'))).load_module().session
 ROOT = Path(__file__).resolve().parents[3]
+passive = SourceFileLoader('desktop_passive_protocol', str(Path(__file__).with_name('desktop-passive-protocol.py'))).load_module()
 
 def status():
     s = session()
@@ -115,13 +117,33 @@ def main():
                     request = {}
                     try:
                         data = b''
+                        frame_deadline=time.monotonic()+3
                         while b'\n' not in data:
+                            remaining=frame_deadline-time.monotonic()
+                            if remaining<=0:raise ValueError('Frame deadline')
+                            client.settimeout(remaining)
                             chunk = client.recv(1024)
                             if not chunk or len(data) + len(chunk) > 4096:
                                 raise ValueError('Invalid request')
                             data += chunk
-                        request = json.loads(data)
-                        response = handle(request)
+                        def unique(pairs):
+                            obj={}
+                            for key,value in pairs:
+                                if key in obj:raise ValueError('Duplicate field')
+                                obj[key]=value
+                            return obj
+                        frame,extra=data.split(b'\n',1)
+                        if extra:raise ValueError('Unexpected trailing frame')
+                        request = json.loads(frame,object_pairs_hook=unique)
+                        if isinstance(request,dict) and request.get('version') == 2:
+                            passive.parse_envelope(request)
+                            if os.getuid()!=1000:
+                                raise ValueError('Wrong desktop user')
+                            env={**os.environ,'CONSOLE_MCP_DESKTOP_LOCAL':'1','CONSOLE_MCP_INTERACTIVE_USER':'alex'}
+                            response=passive.run_passive(request,client,
+                                ['/usr/bin/node',str(ROOT/'dist/cli/desktop-passive-cli.js'),request['targetId']],env)
+                        else:
+                            response = handle(request)
                     except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
                         # Preserve fail-closed behavior; expose only an allowlisted diagnostic class.
                         cause = ('CHILD_TIMEOUT' if isinstance(exc, subprocess.TimeoutExpired) else
