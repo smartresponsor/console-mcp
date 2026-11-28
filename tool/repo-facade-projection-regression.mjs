@@ -19,4 +19,7 @@ for(const consumer of ["chatgpt","codex","runner"]) {
  const projection=excludeOwnerRepositoryTools(registry,{consumer,toolNames:canonical});
  assert.deepEqual([...projection.toolNames],["read_.system.console.describe"]);
 }
+assert.equal(full.has("write.repo.git.push.current.set.upstream"),true);
+assert.equal(full.has("write.repo.git.push.current.branch"),true);
+// Legacy eight-tool facade is not expanded; the owner route already owns both.
 console.log("ENG16_M5_ROUTE_PROJECTION_DELTA_PASS");
