@@ -1,7 +1,7 @@
 import { resolveWebFailureReason } from "../Consumer/Web/WebFailureReason.js";
 import { inspectVisibleTarget, selectVisibleTarget, visibleCdpCommand } from "../service/visible-browser-session.js";
 import { inspectWindowsPassiveStatus } from "../service/windows-passive-status.js";
-import { inspectDesktopSessionAgent } from "../service/desktop-session-client.js";
+import { inspectDesktopSessionAgent, inspectDesktopPassiveTarget } from "../service/desktop-session-client.js";
 import { resolveMcpSiblingRepository } from "../service/mcp-sibling-repository.js";
 import { existsSync } from "node:fs";
 import { request } from "node:http";
@@ -250,6 +250,14 @@ async function withinDesktopDeadline(port:number|undefined,deadline:number,probe
   finally{if(timer!==undefined)clearTimeout(timer);}
 }
 
+// Separate passive evidence from foreground proof; no active-verifier fallback.
+export async function inspectStatusPassiveObservation(
+  exact:{ok:boolean;complete_inventory:boolean;endpoint:string|null;target_id:string}|undefined,
+  deadline:number,probe=inspectDesktopPassiveTarget){
+  if(!exact?.ok||!exact.complete_inventory||exact.endpoint!=="http://127.0.0.1:9224")return undefined;
+  return probe(exact.target_id,Math.floor(deadline-performance.now()));
+}
+
 /** Passive observation only. Exact target presence is not native foreground
  * verification. The active native verifier can alter focus emulation and its
  * remote IPC does not yet provide end-to-end cancellation. Never invoke it here. */
@@ -272,7 +280,9 @@ export async function inspectWebBrowserStatus(input:z.infer<typeof webBrowserSta
   // An unavailable endpoint could hide a duplicate target. Never infer global
   // uniqueness from a partial inventory.
   if(exact?.ok&&!exact.complete_inventory){exact.ok=false;exact.status="EXACT_CDP_TARGET_INVENTORY_INCOMPLETE";}
+  const passive=await inspectStatusPassiveObservation(exact,deadline);
   return {
+    ...(passive===undefined?{}:{passive_native_observation:passive}),
     ...(exact===undefined?{}:{target_observation:exact,foreground_target_proof:{ok:false,status:"WEB_FOREGROUND_PROBE_UNAVAILABLE",reason:"PASSIVE_NATIVE_TARGET_PROOF_NOT_ADMITTED",target_id:input.targetId,visibility_verified:false,user_interaction_ready:false,execution_authorized:false}}),
     ok:readyPorts.length>0,
     status:readyPorts.length>0?"CDP_CONNECTED":"WEB_BROWSER_BRIDGE_DOWN",
