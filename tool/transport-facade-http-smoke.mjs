@@ -87,7 +87,8 @@ const serverEnv = {
   CONSOLE_MCP_WORKSPACE_ROOT: transcriptDir,
   CONSOLE_MCP_HOST: "127.0.0.1",
   CONSOLE_MCP_PORT: String(consolePort),
-  CONSOLE_MCP_MANAGED_RUNTIME: "watchdog-session-relay",
+  CONSOLE_MCP_MANAGED_RUNTIME: "smoke-test",
+  CONSOLE_MCP_RELEASE_PROBE: "1",
   CONSOLE_MCP_BEARER_TOKEN: "",
 };
 
@@ -177,8 +178,7 @@ try {
   ].sort();
   const excludedFacadeNames = [
     "write.transport.json.artifact",
-    "write.repo.git.worktree.create",
-    "read_.repo.git.worktree.list",
+    ...REPO_FACADE_TOOL_NAMES,
     ...releaseExpected,
   ];
   for (const name of excludedFacadeNames) {
@@ -305,6 +305,14 @@ try {
       body: JSON.stringify({ jsonrpc: "2.0", id: 5, method: "tools/list", params: {} }),
     });
     assert(disabledCanonicalResponse.status === 200, "disabled facades leave canonical route operational");
+    const disabledMainTransport = new StreamableHTTPClientTransport(new URL(disabledOrigin + "/mcp"), { requestInit: { headers: { Authorization: "Bearer " + disabledToken } } });
+    const disabledMainClient = new Client({name:"disabled-facade-ownership",version:"1.0.0"});
+    try {
+      await disabledMainClient.connect(disabledMainTransport);
+      const names = new Set((await disabledMainClient.listTools()).tools.map(t => t.name));
+      assert(names.has("read_.system.console.describe"), "main describe retained");
+      for (const name of excludedFacadeNames) assert(!names.has(name), "disabled facade-owned tool leaked: " + name);
+    } finally { await disabledMainTransport.close(); await disabledMainClient.close?.(); }
     if (process.platform === "linux") {
       for (const route of ["/mcp", "/mcp/repo"]) {
         const t = new StreamableHTTPClientTransport(new URL(disabledOrigin + route), { requestInit: { headers: { Authorization: `Bearer ${disabledToken}` } } });
@@ -381,16 +389,15 @@ async function waitForMetadata(url) {
 }
 
 async function getFreePort() {
-  const server = createServer();
-  await listen(server, 0);
-  const address = server.address();
-  const port = typeof address === "object" && address ? address.port : null;
-  await closeServer(server);
-  if (!port) {
-    throw new Error("Unable to allocate a free port.");
+  for (let attempt = 0; attempt < 40; attempt++) {
+    const server = createServer();
+    const port = 49152 + Math.floor(Math.random() * 16384);
+    try { await listen(server, port); }
+    catch (error) { if (error?.code === "EADDRINUSE") continue; throw error; }
+    await closeServer(server);
+    return port;
   }
-
-  return port;
+  throw new Error("Unable to allocate an isolated high loopback port.");
 }
 
 function listen(server, port) {
