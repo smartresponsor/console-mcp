@@ -4,6 +4,7 @@
   "type": "module",
   "version": "1.0.0",
   "scripts": {
+    "test:git-ownership-diagnostics": "npm run build && node --test tool/git-ownership-diagnostic.test.mjs && node tool/git-status-fsmonitor-regression.mjs",
     "test:git-marker": "npm run build && node tool/git-operation-marker-regression.mjs",
     "build": "tsc -p tsconfig.json",
     "start": "node -e \"console.error('Direct runtime start is disabled. Use cmcp start or cmcp restart.'); process.exit(78)\"",
