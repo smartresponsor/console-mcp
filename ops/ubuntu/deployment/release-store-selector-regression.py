@@ -25,7 +25,18 @@ with tempfile.TemporaryDirectory(prefix="release-selector-test-") as temp:
     else:
         raise AssertionError("mutable policy should be refused")
     # Isolate semantic checks from ownership/mode checks only in a fixture.
+    policy.unlink()
+    policy.symlink_to(base / "missing")
+    try:
+        m.store(base)
+    except RuntimeError as exc:
+        assert str(exc) == "RELEASE_STORAGE_UNTRUSTED_PATH"
+    else:
+        raise AssertionError("dangling policy symlink treated as absent")
+    policy.unlink()
+    set_policy("legacy", base / "releases", False)
     m.check_root_owned = lambda path: None
+    m.CANONICAL = base / 'fixture-canonical-missing' 
     assert m.store(base) == base / "releases"
     set_policy("canonical", m.CANONICAL, False)
     try:
@@ -48,4 +59,21 @@ with tempfile.TemporaryDirectory(prefix="release-selector-test-") as temp:
         assert str(exc) == "RELEASE_STORAGE_CANONICAL_ROOT_MISSING"
     else:
         raise AssertionError("missing canonical root accepted")
+    for invalid in ('[]','{"schemaVersion":1,"schemaVersion":1}','{"schemaVersion":true,"mode":"legacy","artifactRoot":"unused","migrationAdmitted":false}'):
+        policy.write_text(invalid)
+        try:
+            m.store(base)
+        except (RuntimeError,ValueError):
+            pass
+        else:
+            raise AssertionError("invalid policy accepted")
+    policy.unlink()
+    import os
+    os.mkfifo(policy,0o600)
+    try:
+        m.store(base)
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("FIFO accepted")
 print("RELEASE_STORAGE_SELECTOR_FAIL_CLOSED_GREEN")
