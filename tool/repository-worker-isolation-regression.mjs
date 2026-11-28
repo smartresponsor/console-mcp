@@ -29,6 +29,10 @@ try {
   const locatingScope = await resolveRepositoryScope(policy, { componentName: "Locating" });
   const catalogingScope = await resolveRepositoryScope(policy, { componentName: "Cataloging" });
 
+  if(process.platform==="linux"){
+    const caseAlias=path.join(tempRoot,"locating");await mkdir(caseAlias);
+    await assert.rejects(()=>startWorkerCommand(locatingScope,{...slowCommand(caseAlias,"case-mismatch",100)}),/workspace mismatch/);
+  }
   const longRun = await startWorkerCommand(
     locatingScope,
     slowCommand(locatingScope.workspacePath, "worker-idle-ttl", 600),
@@ -39,6 +43,14 @@ try {
   const retainedWorker = getRepositoryWorkerSnapshot().find((item) => item.scope_id === locatingScope.scopeId);
   assert.ok(retainedWorker, "worker must remain alive while its asynchronous child command is running");
   assert.equal(retainedWorker.active_runs, 1, "worker must track its active child command");
+  if(process.platform==="linux"){
+    const stat=await readFile("/proc/"+retainedWorker.pid+"/stat","utf8");
+    const fields=stat.slice(stat.lastIndexOf(")")+2).split(" ");
+    assert.equal(Number(fields[2]),retainedWorker.pid,"worker process group must be its own PID");
+    assert.equal(Number(fields[3]),retainedWorker.pid,"worker session must be its own PID");
+    const gateway=(await readFile("/proc/self/stat","utf8"));
+    assert.notEqual(Number(gateway.slice(gateway.lastIndexOf(")")+2).split(" ")[2]),retainedWorker.pid);
+  }
   const longRunState = await waitForPersistedTerminal(locatingScope.workspacePath, longRun.run_id);
   assert.equal(longRunState.status, "succeeded", "worker-owned command must complete despite idle IPC interval");
   await waitForWorkerRetirement(locatingScope.scopeId);
@@ -85,6 +97,12 @@ try {
   assert.notEqual(locatingWorkerPid, process.pid, 'regression must never terminate itself');
   assert.notEqual(locatingWorkerPid, process.ppid, 'regression must never terminate its supervisor');
   console.log(JSON.stringify({ stage: 'before_intentional_worker_kill', regression_pid: process.pid, supervisor_pid: process.ppid, target_worker_pid: locatingWorkerPid, other_worker_pid: catalogingRun.repository_worker.worker_pid }));
+  if(process.platform==="linux"){
+    const stat=await readFile("/proc/"+locatingWorkerPid+"/stat","utf8");
+    const fields=stat.slice(stat.lastIndexOf(")")+2).split(" ");
+    assert.equal(Number(fields[1]),process.pid,"intentional crash target must be direct fixture child");
+    assert.equal(Number(fields[2]),locatingWorkerPid,"intentional crash target group identity");
+  }
   process.kill(locatingWorkerPid);
   console.log(JSON.stringify({ stage: 'after_intentional_worker_kill', regression_pid: process.pid, target_worker_pid: locatingWorkerPid }));
   await waitForWorkerExit(locatingScope.scopeId, locatingWorkerPid);

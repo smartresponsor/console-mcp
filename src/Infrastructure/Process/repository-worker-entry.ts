@@ -31,7 +31,12 @@ const workerId = process.env.CMCP_REPOSITORY_WORKER_ID ?? "unknown-worker";
 const immutableScopeId = process.env.CMCP_REPOSITORY_SCOPE_ID ?? "";
 const immutableWorkspacePath = process.env.CMCP_REPOSITORY_WORKSPACE_PATH ? realpathSync(process.env.CMCP_REPOSITORY_WORKSPACE_PATH) : realpathSync(process.cwd());
 
+let accepting=true;
+process.once("disconnect",()=>{accepting=false;});
+// Already admitted work drains via its own process handles and timeout;
+// an absent IPC peer is not a reason to replay or force a terminal result.
 process.on("message", async (message: unknown) => {
+  if(!accepting)return;
   const startedAt = Date.now();
   const request = parseRequest(message);
   if (!request.ok) {
@@ -83,7 +88,8 @@ function assertImmutableScope(scope: RepositoryWorkerScope, workspacePath: strin
 }
 
 function sendResponse(input: { id: string; ok: boolean; result?: Record<string, unknown>; error?: { name: string; message: string; stack?: string }; startedAt: number }): void {
-  process.send?.({
+  if(!process.connected||!process.send)return;
+  try { process.send({
     id: input.id,
     ok: input.ok,
     result: input.result,
@@ -93,7 +99,8 @@ function sendResponse(input: { id: string; ok: boolean; result?: Record<string, 
       workerPid: process.pid,
       workerId,
     },
-  });
+  },()=>{ /* transport failure is uncertain to the gateway */ }); }
+  catch { /* do not send a second response or replay admitted work */ }
 }
 
 function serializeError(error: unknown): { name: string; message: string; stack?: string } {
@@ -104,5 +111,6 @@ function serializeError(error: unknown): { name: string; message: string; stack?
 }
 
 function samePath(left: string, right: string): boolean {
-  return path.resolve(left).toLowerCase() === path.resolve(right).toLowerCase();
+  const a=path.resolve(left),b=path.resolve(right);
+  return process.platform==="win32"?a.toLowerCase()===b.toLowerCase():a===b;
 }

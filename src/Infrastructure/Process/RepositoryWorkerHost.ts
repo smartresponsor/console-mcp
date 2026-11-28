@@ -177,17 +177,21 @@ export function getRepositoryWorkerSnapshot(): Array<Record<string, unknown>> {
 
 function ensureWorker(scope: RepositoryWorkerScope, idleTtlMs: number): WorkerRecord {
   const existing = workers.get(scope.scopeId);
-  if (existing && existing.child.connected && existing.child.exitCode === null) {
+  if (existing && existing.child.connected && existing.child.exitCode === null && existing.child.signalCode === null) {
+    if(!samePath(existing.scope.workspacePath,scope.workspacePath))throw new Error("REPOSITORY_WORKER_SCOPE_ID_COLLISION");
     existing.idleTtlMs = idleTtlMs;
     return existing;
   }
   if (existing) {
+    if(existing.child.pid && existing.child.exitCode===null && existing.child.signalCode===null)
+      throw new Error("REPOSITORY_WORKER_DISCONNECTED_OUTCOME_UNKNOWN");
     workers.delete(scope.scopeId);
   }
 
   const workerId = randomUUID();
   const child = fork(getWorkerEntryPath(), [], {
     cwd: scope.workspacePath,
+    detached: process.platform !== "win32",
     env: {
       ...buildSafeEnv(),
       CMCP_REPOSITORY_WORKER_ID: workerId,
@@ -219,10 +223,15 @@ function ensureWorker(scope: RepositoryWorkerScope, idleTtlMs: number): WorkerRe
     const error = new Error(`Repository worker exited: scope=${scope.scopeId} pid=${child.pid ?? "unknown"} code=${code ?? "null"} signal=${signal ?? "null"}`);
     rejectPending(record, error);
   });
-  child.once("error", (error) => {
-    if (workers.get(scope.scopeId) === record) workers.delete(scope.scopeId);
+  child.once("disconnect", () => {
     clearIdleTimer(record);
-    rejectPending(record, error);
+    // Keep the record until exit. An accepted IPC request can still be running.
+    rejectPending(record, new Error("REPOSITORY_WORKER_DISCONNECTED_OUTCOME_UNKNOWN"));
+  });
+  child.on("error", () => {
+    if (!child.pid && workers.get(scope.scopeId) === record) workers.delete(scope.scopeId);
+    clearIdleTimer(record);
+    rejectPending(record, new Error("REPOSITORY_WORKER_IPC_OUTCOME_UNKNOWN"));
   });
 
   workers.set(scope.scopeId, record);
@@ -233,17 +242,20 @@ function sendWorkerRequest(worker: WorkerRecord, request: WorkerRequest): Promis
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       worker.pending.delete(request.id);
-      reject(new Error(`Repository worker request timed out: scope=${worker.scope.scopeId} worker=${worker.workerId}`));
+      reject(new Error("REPOSITORY_WORKER_REQUEST_TIMEOUT_OUTCOME_UNKNOWN"));
     }, requestTimeoutMs);
     timer.unref();
     worker.pending.set(request.id, { resolve, reject, startedAt: Date.now(), timer });
-    const sent = worker.child.send(request);
-    if (!sent) {
+    const uncertain = () => {
+      if (!worker.pending.delete(request.id)) return;
       clearTimeout(timer);
-      worker.pending.delete(request.id);
-      reject(new Error(`Repository worker IPC send failed: scope=${worker.scope.scopeId} worker=${worker.workerId}`));
-      return;
-    }
+      reject(new Error("REPOSITORY_WORKER_IPC_OUTCOME_UNKNOWN"));
+    };
+    try {
+      // false is backpressure, not proof of nondelivery. Wait for reply or
+      // callback error; never replay on the basis of the boolean return.
+      worker.child.send(request, (error) => { if (error) uncertain(); });
+    } catch { uncertain(); }
   });
 }
 
@@ -322,11 +334,11 @@ async function retireWorkerWhenIdle(worker: WorkerRecord): Promise<void> {
     return;
   }
 
-  workers.delete(worker.scope.scopeId);
+  // Keep the identity until the exit callback, including during retirement.
   clearIdleTimer(worker);
-  worker.child.disconnect();
+  if(worker.child.connected)worker.child.disconnect();
   setTimeout(() => {
-    if (worker.child.exitCode === null) worker.child.kill();
+    if (worker.child.exitCode === null && worker.child.signalCode === null) worker.child.kill();
   }, 1000).unref();
 }
 
@@ -357,5 +369,6 @@ function resolveConsoleProjectRoot(): string {
 }
 
 function samePath(left: string, right: string): boolean {
-  return path.resolve(left).toLowerCase() === path.resolve(right).toLowerCase();
+  const a=path.resolve(left),b=path.resolve(right);
+  return process.platform==="win32"?a.toLowerCase()===b.toLowerCase():a===b;
 }
