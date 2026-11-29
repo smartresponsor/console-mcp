@@ -1,6 +1,8 @@
 import { acquireVisibleProcessLease, runWithHeldVisibleProcessLease, type ProcessLease } from "./visible-browser-process-lock.js";
 import { consoleWebDomainToolNames } from "../tool/web-domain-bridge.js";
 import { resolveWebFailureReason } from "../Consumer/Web/WebFailureReason.js";
+import { classifyWebConsumerOutcome } from "../Consumer/Web/WebOutcomePolicy.js";
+import { assessBrowserAuthContinuity } from "./browser-auth-continuity.js";
 import { lstatSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -9,6 +11,8 @@ import { backgroundReadDecision } from "./background-read-policy.js";
 import { inspectIsolatedBackground } from "./isolated-background-session.js";
 import { inspectGrantsTarget, isGrantsAllowedUrl } from "./grants-browser-session.js";
 import { getMcpRequestContext } from "../Infrastructure/Diagnostics/RequestContext.js";
+import { createChatPromptScreenshotBudget, type ScreenshotBudget } from "../engine/chat-prompt-screenshot-target.js";
+import { observeWithinScreenshotBudget } from "../engine/chat-prompt-screenshot-budget.js";
 import { inspectVisibleTarget, selectVisibleTarget, sameVisibleRuntime, sameCdpRuntime, type VisibleSessionEvidence, type VisibleSessionResult } from "./visible-browser-session.js";
 
 const backgroundWebTools = new Set(["read_.web.page.capture", "read_.web.page.capture.dom", "read_.web.page.capture.form", "read_.web.form.inspect", "read_.web.form.extract", "read_.web.page.wait", "read_.web.chatgpt.snapshot"]);
@@ -19,6 +23,7 @@ const diagnosticWebTools = new Set(["read_.web.browser.status", "read_.web.brows
 export function requiresVisibleBrowser(name: string, input: Record<string, unknown>): boolean {
   // Artifact ingestion is a guarded filesystem operation, not a browser interaction.
   if (name === "write.web.artifact.import") return false;
+  if (name === "read_.web.page.capture" && typeof input.actionEvidenceId==="string") return false;
   if (name.startsWith("write.browser.")) return true;
   if (/^(write|read_)\.web\./.test(name)) return !diagnosticWebTools.has(name);
   // Recovery must remain callable when the current page is a login form or
@@ -49,12 +54,14 @@ const visibleOperationOwners = new Map<string, { correlationId: string; tool: st
 // Internal screenshot admission. Shares the existing browser-instance lease
 // with interactive tools. Never use a caller-selected port, profile or target.
 export async function withChatPromptScreenshotLease<T>(
-  run: (anchor: VisibleSessionEvidence, verify: () => Promise<void>) => Promise<T>,
+  run: (anchor: VisibleSessionEvidence, verify: (cleanup?: boolean) => Promise<void>) => Promise<T>,
   probes = { select: selectVisibleTarget, inspect: inspectVisibleTarget },
+  budget: ScreenshotBudget = createChatPromptScreenshotBudget(),
 ): Promise<T> {
   const correlationId = getMcpRequestContext()?.correlationId ?? randomUUID();
   const port = 9223;
-  const before = await probes.select([port], undefined, correlationId, false, "cdp");
+  const before = await observeWithinScreenshotBudget(budget, false,
+    () => probes.select([port], undefined, correlationId, false, "cdp"));
   const anchor = before.evidence;
   if (!before.ok || before.cdp_ready !== true || anchor.runtimeOwner !== "console-mcp" ||
       anchor.endpoint !== "http://127.0.0.1:9223" || !anchor.targetId || !anchor.verifiedAt ||
@@ -66,23 +73,31 @@ export async function withChatPromptScreenshotLease<T>(
   visibleOperations.add(lease);
   visibleOperationOwners.set(lease, { correlationId, tool: "write.engine.chat.prompt.screenshot", acquiredAt: Date.now() });
   let processLease: ProcessLease | undefined;
-  const verify = async () => {
+  const verify = async (cleanup = false) => {
     if (!processLease?.ok || !processLease.isHeld()) throw new Error("CHAT_PROMPT_SCREENSHOT_LEASE_LOST");
-    const fresh = await probes.inspect({ port, targetId: anchor.targetId!, expected: anchor, correlationId, capability: "cdp" });
+    const fresh = await observeWithinScreenshotBudget(budget, cleanup,
+      () => probes.inspect({ port, targetId: anchor.targetId!, expected: anchor, correlationId, capability: "cdp" }));
     if (!fresh.ok || fresh.cdp_ready !== true || fresh.evidence.targetId !== anchor.targetId ||
         !sameCdpRuntime(anchor, fresh.evidence)) throw new Error("CHAT_PROMPT_SCREENSHOT_ADMISSION_LOST");
     if (!processLease.isHeld()) throw new Error("CHAT_PROMPT_SCREENSHOT_LEASE_LOST");
   };
   try {
     if (!osLeasesRequired()) throw new Error("CHAT_PROMPT_SCREENSHOT_SHARED_LEASE_REQUIRED");
+    budget();
     processLease = await acquireVisibleProcessLease(instanceKey(anchor.endpoint, anchor.browserInstance), "browser", null);
-    if (!processLease.ok) throw new Error(processLease.reason === "CROSS_PROCESS_LEASE_BUSY" ? "CHAT_PROMPT_SCREENSHOT_LEASE_BUSY" : "CHAT_PROMPT_SCREENSHOT_LEASE_UNAVAILABLE");
+    if (!processLease.ok) throw new Error(processLease.reason === "CROSS_PROCESS_LEASE_BUSY" ? "CHAT_PROMPT_SCREENSHOT_LEASE_BUSY" :
+      processLease.reason === "CROSS_PROCESS_LEASE_RECOVERY_REQUIRED" ? "CHAT_PROMPT_SCREENSHOT_RECOVERY_REQUIRED" : "CHAT_PROMPT_SCREENSHOT_LEASE_UNAVAILABLE");
     await verify();
+    // Persist intent before any capture-side mutation; a process crash or
+    // uncertain result leaves a barrier in the shared lock inode.
+    await processLease.armRecoveryBarrier();
     const result = await run(anchor, verify);
-    await verify();
+    await verify(true);
+    await processLease.clearRecoveryBarrier();
     return result;
   } finally {
-    try { if (processLease?.ok) await processLease.release(); }
+    // Never race lease release against a timer: ownership must actually end.
+    try { if (processLease?.ok) await processLease.release(); budget(true); }
     finally {
     visibleOperationOwners.delete(lease);
     visibleOperations.delete(lease);
@@ -125,6 +140,7 @@ export function enforceVisibleBrowserTools(server: McpServer, probes = { select:
           if (denied) return denied;
           const secretFill = name === "write.web.form.fill" && Array.isArray(input.fields) &&
             input.fields.some(field => "secretRef" in record(field));
+          if (name === "read_.web.page.capture" && typeof input.actionEvidenceId==="string") return handler(...args);
           if (input.browserSession === "grants") {
             const allowed = new Set([
               "read_.web.browser.targets", "write.web.browser.bind", "write.web.target.open",
@@ -300,7 +316,22 @@ export function enforceVisibleBrowserTools(server: McpServer, probes = { select:
             if ("targetId" in input) constrained.targetId = before.evidence.targetId;
             const execute = () => handler(constrained, ...args.slice(1));
             const response = processLease?.ok ? await runWithHeldVisibleProcessLease(instanceKey(before.evidence.endpoint, before.evidence.browserInstance), processLease, execute) : await execute();
-            if (processLease?.ok && !processLease.isHeld()) return blocked({ ...before, ok: false, status: "WEB_SESSION_LEASE_BUSY", reason: "CROSS_PROCESS_LEASE_UNAVAILABLE" }, name.startsWith("write."));
+            if (processLease?.ok && !processLease.isHeld()) {
+              const denial=blocked({ ...before, ok: false, status: "WEB_SESSION_LEASE_BUSY", reason: "CROSS_PROCESS_LEASE_UNAVAILABLE" }, name.startsWith("write.")) as {content:{type:string;text:string}[]};
+              // Retain the already-returned worker evidence identity; never
+              // retain its success claim after Console loses its own lease.
+              for(const item of response.content??[]) {
+                if(item.type!=="text")continue;
+                try {
+                  const body=record(JSON.parse(item.text));
+                  if(typeof body.actionEvidenceId==="string" && /^[a-f0-9-]{36}$/.test(body.actionEvidenceId)
+                      && ["isolated","visible","grants"].includes(String(body.browserSession))) {
+                    denial.content[0].text=JSON.stringify({...JSON.parse(denial.content[0].text),actionEvidenceId:body.actionEvidenceId,browserSession:body.browserSession,manual_reconciliation_required:true});
+                  }
+                } catch {}
+              }
+              return denial;
+            }
             let verifiedResult = false;
             for (const item of response.content ?? []) {
               if (item.type !== "text") continue;
@@ -337,7 +368,8 @@ export function enforceVisibleBrowserTools(server: McpServer, probes = { select:
               const failureDetail = body.ok === false && typeof body.status === "string" && body.status.startsWith("WEB_")
                 ? resolveWebFailureReason(body) : {};
               const postGateDetail = !after.ok ? resolveWebFailureReason(after) : {};
-              item.text = JSON.stringify({ ...body, ...failureDetail, ...(after.ok ? {} : { ok: false, status: resolveWebFailureReason(after).reasonCode, ...postGateDetail, outcome_unknown: true, automatic_retry_allowed: false }), visible_session: after, browser_telemetry: { correlation_id: correlationId, cdp_success: after.states.includes("CDP_CONNECTED"), operation_success: body.ok === true, navigation_success: /\.(open|navigate)$/.test(name) ? body.navigation_success ?? null : null, target_binding_success: after.ok, visibility_verification_success: after.visibility_verified, user_interaction_ready: after.user_interaction_ready } });
+              const finalBody = { ...body, ...failureDetail, ...(after.ok ? {} : { ok: false, status: resolveWebFailureReason(after).reasonCode, ...postGateDetail, upstream_status: typeof body.status==="string" && /^[A-Z][A-Z0-9_]{0,127}$/.test(body.status) ? body.status : null, upstream_error_present: body.ok===false && typeof body.error==="string", outcome_unknown: true, automatic_retry_allowed: false }), visible_session: after, browser_telemetry: { correlation_id: correlationId, cdp_success: after.states.includes("CDP_CONNECTED"), operation_success: body.ok === true, navigation_success: /\.(open|navigate)$/.test(name) ? body.navigation_success ?? null : null, target_binding_success: after.ok, visibility_verification_success: after.visibility_verified, user_interaction_ready: after.user_interaction_ready }, auth_continuity:assessBrowserAuthContinuity(before,after) };
+              item.text=JSON.stringify({...finalBody,console_outcome:classifyWebConsumerOutcome(finalBody,after.evidence.targetId??undefined)});
               if (!after.ok) response.isError = true;
               // Only a successful explicit bind establishes/replaces an identity pin.
               if (name === "write.web.browser.bind" && body.ok === true && after.ok)
@@ -352,7 +384,22 @@ export function enforceVisibleBrowserTools(server: McpServer, probes = { select:
                 status: success ? "WEB_SECRET_FILL_VERIFIED" : "WEB_SECRET_FILL_DENIED",
                 outcome_unknown: !success, local_cleanup_required: true, automatic_retry_allowed: false }) }], isError: !success };
             }
-            if (processLease?.ok && !processLease.isHeld()) return blocked({ ...before, ok: false, status: "WEB_SESSION_LEASE_BUSY", reason: "CROSS_PROCESS_LEASE_UNAVAILABLE" }, name.startsWith("write."));
+            if (processLease?.ok && !processLease.isHeld()) {
+              const denial=blocked({ ...before, ok: false, status: "WEB_SESSION_LEASE_BUSY", reason: "CROSS_PROCESS_LEASE_UNAVAILABLE" }, name.startsWith("write.")) as {content:{type:string;text:string}[]};
+              // Retain the already-returned worker evidence identity; never
+              // retain its success claim after Console loses its own lease.
+              for(const item of response.content??[]) {
+                if(item.type!=="text")continue;
+                try {
+                  const body=record(JSON.parse(item.text));
+                  if(typeof body.actionEvidenceId==="string" && /^[a-f0-9-]{36}$/.test(body.actionEvidenceId)
+                      && ["isolated","visible","grants"].includes(String(body.browserSession))) {
+                    denial.content[0].text=JSON.stringify({...JSON.parse(denial.content[0].text),actionEvidenceId:body.actionEvidenceId,browserSession:body.browserSession,manual_reconciliation_required:true});
+                  }
+                } catch {}
+              }
+              return denial;
+            }
             return response;
           } finally {
             try { if (processLease?.ok) await processLease.release(); }

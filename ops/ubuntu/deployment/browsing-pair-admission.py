@@ -58,51 +58,175 @@ def read(path, uid, limit):
                 'PAIR_FILE_CHANGED')
     return raw
 
-def inventory(root, uid):
-    protected(root,uid,True)
-    files = {}
-    entries = total = 0
-    def walk(parent, depth=0):
+# Shared inventory for legacy Console and exact paired admission. Keep the
+# existing manifest format; all member reads are relative to pinned descriptors.
+DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+MANIFEST_LIMIT = 32 * 1024**2
+
+def _directory(s, uid):
+    require(stat.S_ISDIR(s.st_mode) and s.st_uid==uid and not s.st_mode&0o022,
+            'PAIR_UNPROTECTED_DIRECTORY')
+
+def _regular(s, uid):
+    require(s.st_uid==uid and not s.st_mode&0o022,'PAIR_UNPROTECTED')
+    require(stat.S_ISREG(s.st_mode) and s.st_nlink==1,'PAIR_MEMBER_TYPE')
+
+def _identity(s):
+    return (s.st_dev,s.st_ino,s.st_uid,s.st_mode)
+
+def _open_chain(root, uid):
+    root=Path(root)
+    require(root.is_absolute() and '..' not in root.parts,'PAIR_ROOT_PATH')
+    fd=os.open('/',DIR_FLAGS)
+    try:
+        _directory(os.fstat(fd),0)
+        for index,part in enumerate(root.parts[1:]):
+            entry=os.stat(part,dir_fd=fd,follow_symlinks=False)
+            child=os.open(part,DIR_FLAGS,dir_fd=fd)
+            try:
+                opened=os.fstat(child)
+                require(_identity(entry)==_identity(opened),'PAIR_DIRECTORY_RACE')
+                # Non-root private fixtures may live below the root-owned
+                # sticky /tmp. Production uid=0 never has this exception.
+                if uid!=0 and index==0 and part=='tmp':
+                    require(opened.st_uid==0 and stat.S_ISDIR(opened.st_mode) and opened.st_mode&0o1000,'PAIR_UNPROTECTED_DIRECTORY')
+                else:
+                    require(opened.st_uid in (0,uid),'PAIR_UNPROTECTED_DIRECTORY')
+                    _directory(opened,opened.st_uid)
+            except BaseException:
+                os.close(child);raise
+            os.close(fd);fd=child
+        _directory(os.fstat(fd),uid)
+        return fd
+    except BaseException:
+        os.close(fd);raise
+
+def _same_entry(fd,name,before):
+    require(stamp(os.stat(name,dir_fd=fd,follow_symlinks=False))==stamp(before),'PAIR_FILE_CHANGED')
+
+def _read_member(fd,name,uid,limit,*,raw=False,expected=None):
+    before=os.stat(name,dir_fd=fd,follow_symlinks=False)
+    _regular(before,uid)
+    if expected is not None:require(stamp(before)==stamp(expected),'PAIR_FILE_RACE')
+    require(before.st_size<=limit,'PAIR_FILE_LIMIT')
+    member=os.open(name,FILE_FLAGS,dir_fd=fd)
+    try:
+        opened=os.fstat(member);_regular(opened,uid)
+        require(stamp(opened)==stamp(before),'PAIR_FILE_RACE')
+        count=0;digestor=hashlib.sha256();parts=[] if raw else None
+        while True:
+            chunk=os.read(member,min(1048576,limit-count+1))
+            if not chunk:break
+            count+=len(chunk);require(count<=limit,'PAIR_FILE_LIMIT')
+            if raw:parts.append(chunk)
+            else:digestor.update(chunk)
+        require(count==before.st_size and stamp(os.fstat(member))==stamp(before),'PAIR_FILE_CHANGED')
+        _same_entry(fd,name,before)
+        return b''.join(parts) if raw else digestor.hexdigest()
+    finally:os.close(member)
+
+def _check_link(rootfd, parents, target, uid):
+    require(target and not target.startswith('/') and len(target)<=4096,'PAIR_LINK_ESCAPE')
+    # Follow each real directory component with O_NOFOLLOW; a lexical '..'
+    # cannot hide an untrusted intermediate symlink or nonexistent directory.
+    stack=[os.dup(rootfd)]
+    try:
+        for part in parents:
+            child=os.open(part,DIR_FLAGS,dir_fd=stack[-1]);stack.append(child);_directory(os.fstat(child),uid)
+        parts=target.split('/')
+        require(len(parts)<=128 and parts[-1] not in ('','.','..'),'PAIR_LINK_ESCAPE')
+        for part in parts[:-1]:
+            if part in ('','.'):continue
+            if part=='..':
+                require(len(stack)>1,'PAIR_LINK_ESCAPE');os.close(stack.pop());continue
+            child=os.open(part,DIR_FLAGS,dir_fd=stack[-1]);stack.append(child);_directory(os.fstat(child),uid)
+        name=parts[-1]
+        before=os.stat(name,dir_fd=stack[-1],follow_symlinks=False)
+        require(stat.S_ISREG(before.st_mode),'PAIR_LINK_ESCAPE')
+        _regular(before,uid)
+        fd=os.open(name,FILE_FLAGS,dir_fd=stack[-1])
+        try:
+            require(stamp(os.fstat(fd))==stamp(before),'PAIR_LINK_ESCAPE')
+            _same_entry(stack[-1],name,before)
+        finally:os.close(fd)
+    finally:
+        for fd in reversed(stack):os.close(fd)
+
+def _inventory(rootfd,uid,dependency_links_only=True):
+    files={};entries=total=0
+    def walk(fd,parents):
         nonlocal entries,total
-        require(depth <= 48, 'PAIR_DEPTH_LIMIT')
-        before = protected(parent,uid,True)
-        for p in sorted(parent.iterdir()):
-            entries += 1
-            require(entries<=MAX_FILES,'PAIR_ENTRY_LIMIT')
-            rel=p.relative_to(root).as_posix()
-            if rel=='release.json':
-                continue
-            s=p.lstat()
+        require(len(parents)<=48,'PAIR_DEPTH_LIMIT')
+        before=os.fstat(fd);_directory(before,uid)
+        with os.scandir(fd) as scan:
+            names=[]
+            for e in scan:
+                entries+=1;require(entries<=MAX_FILES,'PAIR_ENTRY_LIMIT');names.append(e.name)
+        for name in sorted(names):
+            require(name not in ('','.','..') and '/' not in name,'PAIR_MEMBER_TYPE')
+            rel='/'.join((*parents,name))
+            if rel=='release.json':continue
+            s=os.stat(name,dir_fd=fd,follow_symlinks=False)
             if stat.S_ISDIR(s.st_mode):
-                walk(p, depth+1)
+                child=os.open(name,DIR_FLAGS,dir_fd=fd)
+                try:
+                    require(stamp(os.fstat(child))==stamp(s),'PAIR_DIRECTORY_RACE')
+                    walk(child,(*parents,name))
+                    require(stamp(os.fstat(child))==stamp(s),'PAIR_DIRECTORY_CHANGED')
+                    _same_entry(fd,name,s)
+                finally:os.close(child)
             elif stat.S_ISLNK(s.st_mode):
-                require(s.st_uid==uid and 'node_modules' in p.relative_to(root).parts,
-                        'PAIR_LINK_DENIED:'+rel)
-                link=os.readlink(p)
-                require(not os.path.isabs(link) and p.resolve(strict=True).is_relative_to(root)
-                        and p.resolve(strict=True).is_file()
-                        and stamp(s)==stamp(p.lstat()),'PAIR_LINK_ESCAPE:'+rel)
-                files[rel]='link:'+link
+                require(s.st_uid==uid and (not dependency_links_only or 'node_modules' in parents),'PAIR_LINK_DENIED:'+rel)
+                target=os.readlink(name,dir_fd=fd)
+                try:_check_link(rootfd,parents,target,uid)
+                except OSError as exc:raise ValueError('PAIR_LINK_ESCAPE:'+rel) from exc
+                _same_entry(fd,name,s)
+                require(os.readlink(name,dir_fd=fd)==target,'PAIR_FILE_CHANGED')
+                files[rel]='link:'+target
             else:
-                total+=s.st_size
-                require(total<=MAX_BYTES,'PAIR_INVENTORY_LIMIT')
-                files[rel]=digest(read(p,uid,min(MAX_BYTES,128*1024**2)))
-        require(stamp(parent.lstat())==stamp(before),'PAIR_DIRECTORY_CHANGED')
-    walk(root)
+                _regular(s,uid)
+                total+=s.st_size;require(total<=MAX_BYTES,'PAIR_INVENTORY_LIMIT')
+                files[rel]=_read_member(fd,name,uid,min(MAX_BYTES,128*1024**2) if dependency_links_only else MAX_BYTES,expected=s)
+        require(stamp(os.fstat(fd))==stamp(before),'PAIR_DIRECTORY_CHANGED')
+    walk(rootfd,())
     return files
+
+def _recheck_root(root,uid,fd,before):
+    require(stamp(os.fstat(fd))==stamp(before),'PAIR_DIRECTORY_CHANGED')
+    again=_open_chain(root,uid)
+    try:require(stamp(os.fstat(again))==stamp(before),'PAIR_ROOT_DRIFT')
+    finally:os.close(again)
+
+def inventory(root,uid):
+    fd=_open_chain(root,uid)
+    try:
+        before=os.fstat(fd);files=_inventory(fd,uid)
+        _recheck_root(root,uid,fd,before)
+        return files
+    finally:os.close(fd)
+
+def verify_release(root,uid,*,commit=None,manifest_pin=None,dependency_links_only=False):
+    fd=_open_chain(root,uid)
+    try:
+        before=os.fstat(fd)
+        raw=_read_member(fd,'release.json',uid,MANIFEST_LIMIT,raw=True)
+        if manifest_pin is not None:require(digest(raw)==manifest_pin,'PAIR_MANIFEST_PIN')
+        def reject_constant(value):raise ValueError('PAIR_NONFINITE_JSON')
+        m=json.loads(raw,object_pairs_hook=unique,parse_constant=reject_constant)
+        require(type(m) is dict and type(m.get('files')) is dict,'PAIR_MANIFEST_SCHEMA')
+        if commit is not None:require(m.get('sourceCommit')==commit,'PAIR_SOURCE_IDENTITY')
+        require(0<len(m['files'])<=MAX_FILES,'PAIR_MANIFEST_SCHEMA')
+        require(m['files']==_inventory(fd,uid,dependency_links_only),'PAIR_INVENTORY_DRIFT')
+        require(_read_member(fd,'release.json',uid,MANIFEST_LIMIT,raw=True)==raw,'PAIR_MANIFEST_CHANGED')
+        _recheck_root(root,uid,fd,before)
+        return m
+    finally:os.close(fd)
 
 def verify_tree(root, commit, manifest_pin, uid):
     require(hex_value(commit,SHA) and hex_value(manifest_pin,DIGEST),'PAIR_INVALID_PIN')
     require(root.name==commit,'PAIR_ROOT_IDENTITY')
-    protected(root,uid,True)
-    raw=read(root/'release.json',uid,32*1024**2)
-    require(digest(raw)==manifest_pin,'PAIR_MANIFEST_PIN')
-    m=json.loads(raw,object_pairs_hook=unique)
-    require(isinstance(m,dict) and m.get('sourceCommit')==commit and isinstance(m.get('files'),dict),
-            'PAIR_SOURCE_IDENTITY')
-    require(m['files']==inventory(root,uid),'PAIR_INVENTORY_DRIFT')
-    require(read(root/'release.json',uid,32*1024**2)==raw,'PAIR_MANIFEST_CHANGED')
-    return m
+    return verify_release(root,uid,commit=commit,manifest_pin=manifest_pin,dependency_links_only=True)
 
 def verify_pair(console,browsing,console_sha,browsing_sha,console_pin,browsing_pin,uid):
     c=verify_tree(console,console_sha,console_pin,uid)

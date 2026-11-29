@@ -26,12 +26,12 @@ export type VisibleSessionResult = {
   correlationId: string; visibility_verified: boolean; user_interaction_ready: boolean;
   resolution_candidates?: { reason: string; evidence: VisibleSessionEvidence }[];
   discovery_diagnostic?: { inspected_count: number; eligible_count: number; distinct_window_ids: (string | null)[]; distinct_cdp_window_ids: (number | null)[]; candidates: { target_id: string | null; endpoint: string; window_id: string | null; cdp_window_id: number | null; verified_at: string | null; accepted: boolean; reason: string }[] };
-  page_authentication_observation: "LOGIN_UI_PRESENT" | "NOT_DETECTED" | "NOT_CHECKED";
+  page_authentication_observation: "LOGIN_UI_PRESENT" | "MFA_UI_PRESENT" | "CAPTCHA_UI_PRESENT" | "NOT_DETECTED" | "NOT_CHECKED";
 };
 export type VisibleFacts = {
   cdp: boolean; target: boolean; process: boolean; gui: boolean; window: boolean;
   headless: boolean; sameUser: boolean; sameDisplay: boolean; sameWindow: boolean;
-  locked: boolean; sessionStateKnown?: boolean; sessionStateRequired?: boolean; inputReady?: boolean; ambiguous: boolean; authenticationRequired?: boolean;
+  locked: boolean; sessionStateKnown?: boolean; sessionStateRequired?: boolean; inputReady?: boolean; ambiguous: boolean; authenticationRequired?: boolean; authenticationObservation?: VisibleSessionResult["page_authentication_observation"];
   windowHidden?: boolean; pageVisible?: boolean;
 };
 export function classifyVisibleSession(f: VisibleFacts): string | null {
@@ -78,7 +78,7 @@ function result(evidence: VisibleSessionEvidence, facts: VisibleFacts, correlati
   return { capability, cdp_ready: cdpReady, native_gui_ready: nativeReady, ok: !reason, status: !reason ? capability === "cdp" ? "CDP_TARGET_BOUND" : "VISIBLE_TARGET_BOUND" : resolveWebFailureReason({ reason }).reasonCode, reason: reason ?? "VERIFIED", states, evidence: { ...evidence, verifiedAt: !reason ? new Date().toISOString() : null }, correlationId, visibility_verified: nativeReady, user_interaction_ready: nativeReady,
     // A visible login form describes the web page, not the Windows session.
     // It must not suppress read-only inspection or safe provider navigation.
-    page_authentication_observation: facts.authenticationRequired === true ? "LOGIN_UI_PRESENT" : facts.authenticationRequired === false ? "NOT_DETECTED" : "NOT_CHECKED" };
+    page_authentication_observation: facts.authenticationObservation ?? (facts.authenticationRequired === true ? "LOGIN_UI_PRESENT" : facts.authenticationRequired === false ? "NOT_DETECTED" : "NOT_CHECKED") };
 }
 function invalidate(session: VisibleSessionResult, reason: string): VisibleSessionResult {
   return { ...session, cdp_ready: false, native_gui_ready: false, ok: false, status: resolveWebFailureReason({ reason }).reasonCode, reason,
@@ -159,7 +159,7 @@ async function linuxEvidence(port: number, e: VisibleSessionEvidence, f: Visible
       if (links.some(link => inodes.has(link.match(/^socket:\[(\d+)\]$/)?.[1] ?? ""))) owners.push({ pid: Number(id), args, uid: (await stat(`/proc/${id}`)).uid });
     } catch { /* inaccessible evidence cannot authorize a session */ }
   }
-  if (owners.length !== 1) return;
+  if (owners.length !== 1) { e.x11Diagnostic = { stage: "socket_owner_unresolved", candidateCount: owners.length }; return; }
   const p = owners[0]; e.browserPid = p.pid; f.process = true; f.headless = p.args.some(arg => arg.startsWith("--headless")); f.sameUser = guiSession !== null && p.uid === e.userId;
   const procStat = await readFile(`/proc/${p.pid}/stat`, "utf8"); e.processStartedAt = procStat.slice(procStat.lastIndexOf(")") + 2).split(" ")[19];
   const profileArg = p.args.find(arg => arg.startsWith("--user-data-dir=")); e.profile = profileArg?.slice("--user-data-dir=".length) ?? null;
@@ -180,7 +180,7 @@ async function linuxEvidence(port: number, e: VisibleSessionEvidence, f: Visible
     (!penv.DISPLAY || penv.DISPLAY === process.env.DISPLAY) &&
     (!penv.XAUTHORITY || penv.XAUTHORITY === process.env.XAUTHORITY));
   e.display = penv.DISPLAY || (process.env.CONSOLE_MCP_DESKTOP_LOCAL === "1" && port === 9224 ? process.env.DISPLAY ?? null : null);
-  if (!f.sameDisplay || s.Type !== "x11" || !e.display || !e.profile) { e.x11Diagnostic = { stage: "display_or_profile_mismatch" }; return; }
+  if (!f.sameDisplay || s.Type !== "x11" || !e.display || !e.profile) { e.x11Diagnostic = { stage: !f.sameDisplay ? "process_scope_mismatch" : "display_or_profile_mismatch" }; return; }
   if (background) { f.window = true; f.sameWindow = true; return; }
   const xenv = { ...process.env, DISPLAY: e.display, XAUTHORITY: penv.XAUTHORITY || (process.env.CONSOLE_MCP_DESKTOP_LOCAL === "1" && port === 9224 ? process.env.XAUTHORITY ?? "" : "") };
   const resources = await command("xrdb", ["-query"], xenv);
@@ -192,10 +192,13 @@ async function linuxEvidence(port: number, e: VisibleSessionEvidence, f: Visible
   const ids = root.split("\n").find(line => line.startsWith("_NET_CLIENT_LIST"))?.match(/0x[0-9a-f]+/gi) ?? [];
   const active = root.match(/_NET_ACTIVE_WINDOW[^\n]*?\b(0x[0-9a-f]+)\b/i)?.[1];
   const matched: string[] = [];
+  let inventoryComplete=Boolean(root.split("\n").find(line=>/^_NET_CLIENT_LIST\([^)]*\).*#|^_NET_CLIENT_LIST\([^)]*\).*=$/.test(line)));
   e.x11Diagnostic = { stage: "window_matching", candidateCount: ids.length, activeWindowFound: Boolean(active && ids.some(id => id.toLowerCase() === active.toLowerCase())), activeWindowPresent: Boolean(active), browserPidWindowCount: 0, activeWindowIsBrowser: false };
   for (const id of ids) {
     const props = await command("xprop", ["-id", id, "_NET_WM_PID", "_NET_WM_STATE", "_NET_WM_DESKTOP", "_NET_FRAME_EXTENTS"], xenv);
-    if (Number(props.match(/_NET_WM_PID.*= (\d+)/)?.[1]) === p.pid) {
+    const observedPid=props.match(/_NET_WM_PID.*= (\d+)/)?.[1];
+    if(!observedPid)inventoryComplete=false;
+    if (Number(observedPid) === p.pid) {
       e.x11Diagnostic.browserPidWindowCount = (e.x11Diagnostic.browserPidWindowCount ?? 0) + 1;
       if (id.toLowerCase() === active?.toLowerCase()) e.x11Diagnostic.activeWindowIsBrowser = true;
     }
@@ -211,7 +214,7 @@ async function linuxEvidence(port: number, e: VisibleSessionEvidence, f: Visible
   }
   f.window = matched.length === 1 && bounds.windowState !== "minimized"; f.sameWindow = f.window;
   e.x11Diagnostic.matchedCount = matched.length;
-  e.x11Diagnostic.stage = f.window ? "matched" : "window_mismatch";
+  e.x11Diagnostic.stage = f.window ? "matched" : inventoryComplete && e.x11Diagnostic.browserPidWindowCount === 0 ? "window_not_found" : "window_mismatch";
   if (f.window) e.windowId = matched[0];
 }
 export async function inspectWindowsNative(port: number, timeoutMs = 12000): Promise<any> {
@@ -239,9 +242,10 @@ async function windowsEvidence(port: number, e: VisibleSessionEvidence, f: Visib
   // HWND ambiguity is a native denial; listener/process ownership is shared.
   f.ambiguous = !cdpOnly && proof.reason === "AMBIGUOUS_VISIBLE_SESSIONS";
 }
-export async function inspectVisibleTarget(options: { port: number; targetId?: string; correlationId?: string; expected?: VisibleSessionEvidence; background?: boolean; capability?: BrowserCapability }): Promise<VisibleSessionResult> {
+export async function inspectVisibleTarget(options: { port: number; targetId?: string; correlationId?: string; expected?: VisibleSessionEvidence; background?: boolean; capability?: BrowserCapability; passiveObservation?: boolean }): Promise<VisibleSessionResult> {
   const capability = options.capability ?? (platform() === "win32" ? "cdp" : "native-gui");
   const cdpOnly = capability === "cdp";
+  if(options.passiveObservation && (platform()!=="linux"||process.env.CONSOLE_MCP_DESKTOP_LOCAL!=="1"||process.getuid?.()!==1000||options.port!==9224||options.background||cdpOnly))throw new Error("PASSIVE_OBSERVATION_NOT_ADMITTED");
   const classify = cdpOnly ? classifyCdpSession : classifyVisibleSession;
   const correlationId = options.correlationId ?? randomUUID();
   const e: VisibleSessionEvidence = { host: hostname(), os: platform(), runtimeOwner: "console-mcp", interactiveUser: null, userId: null, guiSessionId: null, browserPid: null, processStartedAt: null, profile: null, display: null, windowId: null, cdpWindowId: null, endpoint: `http://127.0.0.1:${options.port}`, browserInstance: null, targetId: options.targetId ?? null, verifiedAt: null };
@@ -283,7 +287,7 @@ export async function inspectVisibleTarget(options: { port: number; targetId?: s
       const browsers = processes.processInfo?.filter((p: any) => p.type === "browser") ?? [];
       if (browsers.length !== 1 || browsers[0].id !== e.browserPid) { f.process = false; f.window = false; }
     }
-    if (!cdpOnly && !options.background && classifyVisibleSession(f) === null) {
+    if (!options.passiveObservation && !cdpOnly && !options.background && classifyVisibleSession(f) === null) {
       e.verificationStage = "PAGE_VISIBILITY_PROBE";
       const foreground = await visibleCdpCommand(candidates[0].webSocketDebuggerUrl, "Runtime.evaluate", {
         expression: "document.visibilityState === 'visible'", returnByValue: true,
@@ -305,10 +309,22 @@ export async function inspectVisibleTarget(options: { port: number; targetId?: s
       }
       e.verificationStage = "AUTHENTICATION_PROBE";
       const authentication = await visibleCdpCommand(candidates[0].webSocketDebuggerUrl, "Runtime.evaluate", {
-        expression: "Boolean(Array.from(document.querySelectorAll('input[type=password]')).some(node => node.getBoundingClientRect().width > 0 && node.getBoundingClientRect().height > 0)) || /^\\/(login|signin|sign-in)(\\/|$)/i.test(location.pathname)", returnByValue: true,
+        expression: `(() => {
+          const visible=n=>{const r=n.getBoundingClientRect(),s=getComputedStyle(n);return r.width>0&&r.height>0&&s.visibility!=="hidden"&&s.visibility!=="collapse"&&s.display!=="none"&&s.opacity!=="0";};
+          const any=s=>Array.from(document.querySelectorAll(s)).some(visible);
+          if(any('iframe[src*="recaptcha" i][src*="bframe" i],iframe[title*="captcha challenge" i],[role="dialog"][aria-label*="captcha" i]'))return "CAPTCHA_UI_PRESENT";
+          if(any('input[autocomplete="one-time-code"],input[name="otp" i],input[id="otp" i]'))return "MFA_UI_PRESENT";
+          if(any('input[type="password"]'))return "LOGIN_UI_PRESENT";
+          return "NOT_DETECTED";
+        })()`, returnByValue: true,
       });
-      if (authentication.exceptionDetails || typeof authentication.result?.value !== "boolean") { f.window = false; e.verificationStage = "AUTHENTICATION_PROBE_FAILED"; }
-      else { f.authenticationRequired = authentication.result.value; e.verificationStage = f.window && f.sameWindow ? "AUTHENTICATION_PROBE_COMPLETED" : "NATIVE_VISIBILITY_NOT_VERIFIED"; }
+      const observation=authentication.result?.value;
+      if (authentication.exceptionDetails || !["LOGIN_UI_PRESENT","MFA_UI_PRESENT","CAPTCHA_UI_PRESENT","NOT_DETECTED"].includes(observation)) {
+        f.window = false; e.verificationStage = "AUTHENTICATION_PROBE_FAILED";
+      } else {
+        f.authenticationObservation=observation;
+        e.verificationStage = f.window && f.sameWindow ? "AUTHENTICATION_PROBE_COMPLETED" : "NATIVE_VISIBILITY_NOT_VERIFIED";
+      }
     }
     // Wayland remains explicitly unknown without compositor window evidence.
     // A remote Windows localhost route is never inferred from a Linux endpoint.
@@ -331,6 +347,13 @@ export async function inspectVisibleTarget(options: { port: number; targetId?: s
       }
     }
   } catch { f.process = false; f.window = false; f.sameWindow = false; e.verificationStage = e.verificationStage ? `${e.verificationStage}_FAILED` : "CDP_OR_NATIVE_VERIFICATION_FAILED"; /* fail closed */ }
+  if(options.passiveObservation){
+    const observed=classifyVisibleSession(f)===null&&Boolean(e.processStartedAt&&e.profile&&e.guiSessionId&&e.windowId);
+    // Native active-window/geometry correlation is not active-tab proof.
+    const observation=result(e,{...f,window:false,sameWindow:false},correlationId,capability);
+    return {...observation,ok:false,status:observed?"PASSIVE_NATIVE_WINDOW_OBSERVED":"PASSIVE_NATIVE_OBSERVATION_UNAVAILABLE",
+      reason:observed?"ACTIVE_TAB_NOT_VERIFIED":observation.reason,visibility_verified:false,user_interaction_ready:false,native_gui_ready:false};
+  }
   const base = result(e, f, correlationId, capability);
   if (options.background && !base.ok) {
     base.reason = `${base.reason}:process=${f.process},gui=${f.gui},sameUser=${f.sameUser},sameDisplay=${f.sameDisplay},locked=${f.locked},window=${f.window}`;

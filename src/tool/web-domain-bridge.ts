@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { classifyWebConsumerOutcome } from "../Consumer/Web/WebOutcomePolicy.js";
 import { lstatSync, realpathSync } from "node:fs";
 import { inspectVisibleProcessLeaseRoot } from "../service/visible-browser-process-lock.js";
 import { resolveMcpSiblingRepository } from "../service/mcp-sibling-repository.js";
@@ -109,9 +111,17 @@ export function registerWebDomainBridgeTools(server: McpServer, authConfig: Cons
       ...registration,
     }, async (input) => {
       const rawInput = isRecord(input) ? input : {};
+      if (consoleName === "read_.web.page.capture" && "actionEvidenceId" in rawInput) {
+        const session=rawInput.browserSession;
+        if (!["isolated","visible","grants"].includes(String(session)) || Object.keys(rawInput).some(k=>!["actionEvidenceId","browserSession"].includes(k)))
+          return textResult({ok:false,status:"WEB_ACTION_EVIDENCE_LOOKUP_DENIED",automatic_retry_allowed:false});
+        const observed=await callWebDomainWorker({...definition,route:"/action-evidence-status",access:"read"},{actionEvidenceId:rawInput.actionEvidenceId},session as "isolated"|"visible"|"grants");
+        return textResult({...observed,actionEvidenceScope:"worker",automatic_retry_allowed:false,manual_reconciliation_required:true});
+      }
       const requestedSession = rawInput.browserSession === "grants" ? "grants" : rawInput.browserSession === "visible" || (!rawInput.browserSession && consoleName === "write.web.form.proposal.preview") || (!rawInput.browserSession && consoleName.startsWith("write.web.form.") && typeof rawInput.expectedTargetId === "string") ? "visible" : "isolated";
       const { browserSession: _browserSession, ...domainInput } = rawInput;
-      const payload = attachConsoleExecutionCorrelation(definition.capabilityName, definition.toPayload(domainInput));
+      let payload = attachConsoleExecutionCorrelation(definition.capabilityName, definition.toPayload(domainInput));
+      if (["web.click","web.submit_after_approval"].includes(definition.capabilityName) && isRecord(payload)) payload={...payload,actionEvidenceId:randomUUID()};
       // Secret references cross the MCP boundary; values are resolved only by the
       // explicitly staged trusted worker, after its canonical gates and receipt.
       const secretFields = Array.isArray(domainInput.fields) && domainInput.fields.some(field => isRecord(field) && "secretRef" in field);
@@ -276,7 +286,7 @@ function attachConsoleExecutionCorrelation(capabilityName: string, rawPayload: u
 }
 
 const pairedGuardedRoutes = new Set(["/connector-sync-execute", "/browser-bind", "/open", "/open-job", "/chatgpt-snapshot", "/page-capture", "/page-capture-dom", "/page-capture-form", "/wait-for-ready", "/inspect", "/extract-form", "/propose", "/fill-after-approval", "/upload-artifact", "/click", "/review-before-submit", "/submit-after-approval"]);
-const pairedDiagnosticRoutes = new Set(["/browser-status", "/health-full", "/shared-browser-status", "/connector-sync-plan", "/browser-cdp-targets", "/browser-targets", "/browser-cdp-verify-chatgpt-home", "/browser-cdp-cleanup-plan-chatgpt-home"]);
+const pairedDiagnosticRoutes = new Set(["/browser-status", "/health-full", "/shared-browser-status", "/connector-sync-plan", "/browser-cdp-targets", "/browser-targets", "/browser-cdp-verify-chatgpt-home", "/browser-cdp-cleanup-plan-chatgpt-home", "/action-evidence-status"]);
 
 export function resolvePairedWebDispatch(route: string, access: "read" | "write", url: URL, token: string, leaseRoot: {identity: string} | null):
   {ok: true; route: string; leaseIdentity?: string} | {ok: false; status: string; mutation_attempted: false; automatic_retry_allowed: false} {
@@ -302,6 +312,7 @@ async function callWebDomainWorker(definition: WebDomainDefinition, payload: unk
   }
 
   const timeoutMs = resolveWebWorkerTimeout(payload);
+  const actionEvidenceId=isRecord(payload)&&typeof payload.actionEvidenceId==="string"?payload.actionEvidenceId:undefined;
   const body = JSON.stringify(payload ?? {});
   const token = process.env.BROWSER_MCP_BROWSER_WORKER_TOKEN || "";
 
@@ -314,13 +325,27 @@ async function callWebDomainWorker(definition: WebDomainDefinition, payload: unk
     const response = await webWorkerRequest(worker.url, dispatch.route, body, token, timeoutMs, dispatch.leaseIdentity);
     const parsed = parseJsonObject(response.body);
     if (parsed) {
+      if (actionEvidenceId && parsed.actionEvidenceId !== undefined && parsed.actionEvidenceId !== actionEvidenceId) {
+        return {ok:false,status:"WEB_ACTION_EVIDENCE_ID_MISMATCH",actionEvidenceId,browserSession,outcome_unknown:true,automatic_retry_allowed:false,manual_reconciliation_required:true};
+      }
+      if (actionEvidenceId && definition.access === "write" && parsed.ok === true
+          && (parsed.actionEvidenceId !== actionEvidenceId || parsed.actionEvidenceScope !== "worker"
+            || typeof parsed.actionEvidenceSha256 !== "string" || !/^[a-f0-9]{64}$/.test(parsed.actionEvidenceSha256)
+            || parsed.verified !== true || parsed.outcome_unknown === true || parsed.retrySafe !== false)) {
+        return {ok:false,status:"WEB_ACTION_EVIDENCE_TERMINAL_UNVERIFIED",actionEvidenceId,browserSession,outcome_unknown:true,automatic_retry_allowed:false,manual_reconciliation_required:true};
+      }
       if (typeof parsed.status === "number") {
-        return { ...parsed, http_status: parsed.status, status: parsed.ok === true ? "WEB_BROWSER_WORKER_RESPONSE" : "WEB_BROWSER_WORKER_ERROR" };
+        return { ...parsed, http_status: parsed.status, status: parsed.ok === true ? "WEB_BROWSER_WORKER_RESPONSE" : "WEB_BROWSER_WORKER_ERROR", ...(actionEvidenceId?{actionEvidenceId,browserSession}:{}) };
       }
       // Provider owns time-bounded rate limits. Never rotate or restart Edge on quota denial.
-      return parsed;
+      const expected=isRecord(payload) ? (typeof payload.expectedTargetId==="string"?payload.expectedTargetId:typeof payload.targetId==="string"?payload.targetId:undefined) : undefined;
+      return {...parsed,...(actionEvidenceId?{actionEvidenceId,browserSession}: {}),
+        console_outcome:classifyWebConsumerOutcome(parsed,expected)};
     }
 
+    if(actionEvidenceId && definition.access === "write") {
+      return {ok:false,status:"WEB_ACTION_EVIDENCE_RESPONSE_UNVERIFIED",actionEvidenceId,browserSession,outcome_unknown:true,automatic_retry_allowed:false,manual_reconciliation_required:true};
+    }
     return {
       ok: response.statusCode >= 200 && response.statusCode < 300,
       status: response.statusCode >= 200 && response.statusCode < 300
@@ -337,6 +362,7 @@ async function callWebDomainWorker(definition: WebDomainDefinition, payload: unk
       status: error instanceof Error && /request timed out/.test(error.message)
         ? "WEB_BROWSER_WORKER_TIMEOUT" : "WEB_BROWSER_WORKER_DOWN",
       outcome_unknown: definition.access === "write",
+      ...(actionEvidenceId?{actionEvidenceId,browserSession,manual_reconciliation_required:true}:{}),
       automatic_retry_allowed: false,
       capability: definition.capabilityName,
       route: definition.route,
@@ -419,6 +445,8 @@ function webWorkerRequest(
     }, (res) => {
       const chunks: Buffer[] = [];
       res.on("data", (chunk) => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
+      res.on("aborted", () => rejectRequest(new Error("Web worker response aborted")));
+      res.on("error", rejectRequest);
       res.on("end", () => resolveRequest({
         statusCode: res.statusCode ?? 0,
         body: Buffer.concat(chunks).toString("utf8"),

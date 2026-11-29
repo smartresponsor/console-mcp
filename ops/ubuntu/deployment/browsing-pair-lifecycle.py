@@ -33,11 +33,20 @@ class Lifecycle:
         h=self.host
         checked(h.verify_generation(b),'PAIR_LIFECYCLE_GENERATION_UNVERIFIED')
         checked(h.verify_preservation(b),'PAIR_LIFECYCLE_PRESERVATION_DENIED')
-        checked(h.verify_incumbent_ingress(b),'PAIR_LIFECYCLE_LEGACY_INGRESS_UNSUPPORTED')
+        if b.get('maintenanceBootstrap') is None:
+            checked(h.verify_incumbent_ingress(b),'PAIR_LIFECYCLE_LEGACY_INGRESS_UNSUPPORTED')
+        else:
+            checked(h.verify_maintenance_authority(b),'PAIR_LIFECYCLE_MAINTENANCE_AUTHORITY_UNPROVEN')
+            checked(h.verify_maintenance_bootstrap_contract(b),'PAIR_LIFECYCLE_MAINTENANCE_CONTRACT_UNPROVEN')
+            if b.get('guardedRollback') is not None:
+                checked(h.verify_guarded_rollback(b),'PAIR_LIFECYCLE_GUARDED_ROLLBACK_UNVERIFIED')
         checked(h.verify_worker_startup_exclusion(b),'PAIR_LIFECYCLE_WORKER_STARTUP_UNPROVEN')
         checked(h.verify_external_quiescence_contract(b),'PAIR_LIFECYCLE_EXTERNAL_INGRESS_UNPROVEN')
         checked(h.verify_rollback_checkpoint(b),'PAIR_LIFECYCLE_CHECKPOINT_UNVERIFIED')
         return True
+
+    def resume_journal(self):
+        return self.host.read_journal()
 
     def step(self,direction,step,b):
         self.same(b)
@@ -49,8 +58,19 @@ class Lifecycle:
         checked(h.verify_recovery_identity(b),'PAIR_LIFECYCLE_RECOVERY_IDENTITY')
         if step=='quiesce':
             checked(h.close_ingress(g),'PAIR_LIFECYCLE_GATE_CLOSE')
-            checked(h.quiesce_console(g,b),'PAIR_LIFECYCLE_CONSOLE_DRAIN')
-            checked(h.quiesce_external(g,b),'PAIR_LIFECYCLE_EXTERNAL_DRAIN')
+            if b.get('maintenanceBootstrap') is None:
+                checked(h.quiesce_console(g,b),'PAIR_LIFECYCLE_CONSOLE_DRAIN')
+                checked(h.quiesce_external(g,b),'PAIR_LIFECYCLE_EXTERNAL_DRAIN')
+            else:
+                if b.get('guardedRollback') is not None:
+                    checked(h.quiesce_guarded_producers(g,b),'PAIR_LIFECYCLE_PRODUCER_TRANSITION')
+                else:checked(h.quiesce_external(g,b),'PAIR_LIFECYCLE_EXTERNAL_DRAIN')
+                if direction=='forward':
+                    checked(h.quiesce_legacy_maintenance(g,b),'PAIR_LIFECYCLE_MAINTENANCE_STOP_UNVERIFIED')
+                else:
+                    # Never stop the original PID by assumption during recovery.
+                    # Verify the actual generation and preserve outcome evidence.
+                    checked(h.quiesce_maintenance_recovery(g,b),'PAIR_LIFECYCLE_MAINTENANCE_RECOVERY_UNVERIFIED')
         elif direction=='forward' and step=='install_pair':
             checked(h.assert_excluded(g,b),'PAIR_LIFECYCLE_EXCLUSION_LOST')
             checked(h.publish_pair(b,g,True),'PAIR_LIFECYCLE_PUBLICATION')
@@ -60,7 +80,15 @@ class Lifecycle:
             checked(h.verify_worker_startup_exclusion(b),'PAIR_LIFECYCLE_WORKER_STARTUP_UNPROVEN')
             checked(h.start_drained_worker(b,g),'PAIR_LIFECYCLE_WORKER_START')
         elif direction=='forward' and step=='restart_console':
-            checked(h.assert_excluded(g,b),'PAIR_LIFECYCLE_EXCLUSION_LOST')
+            if b.get('maintenanceBootstrap') is None:
+                checked(h.assert_excluded(g,b),'PAIR_LIFECYCLE_EXCLUSION_LOST')
+            else:
+                # The closed Unix directory custody would prevent UID 993 from
+                # binding a socket. Transfer to the candidate's persistent
+                # request barrier only after exact incumbent absence and
+                # independent startup attestation, under durable switch intent.
+                checked(h.prepare_candidate_unix_startup(b,g),'PAIR_LIFECYCLE_UNIX_STARTUP_TRANSFER')
+                checked(h.assert_excluded(g,b),'PAIR_LIFECYCLE_EXCLUSION_LOST')
             checked(h.switch_console(b,g,True),'PAIR_LIFECYCLE_CONSOLE_SWITCH')
         elif direction=='forward' and step=='verify_pair':
             checked(h.assert_excluded(g,b),'PAIR_LIFECYCLE_EXCLUSION_LOST')
@@ -77,16 +105,36 @@ class Lifecycle:
             checked(h.restore_checkpoint(b,g),'PAIR_LIFECYCLE_CHECKPOINT_RESTORE')
             checked(h.reload_units(),'PAIR_LIFECYCLE_RELOAD')
         elif direction=='rollback' and step=='restart_legacy':
+            if b.get('maintenanceBootstrap') is not None:
+                # Legacy has neither the Unix request guard nor replay hold.
+                # Do not restore its pathname admission before reconciliation.
+                # Owner replay reconciliation does not exclude unprivileged
+                # Unix producers during the legacy listener startup interval.
+                # Leave predecision rollback pending; no custody transfer.
+                need(b.get('guardedRollback') is not None,'PAIR_LIFECYCLE_LEGACY_STARTUP_NOT_ADMITTED')
+                checked(h.verify_guarded_rollback(b),'PAIR_LIFECYCLE_GUARDED_ROLLBACK_UNVERIFIED')
+                checked(h.prepare_guarded_rollback_startup(b,g),'PAIR_LIFECYCLE_BRIDGE_STARTUP_TRANSFER')
+                checked(h.assert_excluded(g,b),'PAIR_LIFECYCLE_EXCLUSION_LOST')
+                checked(h.start_guarded_rollback(b,g),'PAIR_LIFECYCLE_BRIDGE_START')
+                return True
             checked(h.assert_excluded(g,b),'PAIR_LIFECYCLE_EXCLUSION_LOST')
             checked(h.switch_console(b,g,False),'PAIR_LIFECYCLE_CONSOLE_RESTORE')
         elif direction=='rollback' and step=='verify_legacy':
             checked(h.assert_excluded(g,b),'PAIR_LIFECYCLE_EXCLUSION_LOST')
-            checked(h.verify_rollback_runtime(b,g),'PAIR_LIFECYCLE_ROLLBACK_UNVERIFIED')
+            if b.get('guardedRollback') is not None:
+                checked(h.verify_guarded_rollback_runtime(b,g),'PAIR_LIFECYCLE_BRIDGE_UNVERIFIED')
+            else:checked(h.verify_rollback_runtime(b,g),'PAIR_LIFECYCLE_ROLLBACK_UNVERIFIED')
         elif step=='resume_ingress':
             # The journal records its durable decision before this step.
             # Never open worker or Console ingress until the selected runtime
             # has been reverified; reopening is idempotent after a crash.
-            checked(h.verify_decided_runtime(b,g,direction),'PAIR_LIFECYCLE_DECIDED_RUNTIME_DRIFT')
-            checked(h.resume_selected_ingress(b,g,direction),'PAIR_LIFECYCLE_RESUME')
+            if b.get('maintenanceBootstrap') is not None:
+                # Legacy exposure remains blocked until its startup exclusion
+                # and independent rollback exposure contract are admitted.
+                checked(direction=='forward' or b.get('guardedRollback') is not None,'PAIR_LIFECYCLE_LEGACY_EXPOSURE_NOT_ADMITTED')
+                checked(h.resume_maintenance_ingress(b,g),'PAIR_LIFECYCLE_MAINTENANCE_RESUME')
+            else:
+                checked(h.verify_decided_runtime(b,g,direction),'PAIR_LIFECYCLE_DECIDED_RUNTIME_DRIFT')
+                checked(h.resume_selected_ingress(b,g,direction),'PAIR_LIFECYCLE_RESUME')
         else:raise RuntimeError('PAIR_LIFECYCLE_STEP_DENIED')
         return True

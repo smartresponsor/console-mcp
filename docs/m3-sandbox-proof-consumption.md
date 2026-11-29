@@ -1,0 +1,5 @@
+# Sandbox evidence consumption
+
+Validation publishes a negative candidate marker before launching check units and publishes the positive marker only after both isolated probes, stop observations and final incumbent checks. The candidate marker pins the rollback proof, and both bind the validation ID, registry digest, generation, sampled incumbent identity, and tested builds. Both proof ages must be nonnegative and less than 600 seconds. Guarded pair rollback uses the bridge source identity, not the incumbent identity.
+
+Legacy pre gate and the pinned paired apply path consume this evidence; recovery is not gated on fresh validation. The paired activation flag is unchanged and disabled. Incumbent identity now includes sampled boot ID and process start ticks, not proof of uninterrupted custody. Native boot witness may be unavailable in the service proc namespace and must fail closed. Private fixture tests do not establish live root file custody, actual systemd check-unit retirement or owner approval. The historical administrative tips still require formal file dispositions and fresh signed source admission.

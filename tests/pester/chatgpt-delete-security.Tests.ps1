@@ -31,7 +31,7 @@ Describe 'ChatGPT authenticated delete broker' {
 
     It 'keeps WEB-prefixed chat ids aligned across parser planner and sanitizer' {
         $paths = @(
-            'src/service/chatgpt-artifact-guard.ts',
+            'src/Consumer/ChatGpt/ArtifactGuard/ChatGptArtifactGuard.ts',
             'src/Consumer/ChatGpt/Target/ChatGptTargetPlanner.ts',
             'src/Runtime/Browser/BrowserSessionSanitizer.ts'
         )

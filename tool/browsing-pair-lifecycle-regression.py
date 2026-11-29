@@ -9,7 +9,7 @@ C='a'*40;B='b'*40
 PAIR=dict(consoleSHA=C,browsingSHA=B,activationEligible=False)
 FILES=P['FILES'];DATA={p:('fixture:'+str(p)+'\n').encode() for p in FILES}
 PLAN=dict(pair=PAIR,baseline=dict(consolePid=123),activationEligible=False,files={str(p):hashlib.sha256(v).hexdigest() for p,v in DATA.items()})
-REG=dict(candidate=C,sourceSHA=C,rollback='c'*40,checkpoint='20261127T080000Z-'+'d'*32,oldPid=123,browsingPair=PAIR,browsingRuntimePlan=PLAN)
+REG=dict(candidate=C,sourceSHA=C,rollback='c'*40,checkpoint='20261127T080000Z-'+'d'*32,oldPid=123,checkpointManifestSha256='e'*64,browsingPair=PAIR,browsingRuntimePlan=PLAN)
 class Host:
     def __init__(self,fd):
         self.fd=fd;self.calls=[];self.denied=set();self.closed=False;self.worker=False;self.selected='legacy';self.installed=False;self.journal=None

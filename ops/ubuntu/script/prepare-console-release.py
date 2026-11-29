@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import pwd
+import re
 import runpy
 import stat
 import subprocess
@@ -18,14 +19,43 @@ import uuid
 
 
 def git(source, *args):
-    command = ['/usr/bin/git', '-c', 'core.fsmonitor=false', '-c', f'safe.directory={source}', '-C', str(source), *args]
-    if os.geteuid() == 0:
-        owner = pwd.getpwuid(source.stat().st_uid)
-        if owner.pw_uid == 0:
-            owner = pwd.getpwnam('alex')
-        command = ['/usr/sbin/runuser', '-u', owner.pw_name, '--', '/usr/bin/setpriv', '--no-new-privs',
-                   '/usr/bin/env', '-i', 'HOME=' + owner.pw_dir, 'PATH=/usr/bin:/bin', *command]
-    return subprocess.check_output(command)
+    owner=pwd.getpwuid(source.lstat().st_uid)
+    if owner.pw_uid==0 or os.geteuid() not in (0,owner.pw_uid):
+        raise RuntimeError('SOURCE_OWNERSHIP_INVALID')
+    command=['/usr/bin/git','--no-replace-objects','--no-optional-locks',
+             '-c','core.fsmonitor=false','-c','core.hooksPath=/dev/null',
+             '-c','safe.directory=','-C',str(source),*args]
+    clean={'HOME':owner.pw_dir,'PATH':'/usr/bin:/bin','GIT_CONFIG_NOSYSTEM':'1',
+           'GIT_CONFIG_GLOBAL':'/dev/null','GIT_TERMINAL_PROMPT':'0','LC_ALL':'C'}
+    if os.geteuid()==0:
+        command=['/usr/sbin/runuser','-u',owner.pw_name,'--','/usr/bin/setpriv',
+                 '--no-new-privs','/usr/bin/env','-i',*(k+'='+v for k,v in clean.items()),*command]
+    return subprocess.check_output(command,env=clean,timeout=120)
+
+
+def source_attestation(source,sha):
+    if not source.is_absolute() or source.resolve(strict=True)!=source:
+        raise RuntimeError('SOURCE_PATH_UNTRUSTED')
+    st=source.lstat()
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid==0 or st.st_mode&0o022:
+        raise RuntimeError('SOURCE_OWNERSHIP_INVALID')
+    if re.fullmatch('[a-f0-9]{40}',sha) is None:
+        raise RuntimeError('SOURCE_SHA_INVALID')
+    def ref(*args):
+        value=git(source,*args).decode().strip()
+        if re.fullmatch('[a-f0-9]{40}',value) is None:raise RuntimeError('SOURCE_REF_INVALID')
+        return value
+    if ref('rev-parse','HEAD')!=sha:raise RuntimeError('SOURCE_SHA_MISMATCH')
+    tree=ref('rev-parse',sha+'^{tree}')
+    origin=ref('rev-parse','--verify','refs/remotes/origin/master')
+    git(source,'merge-base','--is-ancestor',sha,origin)
+    if git(source,'status','--porcelain=v1','--untracked-files=all','--ignore-submodules=none').strip():
+        raise RuntimeError('SOURCE_NOT_CLEAN')
+    end=source.lstat()
+    if (end.st_dev,end.st_ino,end.st_uid,end.st_mode)!=(st.st_dev,st.st_ino,st.st_uid,st.st_mode) or source.resolve(strict=True)!=source:
+        raise RuntimeError('SOURCE_IDENTITY_DRIFT')
+    return {'sha':sha,'tree':tree,'originMaster':origin,'source':str(source),
+            'owner':st.st_uid,'device':st.st_dev,'inode':st.st_ino}
 
 
 def fingerprint(dist):
@@ -42,12 +72,8 @@ def main():
     parser.add_argument('--sha', required=True)
     parser.add_argument('--seal', action='store_true', help='Requires an explicitly authorized root session')
     args = parser.parse_args()
-    source = args.source.resolve(strict=True)
-    if len(args.sha) != 40 or any(c not in '0123456789abcdef' for c in args.sha):
-        raise RuntimeError('Full SHA required')
-    if git(source, 'rev-parse', 'HEAD').decode().strip() != args.sha or git(source, 'status', '--porcelain', '--untracked-files=no').strip():
-        raise RuntimeError('Source must be clean at the exact SHA')
-    git(source, 'merge-base', '--is-ancestor', args.sha, 'origin/master')
+    source = args.source
+    attestation = source_attestation(source,args.sha)
     base = Path('/opt/console-mcp-deploy')
     selector = base / 'release-store-selector.py'
     if selector.exists():
@@ -73,8 +99,10 @@ def main():
     stage.mkdir(mode=0o700)
     # Use committed bytes, not mutable source/dependency files owned by the running service.
     wanted = ['src', 'tool', 'policy', 'config', 'ops', 'bin', 'prompt', 'package.json', 'package-lock.json', 'tsconfig.json']
-    paths = [name for name in wanted if git(source, 'ls-files', '--', name).strip()]
+    paths = [name for name in wanted if git(source, 'ls-tree', '--name-only', args.sha, '--', name).strip()]
     archive = git(source, 'archive', '--format=tar', args.sha, '--', *paths)
+    if source_attestation(source,args.sha)!=attestation:
+        raise RuntimeError('SOURCE_ATTESTATION_DRIFT')
     with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
         for member in tar.getmembers():
             if member.issym() or member.islnk() or not (member.isfile() or member.isdir()):

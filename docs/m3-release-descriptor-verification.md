@@ -1,0 +1,7 @@
+# Descriptor-bound release verification
+
+The existing paired-admission module supplies one descriptor-relative inventory implementation for legacy Console and paired release verification. Legacy manifest shape and paired exact source/manifest pin checks remain distinct. No new operator installation entry is required: browsing-pair-admission.py is already included in the protected operator inventory.
+
+Production traversal requires root-owned non-writable absolute directory ancestors. Private non-root fixtures allow the root-owned sticky /tmp ancestor only. Regular files are opened without symlink following and with nonblocking flags; file/link/directory identity and metadata are sampled before and after reads. Hardlinks, special files, duplicate/nonfinite JSON and out-of-budget inventory are denied. Relative links must end at a regular single-link member, with descriptor-relative intermediate traversal. No absolute, directory or chained symlink is accepted. Paired links remain restricted to node_modules.
+
+This is not an atomic filesystem snapshot against trusted root mutation. Actual incumbent/rollback stores were not opened; legacy compatibility is verified only against the manifest format and private fixtures. Before activation, independently admit the changed operator hashes and verify exact existing rollback artifacts and root custody. The three dated administrative tips remain pending review of source, sealed attestation, and transaction authorization contracts.

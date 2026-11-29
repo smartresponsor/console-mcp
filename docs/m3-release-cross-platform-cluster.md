@@ -1,0 +1,10 @@
+# M3 release authority and cross-platform cluster
+
+- 02a31b36: Preserve modern guarded worktrees and JSON transport. Archive obsolete generic runtime provenance CLI (raw process argv and substring identity) rather than reopen a cross-platform authority path; existing privileged Ubuntu broker status remains independent. No equivalent Windows provenance assertion is made. Source/worktree/release separation retained.
+- a587a11c: Preserve existing bounded gateway, selector routing, rollback and Windows containment history. Harden regular manifest identity, alias and complete payload verification; copy tracked policy only in regression builder. Old fixed PID/HWND check is archived, not executed. Isolated builder does not attest copied dist or authorize production.
+- 30a5b911: Retain current separate CDP/GUI readiness, WTS diagnostics, native window proof, target and process identity. Historical earlier native acceptance is not fresh proof for this pair. Retain current reviewed allowed checks without restoring broad or obsolete defaults. Linux fixture acceptance only.
+- 84b7880b: Restore inaccessible nested filesystem handling with explicit PARTIAL_ACCESS, isolated local bearer smoke (focused HTTP ingress, not full production integration), sanitized failures and empty diagnostic handling. Current owner/runtime dispatch and secret resolution remain in place. No AWS live provider or production smoke.
+
+Manifest and payload checks are sampled in a privately provisioned root, not atomic privileged handle custody. Schema 1 remains for isolated selector fixtures, schema 2 checks complete inventory; neither is an authority grant. Existing root broker/CAS policy is untouched. The legacy standalone source of truth cannot substitute for signed broker evidence.
+
+Windows connector reachable, Git workspace status fails configured git.exe ENOENT. No Windows service/desktop modification or live acceptance. Current Windows native code preserved and inert regression fixtures executed on Linux. Other larger Windows sealer, deployment-fence, RC and historical orchestration tips remain open. No deployment or signing.

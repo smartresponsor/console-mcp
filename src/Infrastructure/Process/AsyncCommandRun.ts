@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, realpathSync, statSync } from "node:fs";
+import { constants, existsSync, realpathSync, lstatSync } from "node:fs";
+import { atomicRunWrite, ensureRunDirectory, openRunFile, assertRunFile, syncRunDirectory, readRunFile, readRunOutput } from "./AsyncRunPersistence.js";
 import { mkdir, open, readFile, readdir, rename, rm, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
 import { buildSafeEnv, resolveCommandInvocation, sanitizeText } from "./ProcessRuntime.js";
-import { runSupervisedCommand } from "./SupervisedCommand.js";
+import { captureProcessIdentity, observeProcessIdentity, type ProcessIdentity } from "./ProcessIdentity.js";
 import { assertManagedExecutionAdmission } from "./ManagedExecutionAdmission.js";
 
 const terminalStatuses = ["succeeded", "failed", "stopped", "timed_out"] as const;
@@ -12,6 +13,9 @@ const maxOutputBytes = 16 * 1024 * 1024;
 const retentionMs = 24 * 60 * 60 * 1000;
 const activeRuns = new Map<string, ChildProcess>();
 const timeoutHandles = new Map<string, NodeJS.Timeout>();
+const localBindings = new Map<string,{workspace:string;pid:number}>();
+const terminationIntents = new Map<string,{status:"stopped"|"timed_out";reason:string}>();
+const capacityReleases = new Map<string,Promise<void>>();
 
 type TerminalStatus = (typeof terminalStatuses)[number];
 type RunStatus = "running" | "stopping" | TerminalStatus;
@@ -46,6 +50,10 @@ export type AsyncCommandRunState = {
   kind: string;
   status: RunStatus;
   pid: number;
+  processIdentity?: ProcessIdentity|null;
+  processExitObserved?: boolean;
+  outputPersistenceVerified?: boolean;
+  dispatchPhase?: "prepared"|"spawned"|"recovery_required";
   workspacePath: string;
   command: string;
   args: string[];
@@ -101,7 +109,7 @@ async function acquireAsyncCommandCapacity(input: AsyncCommandCapacityInput, kin
     try {
       const handle = await open(lockPath, "wx");
       try {
-        await handle.writeFile(`${JSON.stringify({ schema_version: 1, class: "heavy", lease_id: leaseId, slot, limit, owner_pid: process.pid, run_id: null, kind, acquired_at: new Date().toISOString() })}\n`, "utf8");
+        await handle.writeFile(`${JSON.stringify({ schema_version: 1, class: "heavy", lease_id: leaseId, slot, limit, owner_pid: process.pid, owner_identity: await captureProcessIdentity(process.pid), run_id: null, kind, acquired_at: new Date().toISOString() })}\n`, "utf8");
       } finally {
         await handle.close();
       }
@@ -109,13 +117,8 @@ async function acquireAsyncCommandCapacity(input: AsyncCommandCapacityInput, kin
     } catch (error) {
       const code = typeof error === "object" && error !== null && "code" in error ? String((error as { code?: unknown }).code ?? "") : "";
       if (code !== "EEXIST") throw error;
-      const existing = await readAsyncCapacityLock(lockPath);
-      const ownerPid = typeof existing?.owner_pid === "number" ? existing.owner_pid : null;
-      if (ownerPid === null || !(await isProcessRunning(ownerPid))) {
-        await unlink(lockPath).catch(() => undefined);
-        slot -= 1;
-        continue;
-      }
+      // Absence or unreadable metadata is not evidence of a completed run.
+      // No automatic reclamation of crash-orphaned capacity.
       occupied += 1;
     }
   }
@@ -125,15 +128,21 @@ async function acquireAsyncCommandCapacity(input: AsyncCommandCapacityInput, kin
 async function bindAsyncCommandCapacityToChild(lease: AsyncCommandCapacityLease, childPid: number, runId: string, kind: string): Promise<AsyncCommandCapacityLease> {
   const existing = await readAsyncCapacityLock(lease.lockPath);
   if (existing?.lease_id !== lease.leaseId) throw new Error("Heavy capacity lease ownership changed before child binding.");
-  await writeFile(lease.lockPath, `${JSON.stringify({ ...existing, owner_pid: childPid, run_id: runId, kind, child_bound_at: new Date().toISOString() })}\n`, "utf8");
+  await writeFile(lease.lockPath, `${JSON.stringify({ ...existing, owner_pid: childPid, owner_identity: await captureProcessIdentity(childPid), run_id: runId, kind, child_bound_at: new Date().toISOString() })}\n`, "utf8");
   return { ...lease, ownerPid: childPid };
 }
 
 async function releaseAsyncCommandCapacity(lease: AsyncCommandCapacityLease | undefined): Promise<void> {
   if (!lease) return;
-  const existing = await readAsyncCapacityLock(lease.lockPath);
-  if (existing?.lease_id !== lease.leaseId) return;
-  await unlink(lease.lockPath).catch(() => undefined);
+  const prior=capacityReleases.get(lease.leaseId);
+  if(prior)return prior;
+  const release=(async()=>{
+    const existing=await readAsyncCapacityLock(lease.lockPath);
+    if(existing?.lease_id!==lease.leaseId)return;
+    await unlink(lease.lockPath);
+  })();
+  capacityReleases.set(lease.leaseId,release);
+  try{await release;}finally{capacityReleases.delete(lease.leaseId);}
 }
 
 async function readAsyncCapacityLock(lockPath: string): Promise<Record<string, unknown> | null> {
@@ -178,10 +187,14 @@ export async function startAsyncCommandRun(input: AsyncCommandRunStartInput): Pr
 
   const runId = randomUUID();
   const runDir = getRunDir(workspace, runId);
-  await mkdir(runDir, { recursive: true });
+  await ensureRunDirectory(runDir);
   const stdoutPath = path.join(runDir, "stdout.log");
   const stderrPath = path.join(runDir, "stderr.log");
-  await Promise.all([writeFile(stdoutPath, "", "utf8"), writeFile(stderrPath, "", "utf8")]);
+  for(const file of [stdoutPath,stderrPath]){
+    const fd=await openRunFile(file,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL);
+    try{await fd.sync();}finally{await fd.close();}
+  }
+  await syncRunDirectory(runDir);
 
   const startedAt = new Date();
   const timeoutMs = clampTimeout(input.timeoutMs);
@@ -192,6 +205,7 @@ export async function startAsyncCommandRun(input: AsyncCommandRunStartInput): Pr
     kind: input.kind,
     status: "running",
     pid: 0,
+    dispatchPhase:"prepared",
     workspacePath: workspace,
     command: resolved.command,
     args: resolved.args,
@@ -217,47 +231,76 @@ export async function startAsyncCommandRun(input: AsyncCommandRunStartInput): Pr
     } : undefined,
   };
 
-  let child: ChildProcess;
+  // Publish admission before the first possible external effect.
+  // A crash between publication and spawn is deliberately uncertain.
+  await writeRunState(workspace,state);
+  if(dedupe)await writeDedupeLease(dedupe,state);
+  let child:ChildProcess|undefined;
+  let closed:Promise<number|null>|undefined;
+  let output:Promise<boolean>|undefined;
+  let transportError=false;
   try {
-    child = spawn(resolved.command, resolved.args, {
-      cwd: workspace,
-      windowsHide: true,
-      env: buildSafeEnv(),
-      shell: resolved.shell,
-      stdio: ["ignore", "pipe", "pipe"],
+    child=spawn(resolved.command,resolved.args,{
+      cwd:workspace,windowsHide:true,env:buildSafeEnv(),shell:resolved.shell,
+      stdio:["ignore","pipe","pipe"],
     });
+    // Attach synchronously, before any await or publication.
+    closed=new Promise(resolve=>child!.once("close",code=>resolve(code)));
+    child.on("error",()=>{transportError=true;});
+    output=Promise.all([
+      captureBoundedOutput(child.stdout,stdoutPath,state,"stdout"),
+      captureBoundedOutput(child.stderr,stderrPath,state,"stderr"),
+    ]).then(results=>results.every(Boolean));
     await waitForSpawn(child);
-    state.pid = child.pid ?? 0;
-    if (capacityLease) {
-      capacityLease = await bindAsyncCommandCapacityToChild(capacityLease, state.pid, runId, input.kind);
-      state.capacity = capacityLease;
+    state.pid=child.pid??0;
+    state.dispatchPhase="spawned";
+    state.processIdentity=await captureProcessIdentity(state.pid);
+    if(capacityLease){
+      capacityLease=await bindAsyncCommandCapacityToChild(capacityLease,state.pid,runId,input.kind);
+      state.capacity=capacityLease;
     }
-  } catch (error) {
-    await releaseAsyncCommandCapacity(capacityLease);
+    activeRuns.set(runId,child);
+    localBindings.set(runId,{workspace,pid:state.pid});
+    await writeRunState(workspace,state);
     await startLock?.release();
-    throw error;
+  }catch(error){
+    // Only a proven lack of a spawned PID permits pre-dispatch release.
+    if(!child?.pid){
+      state.processExitObserved=false;
+      await finalizeRun(state,"failed",null,"spawn_not_confirmed");
+      await startLock?.release();
+      throw error;
+    }
+    state.dispatchPhase="recovery_required";
+    state.pid=child.pid;
+    await writeRunState(workspace,state).catch(()=>undefined);
+    // Keep capacity, dedupe and the exclusive lock. No persisted PID signal,
+    // no replay; the attached output readers drain any admitted child.
+    throw new Error("ASYNC_COMMAND_START_OUTCOME_UNKNOWN");
   }
-  await writeRunState(workspace, state);
-  if (dedupe) {
-    await writeDedupeLease(dedupe, state);
-  }
-  await startLock?.release();
-  activeRuns.set(runId, child);
-
-  captureBoundedOutput(child.stdout, stdoutPath, state, "stdout");
-  captureBoundedOutput(child.stderr, stderrPath, state, "stderr");
-  child.once("error", async (error) => finalizeRun(state, "failed", null, sanitizeText(error.message)));
-  child.once("close", async (code) => {
-    const current = await readRunState(workspace, runId);
-    if (!current || isTerminal(current.status)) return;
-    await finalizeRun(current, code === 0 ? "succeeded" : "failed", code, code === 0 ? null : "process_exit");
+  // The promise also records an exit that happened before publication.
+  void (async()=>{
+    const code=await closed!;
+    const persisted=await output!;
+    const current=await readRunState(workspace,runId);
+    if(!current||isTerminal(current.status))return;
+    current.processExitObserved=true;
+    current.outputPersistenceVerified=persisted;
+    current.stdoutTruncated=state.stdoutTruncated;
+    current.stderrTruncated=state.stderrTruncated;
+    const intent=terminationIntents.get(runId);
+    const unknown=transportError||!persisted;
+    await finalizeRun(current,unknown?"failed":intent?.status??(code===0?"succeeded":"failed"),
+      code,unknown?"process_outcome_unverified":intent?.reason??(code===0?null:"process_exit"));
+  })().catch(()=>{
+    // Preserve durable nonterminal journal/lease on failed terminal persistence.
+    // Recovery must not infer success or authorize replay from missing evidence.
   });
 
   const timer = setTimeout(async () => {
     const current = await readRunState(workspace, runId);
     if (!current || isTerminal(current.status)) return;
-    await terminateProcessTree(current);
-    await finalizeRun(current, "timed_out", null, "runtime_limit_exceeded");
+    requestLocalTermination(current,"timed_out","runtime_limit_exceeded");
   }, timeoutMs);
   timer.unref();
   timeoutHandles.set(runId, timer);
@@ -268,12 +311,11 @@ export async function startAsyncCommandRun(input: AsyncCommandRunStartInput): Pr
 export async function getAsyncCommandRunStatus(workspacePath: string, runId: string): Promise<Record<string, unknown>> {
   const workspace = realpathSync(workspacePath);
   let state = await requireRunState(workspace, runId);
-  if (!isTerminal(state.status) && Date.now() >= Date.parse(state.deadlineAt)) {
-    await terminateProcessTree(state);
-    await finalizeRun(state, "timed_out", null, "runtime_limit_exceeded");
-    state = await requireRunState(workspace, runId);
-  } else if (state.status === "running" && !activeRuns.has(runId) && !(await isProcessRunning(state.pid))) {
-    state = await reconcileMissingProcess(workspace, state);
+  if(!isTerminal(state.status)){
+    if(!localChild(state))return recoveredSummary(state);
+    if(Date.now()>=Date.parse(state.deadlineAt))requestLocalTermination(state,"timed_out","runtime_limit_exceeded");
+    const intent=terminationIntents.get(runId);
+    if(intent)return {...summarizeState(state),ok:false,status:"stopping",stop_reason:intent.reason,termination_confirmed:false};
   }
   refreshOutputMetadata(state);
   return summarizeState(state);
@@ -309,21 +351,25 @@ export async function stopAsyncCommandRun(workspacePath: string, runId: string, 
   const workspace = realpathSync(workspacePath);
   const state = await requireRunState(workspace, runId);
   if (isTerminal(state.status)) return { ...summarizeState(state), already_terminal: true };
-  state.status = "stopping";
-  await writeRunState(workspace, state);
-  await terminateProcessTree(state);
-  await finalizeRun(state, "stopped", null, "requested");
-  return { ...summarizeState(await requireRunState(workspace, runId)), already_terminal: false };
+  if(!localChild(state))return {...await recoveredSummary(state,true),already_terminal:false};
+  requestLocalTermination(state,"stopped","requested");
+  // Only the original ChildProcess close handler may finalize a local stop.
+  for(let attempt=0;attempt<40;attempt++){
+    const current=await requireRunState(workspace,runId);
+    if(isTerminal(current.status))return {...summarizeState(current),already_terminal:false,termination_confirmed:false, direct_child_exit_observed:current.processExitObserved===true};
+    await delay(25);
+  }
+  return {...await getAsyncCommandRunStatus(workspace,runId),already_terminal:false};
 }
 
 function getRunsRoot(workspace: string): string { return path.join(workspace, ".console-mcp", "command-run"); }
-function getRunDir(workspace: string, runId: string): string { return path.join(getRunsRoot(workspace), runId); }
+function getRunDir(workspace: string, runId: string): string { if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(runId))throw new Error("ASYNC_RUN_ID_INVALID");return path.join(getRunsRoot(workspace), runId); }
 function getStatePath(workspace: string, runId: string): string { return path.join(getRunDir(workspace, runId), "state.json"); }
 function getLeaseRoot(workspace: string): string { return path.join(workspace, ".console-mcp", "command-run-lease"); }
 function getLeasePath(workspace: string, operationHash: string): string { return path.join(getLeaseRoot(workspace), `${operationHash}.json`); }
 
 async function writeRunState(workspace: string, state: AsyncCommandRunState): Promise<void> {
-  await mkdir(getRunDir(workspace, state.runId), { recursive: true });
+  await ensureRunDirectory(getRunDir(workspace,state.runId));
   await atomicWriteText(getStatePath(workspace, state.runId), `${JSON.stringify(state, null, 2)}\n`);
 }
 
@@ -331,7 +377,13 @@ async function readRunState(workspace: string, runId: string): Promise<AsyncComm
   const parsed = await readJsonWithRetry<AsyncCommandRunState>(getStatePath(workspace, runId));
 
 
-  return parsed?.schemaVersion === 1 && parsed.runId === runId ? parsed : null;
+  if(!parsed)return null;
+  const dir=getRunDir(workspace,runId);
+  if(parsed.schemaVersion!==1||parsed.runId!==runId||parsed.workspacePath!==workspace||
+     parsed.stdoutPath!==path.join(dir,"stdout.log")||parsed.stderrPath!==path.join(dir,"stderr.log")||
+     !["running","stopping",...terminalStatuses].includes(parsed.status))
+    throw new Error("ASYNC_RUN_STATE_IDENTITY_MISMATCH");
+  return parsed;
 }
 
 async function requireRunState(workspace: string, runId: string): Promise<AsyncCommandRunState> {
@@ -350,13 +402,10 @@ async function readAllRunStates(workspace: string): Promise<AsyncCommandRunState
   return states.filter((state): state is AsyncCommandRunState => state !== null);
 }
 
-async function pruneExpiredRuns(workspace: string): Promise<void> {
-  const now = Date.now();
-  for (const state of await readAllRunStates(workspace)) {
-    if (isTerminal(state.status) && state.finishedAt && now - Date.parse(state.finishedAt) > retentionMs) {
-      await rm(getRunDir(workspace, state.runId), { recursive: true, force: true });
-    }
-  }
+async function pruneExpiredRuns(_workspace:string):Promise<void>{
+  // No current terminal state proves descendant-tree termination. Preserve
+  // all recovery journals, including old successful records, until reviewed
+  // containment and retention policy are available.
 }
 
 type NormalizedDedupe = {
@@ -405,52 +454,43 @@ async function resolveDedupeLease(workspace: string, dedupe: NormalizedDedupe): 
     return { state: null, decision: null, leaseRecovered: false };
   }
 
-  if (lease.operationHash !== dedupe.operationHash || lease.workspacePath !== workspace || lease.repositoryFingerprint !== dedupe.repositoryFingerprint) {
-    await unlink(dedupe.leasePath).catch(() => undefined);
-    dedupe.leaseRecovered = true;
-    return { state: null, decision: null, leaseRecovered: true };
+  if(lease.operationHash!==dedupe.operationHash||lease.workspacePath!==workspace||lease.repositoryFingerprint!==dedupe.repositoryFingerprint)throw new Error("ASYNC_COMMAND_RECOVERY_REQUIRED");
+  const state=await readRunState(workspace,lease.runId);
+  if(!state||state.workspacePath!==workspace)throw new Error("ASYNC_COMMAND_RECOVERY_REQUIRED");
+  // A live PID is not a successful dispatch publication. An uncertain
+  // start must never be reused as a positively admitted running operation.
+  if(state.dispatchPhase==="prepared"||state.dispatchPhase==="recovery_required")
+    throw new Error("ASYNC_COMMAND_RECOVERY_REQUIRED");
+  if(!isTerminal(state.status)){
+    if(localChild(state))return {state,decision:"reused_running",leaseRecovered:false};
+    const observed=await observeProcessIdentity(state.pid,state.processIdentity);
+    if(observed==="alive"&&Date.now()<Date.parse(state.deadlineAt))return {state,decision:"reused_running",leaseRecovered:false};
+    throw new Error("ASYNC_COMMAND_RECOVERY_REQUIRED");
   }
-
-  const leaseAgeMs = Date.now() - Date.parse(lease.updatedAt);
-  const state = await readRunState(workspace, lease.runId);
-  if (!state || leaseAgeMs > dedupe.leaseTtlMs) {
-    await unlink(dedupe.leasePath).catch(() => undefined);
-    dedupe.leaseRecovered = true;
-    return { state: null, decision: null, leaseRecovered: true };
-  }
-
-  if (!isTerminal(state.status)) {
-    if (state.status === "running" && !activeRuns.has(state.runId) && !(await isProcessRunning(state.pid))) {
-      const reconciled = await reconcileMissingProcess(workspace, state);
-      if (isTerminal(reconciled.status)) {
-        if (reconciled.status === "succeeded" && dedupe.reuseSuccessful && reconciled.finishedAt && Date.now() - Date.parse(reconciled.finishedAt) <= dedupe.recentResultTtlMs) {
-          return { state: reconciled, decision: "reused_recent_result", leaseRecovered: false };
-        }
-        await unlink(dedupe.leasePath).catch(() => undefined);
-        dedupe.leaseRecovered = true;
-        return { state: null, decision: null, leaseRecovered: true };
-      }
-      return { state: reconciled, decision: "reused_running", leaseRecovered: false };
-    }
-    return { state, decision: "reused_running", leaseRecovered: false };
-  }
-
-  if (state.status === "succeeded" && dedupe.reuseSuccessful && state.finishedAt && Date.now() - Date.parse(state.finishedAt) <= dedupe.recentResultTtlMs) {
-    return { state, decision: "reused_recent_result", leaseRecovered: false };
-  }
-
-  await unlink(dedupe.leasePath).catch(() => undefined);
-  dedupe.leaseRecovered = true;
-  return { state: null, decision: null, leaseRecovered: true };
+  if(state.processExitObserved!==true||state.outputPersistenceVerified!==true)throw new Error("ASYNC_COMMAND_RECOVERY_REQUIRED");
+  if(state.status==="succeeded"&&state.exitCode===0&&dedupe.reuseSuccessful&&state.finishedAt&&Date.now()-Date.parse(state.finishedAt)<=dedupe.recentResultTtlMs)
+    return {state,decision:"reused_recent_result",leaseRecovered:false};
+  // Only a known ordinary exit can retain the historical re-request contract.
+  // Termination, lost processes, missing state and ambiguous outcomes need review.
+  const knownExit=(state.status==="succeeded"&&state.exitCode===0)||(state.status==="failed"&&state.stopReason==="process_exit"&&typeof state.exitCode==="number");
+  if(!knownExit)throw new Error("ASYNC_COMMAND_RECOVERY_REQUIRED");
+  dedupe.leaseRecovered=true;
+  return {state:null,decision:null,leaseRecovered:true};
 }
 
-async function readDedupeLease(leasePath: string): Promise<DedupeLease | null> {
-  const parsed = await readJsonWithRetry<DedupeLease>(leasePath);
-  return parsed?.schemaVersion === 1 && typeof parsed.runId === "string" ? parsed : null;
+async function readDedupeLease(leasePath:string):Promise<DedupeLease|null>{
+  let raw:string;
+  try{raw=(await readRunFile(leasePath,4194304)).toString("utf8");}
+  catch(e){if((e as NodeJS.ErrnoException).code==="ENOENT")return null;throw e;}
+  let parsed:DedupeLease;
+  try{parsed=JSON.parse(raw);}
+  catch{throw new Error("ASYNC_COMMAND_RECOVERY_REQUIRED");}
+  if(!parsed||parsed.schemaVersion!==1||typeof parsed.runId!=="string"||! /^[0-9a-f-]{36}$/i.test(parsed.runId))throw new Error("ASYNC_COMMAND_RECOVERY_REQUIRED");
+  return parsed;
 }
 
 async function writeDedupeLease(dedupe: NormalizedDedupe, state: AsyncCommandRunState): Promise<void> {
-  await mkdir(path.dirname(dedupe.leasePath), { recursive: true });
+  await ensureRunDirectory(path.dirname(dedupe.leasePath));
   const now = new Date().toISOString();
   const lease: DedupeLease = {
     schemaVersion: 1,
@@ -466,58 +506,41 @@ async function writeDedupeLease(dedupe: NormalizedDedupe, state: AsyncCommandRun
 }
 
 async function acquireDedupeStartLock(workspace: string, dedupe: NormalizedDedupe): Promise<{ release: () => Promise<void>; state?: never; decision?: never; leaseRecovered?: never } | { release?: never; state: AsyncCommandRunState; decision: DedupeDecision; leaseRecovered: boolean }> {
-  const lockPath = `${dedupe.leasePath}.lock`;
-  await mkdir(path.dirname(lockPath), { recursive: true });
-  for (let attempt = 0; attempt < 25; attempt += 1) {
-    const existing = await resolveDedupeLease(workspace, dedupe);
-    if (existing.state) {
-      return { state: existing.state, decision: existing.decision ?? "reused_running", leaseRecovered: existing.leaseRecovered };
+  const lockPath=dedupe.leasePath+".lock";
+  await ensureRunDirectory(path.dirname(lockPath));
+  for(let attempt=0;attempt<25;attempt++){
+    const existing=await resolveDedupeLease(workspace,dedupe);
+    if(existing.state)return {state:existing.state,decision:existing.decision??"reused_running",leaseRecovered:existing.leaseRecovered};
+    const token=randomUUID();
+    try{
+      await writeFile(lockPath,JSON.stringify({token,pid:process.pid,identity:await captureProcessIdentity(process.pid),createdAt:new Date().toISOString()})+"\n",{flag:"wx"});
+    }catch(e){
+      if((e as NodeJS.ErrnoException).code!=="EEXIST")throw e;
+      await delay(50);continue;
     }
-    try {
-      await writeFile(lockPath, `${JSON.stringify({ pid: process.pid, createdAt: new Date().toISOString() })}\n`, { flag: "wx" });
-      return { release: async () => { await unlink(lockPath).catch(() => undefined); } };
-    } catch (error) {
-      if (!(error instanceof Error) || !("code" in error) || (error as NodeJS.ErrnoException).code !== "EEXIST") {
-        throw error;
-      }
-      if (isStaleLock(lockPath)) {
-        await unlink(lockPath).catch(() => undefined);
-        dedupe.leaseRecovered = true;
-        continue;
-      }
-      await delay(50);
-    }
+    let released=false;
+    const release=async()=>{
+      if(released)return;released=true;
+      const record=await readJsonWithRetry<{token:string}>(lockPath);
+      if(record?.token!==token)throw new Error("ASYNC_COMMAND_DEDUPE_LOCK_OWNERSHIP_CHANGED");
+      await unlink(lockPath);
+    };
+    // Recheck under the acquired lock. No unlocked lease deletion.
+    try{
+      const current=await resolveDedupeLease(workspace,dedupe);
+      if(current.state){await release();return {state:current.state,decision:current.decision??"reused_running",leaseRecovered:current.leaseRecovered};}
+      return {release};
+    }catch(e){await release();throw e;}
   }
-  await unlink(lockPath).catch(() => undefined);
-  dedupe.leaseRecovered = true;
-  return { release: async () => { await unlink(lockPath).catch(() => undefined); } };
-}
-
-function isStaleLock(lockPath: string): boolean {
-  try {
-    return Date.now() - statSync(lockPath).mtimeMs > 30000;
-  } catch {
-    return true;
-  }
+  throw new Error("ASYNC_COMMAND_DEDUPE_LOCK_RECOVERY_REQUIRED");
 }
 
 async function delay(ms: number): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function atomicWriteText(filePath: string, content: string): Promise<void> {
-  const tempPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
-  await writeFile(tempPath, content, "utf8");
-  try {
-    await rename(tempPath, filePath);
-  } catch (error) {
-    if (!(error instanceof Error) || !("code" in error) || !new Set(["EEXIST", "EPERM"]).has(String((error as NodeJS.ErrnoException).code))) {
-      await unlink(tempPath).catch(() => undefined);
-      throw error;
-    }
-    await unlink(filePath).catch(() => undefined);
-    await rename(tempPath, filePath);
-  }
+async function atomicWriteText(filePath:string,content:string):Promise<void>{
+  await atomicRunWrite(filePath,content);
 }
 
 async function readJsonWithRetry<T>(filePath: string): Promise<T | null> {
@@ -530,9 +553,14 @@ async function readJsonWithRetry<T>(filePath: string): Promise<T | null> {
       return null;
     }
     try {
-      return JSON.parse(await readFile(filePath, "utf8")) as T;
+      return JSON.parse((await readRunFile(filePath,4194304)).toString("utf8")) as T;
     } catch (error) {
-      if (!(error instanceof SyntaxError) || attempt === 4) {
+      // Atomic rename can replace a state inode between open and lstat.
+      // Retry only by opening and revalidating the complete record again.
+      const transient = error instanceof SyntaxError ||
+        (error instanceof Error && ["ASYNC_FILE_CUSTODY","ASYNC_RECORD_DRIFT"].includes(error.message)) ||
+        (error as NodeJS.ErrnoException).code === "ENOENT";
+      if (!transient || attempt === 4) {
         throw error;
       }
       await delay(10);
@@ -541,20 +569,33 @@ async function readJsonWithRetry<T>(filePath: string): Promise<T | null> {
   return null;
 }
 
-function captureBoundedOutput(stream: NodeJS.ReadableStream | null, outputPath: string, state: AsyncCommandRunState, channel: "stdout" | "stderr"): void {
-  if (!stream) return;
-  stream.on("data", async (chunk: Buffer | string) => {
-    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    const byteKey = channel === "stdout" ? "stdoutBytes" : "stderrBytes";
-    const truncatedKey = channel === "stdout" ? "stdoutTruncated" : "stderrTruncated";
-    const remaining = Math.max(0, maxOutputBytes - state[byteKey]);
-    if (remaining > 0) {
-      const accepted = buffer.subarray(0, remaining);
-      await writeFile(outputPath, accepted, { flag: "a" });
-      state[byteKey] += accepted.length;
+async function captureBoundedOutput(stream:NodeJS.ReadableStream|null,outputPath:string,state:AsyncCommandRunState,channel:"stdout"|"stderr"):Promise<boolean>{
+  const byteKey=channel==="stdout"?"stdoutBytes":"stderrBytes";
+  const truncatedKey=channel==="stdout"?"stdoutTruncated":"stderrTruncated";
+  let verified=true,fd:Awaited<ReturnType<typeof open>>|undefined;
+  try{fd=await openRunFile(outputPath,constants.O_WRONLY|constants.O_APPEND);}
+  catch{verified=false;}
+  try{
+    if(stream)for await(const chunk of stream){
+      const buffer=Buffer.isBuffer(chunk)?chunk:Buffer.from(chunk);
+      const remaining=Math.max(0,maxOutputBytes-state[byteKey]);
+      if(buffer.length>remaining)state[truncatedKey]=true;
+      if(verified&&fd&&remaining>0){
+        const accepted=buffer.subarray(0,remaining);
+        try{
+          const {bytesWritten}=await fd.write(accepted,0,accepted.length,null);
+          if(bytesWritten!==accepted.length)throw new Error("ASYNC_OUTPUT_SHORT_WRITE");
+          state[byteKey]+=bytesWritten;
+        }catch{verified=false;}
+      }
     }
-    if (buffer.length > remaining) state[truncatedKey] = true;
-  });
+    if(fd&&verified){
+      await fd.sync();await assertRunFile(fd,outputPath);
+      if((await fd.stat()).size!==state[byteKey])verified=false;
+    }
+  }catch{verified=false;}
+  finally{if(fd)try{await fd.close();}catch{verified=false;}}
+  return verified&&!!fd;
 }
 
 async function finalizeRun(state: AsyncCommandRunState, status: TerminalStatus, exitCode: number | null, stopReason: string | null): Promise<void> {
@@ -566,49 +607,43 @@ async function finalizeRun(state: AsyncCommandRunState, status: TerminalStatus, 
   state.finishedAt = new Date().toISOString();
   await writeRunState(state.workspacePath, state);
   activeRuns.delete(state.runId);
+  localBindings.delete(state.runId);
+  terminationIntents.delete(state.runId);
   await releaseAsyncCommandCapacity(state.capacity);
   const timer = timeoutHandles.get(state.runId);
   if (timer) clearTimeout(timer);
   timeoutHandles.delete(state.runId);
 }
 
-function refreshOutputMetadata(state: AsyncCommandRunState): void {
-  state.stdoutBytes = existsSync(state.stdoutPath) ? statSync(state.stdoutPath).size : 0;
-  state.stderrBytes = existsSync(state.stderrPath) ? statSync(state.stderrPath).size : 0;
-}
-
-async function terminateProcessTree(state: AsyncCommandRunState): Promise<void> {
-  if (state.pid <= 0) return;
-  if (process.platform === "win32") {
-    await runSupervisedCommand(state.workspacePath, "taskkill", ["/PID", String(state.pid), "/T", "/F"], 30000, 1024 * 1024);
-  } else {
-    try { process.kill(state.pid, "SIGTERM"); } catch {}
+function refreshOutputMetadata(state:AsyncCommandRunState):void{
+  for(const [file,key] of [[state.stdoutPath,"stdoutBytes"],[state.stderrPath,"stderrBytes"]] as const){
+    const st=lstatSync(file);
+    if(!st.isFile()||st.nlink!==1||st.size>maxOutputBytes)throw new Error("ASYNC_OUTPUT_CUSTODY");
+    state[key]=st.size;
   }
-  activeRuns.delete(state.runId);
 }
 
-async function reconcileMissingProcess(workspace: string, state: AsyncCommandRunState): Promise<AsyncCommandRunState> {
-  await new Promise((resolve) => setTimeout(resolve, 100));
-  const refreshed = await requireRunState(workspace, state.runId);
-  if (isTerminal(refreshed.status) || activeRuns.has(refreshed.runId) || await isProcessRunning(refreshed.pid)) return refreshed;
-  await finalizeRun(refreshed, "failed", refreshed.exitCode, "process_not_running");
-  return requireRunState(workspace, refreshed.runId);
+function localChild(state:AsyncCommandRunState):ChildProcess|undefined{
+  const binding=localBindings.get(state.runId),child=activeRuns.get(state.runId);
+  return binding&&child&&binding.workspace===state.workspacePath&&binding.pid===state.pid&&child.pid===state.pid?child:undefined;
+}
+function requestLocalTermination(state:AsyncCommandRunState,status:"stopped"|"timed_out",reason:string):void{
+  const child=localChild(state);
+  if(!child||terminationIntents.has(state.runId)||child.exitCode!==null||child.signalCode!==null)return;
+  terminationIntents.set(state.runId,{status,reason});
+  // Signal the retained local child handle only; never signal a persisted PID.
+  // Descendant-tree termination is not established by this operation.
+  try{child.kill("SIGTERM");}catch{/* keep pending until close or recovery review */}
+}
+async function recoveredSummary(state:AsyncCommandRunState,forceReview=false):Promise<Record<string,unknown>>{
+  const observation=await observeProcessIdentity(state.pid,state.processIdentity);
+  const review=forceReview||observation!=="alive"||Date.now()>=Date.parse(state.deadlineAt);
+  return {...summarizeState(state),ok:!review&&state.status==="running",process_identity_status:observation,recovery_required:review,retry_safe:false,termination_confirmed:false,...(review?{stop_reason:"process_recovery_required"}:{})};
 }
 
-async function isProcessRunning(pid: number): Promise<boolean> {
-  if (pid <= 0) return false;
-  if (process.platform === "win32") {
-    const result = await runSupervisedCommand(process.cwd(), "tasklist", ["/FI", `PID eq ${pid}`, "/FO", "CSV", "/NH"], 30000, 1024 * 1024);
-    return result.ok && result.stdout.includes(`"${pid}"`);
-  }
-  try { process.kill(pid, 0); return true; } catch { return false; }
-}
-
-async function readOutputChunk(filePath: string, offset: number, limit: number): Promise<{ text: string; offset: number; nextOffset: number; totalBytes: number }> {
-  const content = existsSync(filePath) ? await readFile(filePath) : Buffer.alloc(0);
-  const safeOffset = Math.min(Math.max(0, offset), content.length);
-  const chunk = content.subarray(safeOffset, Math.min(content.length, safeOffset + limit));
-  return { text: sanitizeText(chunk.toString("utf8")), offset: safeOffset, nextOffset: safeOffset + chunk.length, totalBytes: content.length };
+async function readOutputChunk(filePath:string,offset:number,limit:number):Promise<{text:string;offset:number;nextOffset:number;totalBytes:number}>{
+  const out=await readRunOutput(filePath,offset,limit);
+  return {text:sanitizeText(out.bytes.toString("utf8")),offset:out.offset,nextOffset:out.nextOffset,totalBytes:out.totalBytes};
 }
 
 function summarizeState(state: AsyncCommandRunState): Record<string, unknown> {
@@ -633,6 +668,10 @@ function summarizeState(state: AsyncCommandRunState): Record<string, unknown> {
     stderr_truncated: state.stderrTruncated,
     output_limit_reached: state.stdoutTruncated || state.stderrTruncated,
     child_timeout: state.status === "timed_out",
+    dispatch_phase:state.dispatchPhase??null,
+    process_exit_observed:state.processExitObserved===true,
+    descendant_tree_termination_verified:false,
+    output_persistence_verified:state.outputPersistenceVerified??null,
     capacity_class: state.capacity?.class ?? null,
     capacity_slot: state.capacity?.slot ?? null,
     capacity_limit: state.capacity?.limit ?? null,

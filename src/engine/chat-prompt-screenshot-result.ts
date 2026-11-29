@@ -14,7 +14,7 @@ export function chatPromptScreenshotResult(result: Awaited<ReturnType<typeof exe
   const body = {
     ok: true, status: "CHAT_PROMPT_SCREENSHOT_CAPTURED",
     artifact: { mimeType: "image/png", width: metadata.width, height: metadata.height, sha256: metadata.sha256, bytes: png.length },
-    device: plan.device.name, theme: plan.theme, target: plan.target,
+    device: plan.device.name, theme: plan.theme, themeSource: plan.themeSource, target: plan.target,
   };
   return { structuredContent: body, content: [
     { type: "text", text: JSON.stringify(body) },

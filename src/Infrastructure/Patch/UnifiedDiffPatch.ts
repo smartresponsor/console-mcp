@@ -1,3 +1,4 @@
+import { assertDeploymentProducerSupported } from "../Process/DeploymentAdmission.js";
 import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -5,7 +6,7 @@ import path from "node:path";
 import type { ConsolePolicy } from "../../Policy/ConsolePolicy.js";
 import { normalizePath } from "../../Policy/ConsolePolicy.js";
 import { assertAllowedRoot, assertReadablePath, isWithinRoot } from "../../Policy/PathGuard.js";
-import { assertNotWorkspaceUmbrellaRoot } from "../../service/code-memory-scope.js";
+import { assertNotWorkspaceUmbrellaRoot } from "../../Application/CodeMemory/CodeMemoryScope.js";
 import { buildSafeEnv, resolveCommandExecutable, sanitizeText } from "../Process/ProcessRuntime.js";
 import { assertOwnerRepositoryMutationRoot, assertOwnerMutationTarget } from "../Process/RepositoryMutationContract.js";
 import { nativeGitArguments } from "../Process/GitOwnershipContract.js";
@@ -95,6 +96,7 @@ export async function applyUnifiedDiffPatch(
   input: ApplyPatchInput,
 ): Promise<ApplyPatchResult> {
   const dryRun = input.dryRun ?? false;
+  assertDeploymentProducerSupported("patch_transaction");
   const patchBytes = Buffer.byteLength(input.patch, "utf8");
   const patchSha256 = crypto.createHash("sha256").update(input.patch, "utf8").digest("hex");
   const workspaceRoot = assertAllowedRoot(input.workspacePath, policy.allowedRoots);

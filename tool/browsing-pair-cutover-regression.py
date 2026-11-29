@@ -5,7 +5,7 @@ M=runpy.run_path(str(Path(__file__).resolve().parents[1]/'ops/ubuntu/deployment/
 C='a'*40
 B='b'*40
 P=dict(consoleSHA=C,browsingSHA=B,activationEligible=False)
-R=dict(candidate=C,sourceSHA=C,rollback='c'*40,checkpoint='20261127T080000Z-'+'d'*32,oldPid=123,browsingPair=P,browsingRuntimePlan=dict(pair=P,baseline=dict(consolePid=123),activationEligible=False))
+R=dict(candidate=C,sourceSHA=C,rollback='c'*40,checkpoint='20261127T080000Z-'+'d'*32,oldPid=123,checkpointManifestSha256='e'*64,browsingPair=P,browsingRuntimePlan=dict(pair=P,baseline=dict(consolePid=123),activationEligible=False))
 class Crash(BaseException):pass
 class Backend:
     def __init__(self):self.calls=[];self.fail=None;self.ready=True
@@ -82,6 +82,13 @@ class Test(unittest.TestCase):
     def test_wrong_generation(self):
         self.apply();r=copy.deepcopy(R);r['checkpoint']='20261127T080001Z-'+'d'*32
         with self.assertRaisesRegex(RuntimeError,'BINDING_DRIFT'):M['recover'](self.state(),r,self.write,self.b,True)
+    def test_checkpoint_manifest_drift(self):
+        self.apply();r=copy.deepcopy(R);r['checkpointManifestSha256']='f'*64
+        with self.assertRaisesRegex(RuntimeError,'BINDING_DRIFT'):M['recover'](self.state(),r,self.write,self.b,True)
+    def test_missing_checkpoint_manifest(self):
+        r=copy.deepcopy(R);del r['checkpointManifestSha256']
+        with self.assertRaisesRegex(RuntimeError,'CHECKPOINT_PIN'):M['apply'](r,self.write,self.b)
+        self.assertFalse(self.path.exists());self.assertEqual(self.b.calls,[])
     def test_rollback_preserves_binding(self):
         a=self.apply();b=self.recover(True)
         self.assertEqual(a['bindingSha256'],b['bindingSha256'])

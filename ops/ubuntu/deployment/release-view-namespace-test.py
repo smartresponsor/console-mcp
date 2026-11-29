@@ -9,7 +9,8 @@ import subprocess
 import sys
 
 WORKER = r'''
-import json, os, pathlib, subprocess, tempfile
+import errno, json, os, pathlib, subprocess, tempfile, sys
+assert os.readlink("/proc/self/ns/mnt") != sys.argv[1], "mount namespace not isolated"
 with tempfile.TemporaryDirectory(prefix="release-view-mntns-") as tmp:
     root = pathlib.Path(tmp)
     physical, parent = root / "physical", root / "operator-owned"
@@ -18,34 +19,43 @@ with tempfile.TemporaryDirectory(prefix="release-view-mntns-") as tmp:
     view = parent / ".releases"
     view.mkdir()
     (physical / "sentinel").write_text("sealed")
-    subprocess.run(["/usr/bin/mount", "--bind", str(physical), str(view)], check=True, timeout=8)
-    subprocess.run(["/usr/bin/mount", "-o", "remount,bind,ro,nosuid,nodev,noexec", str(view)], check=True, timeout=8)
-    assert (view / "sentinel").read_text() == "sealed"
-    options = subprocess.check_output(["/usr/bin/findmnt", "-n", "-o", "OPTIONS", "--target", str(view)], text=True).strip().split(",")
-    assert "ro" in options and "nosuid" in options and "nodev" in options and "noexec" in options
+    mounted = False
     try:
-        (view / "injection").write_text("tamper")
-        raise AssertionError("read-only bind mount allowed write")
-    except OSError:
-        pass
-    # A rename attack might fail because the mountpoint is busy. It MUST NOT
-    # grant a second trusted identity through this mutable path.
-    rename = "DENIED"
-    try:
-        view.rename(parent / ".releases-moved")
-        rename = "SUCCEEDED"
-    except OSError:
-        pass
-    print(json.dumps({"isolatedNamespace": True, "readOnlyBindVerified": True,
-                      "renameAttempt": rename, "productionRootTrusted": False}))
+        subprocess.run(["/usr/bin/mount", "--bind", str(physical), str(view)], check=True, timeout=8)
+        mounted = True
+        subprocess.run(["/usr/bin/mount", "-o", "remount,bind,ro,nosuid,nodev,noexec", str(view)], check=True, timeout=8)
+        assert (view / "sentinel").read_text() == "sealed"
+        options = subprocess.check_output(["/usr/bin/findmnt", "-n", "-o", "OPTIONS", "--target", str(view)], text=True).strip().split(",")
+        assert "ro" in options and "nosuid" in options and "nodev" in options and "noexec" in options
+        try:
+            (view / "injection").write_text("tamper")
+            raise AssertionError("read-only bind mount allowed write")
+        except OSError as exc:
+            if exc.errno != errno.EROFS:
+                raise
+        rename = "DENIED"
+        try:
+            moved = parent / ".releases-moved"
+            view.rename(moved)
+            view = moved  # Unmount actual path even on negative result.
+            rename = "SUCCEEDED"
+        except OSError:
+            pass
+        proof = {"isolatedNamespace": True, "readOnlyBindVerified": True,
+                 "renameAttempt": rename, "productionRootTrusted": False}
+    finally:
+        if mounted:
+            subprocess.run(["/usr/bin/umount", str(view)], check=True, timeout=8)
+    print(json.dumps(proof))
 '''
 
 
 def test():
-    argv = ["/usr/bin/unshare", "--user", "--map-root-user", "--mount", "--fork",
-            "--", sys.executable, "-I", "-c", WORKER]
+    import os
+    argv = ["/usr/bin/unshare", "--user", "--map-root-user", "--mount", "--fork", "--kill-child",
+            "--", sys.executable, "-I", "-c", WORKER, os.readlink("/proc/self/ns/mnt")]
     try:
-        r = subprocess.run(argv, capture_output=True, text=True, timeout=25, check=False)
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=45, check=False)
     except (OSError, subprocess.TimeoutExpired) as error:
         return {"status": "KERNEL_NAMESPACE_TEST_BLOCKED", "reason": type(error).__name__,
                 "gatePassed": False, "productionCutoverAuthorized": False}
@@ -55,10 +65,21 @@ def test():
                 "exitCode": r.returncode, "diagnostic": r.stderr[-350:],
                 "gatePassed": False, "productionCutoverAuthorized": False}
     try:
-        proof = json.loads(r.stdout)
-    except ValueError:
+        def unique(pairs):
+            result = {}
+            for key, value in pairs:
+                if key in result:
+                    raise ValueError("duplicate proof key")
+                result[key] = value
+            return result
+        proof = json.loads(r.stdout, object_pairs_hook=unique)
+        if type(proof) is not dict or set(proof) != {"isolatedNamespace", "readOnlyBindVerified", "renameAttempt", "productionRootTrusted"}:
+            proof = {}
+    except (ValueError, TypeError):
         proof = {}
-    passed = bool(proof.get("isolatedNamespace") and proof.get("readOnlyBindVerified") and
+    passed = bool(proof.get("isolatedNamespace") is True and
+                  proof.get("readOnlyBindVerified") is True and
+                  proof.get("renameAttempt") == "DENIED" and
                   proof.get("productionRootTrusted") is False)
     return {"status": "ISOLATED_MOUNT_PROOF" if passed else "KERNEL_NAMESPACE_TEST_FAILED",
             "gatePassed": passed, "proof": proof, "productionCutoverAuthorized": False}

@@ -4,6 +4,8 @@
 Do not execute this source checkout as root. Install the reviewed file into the
 root-owned /opt/console-mcp-deploy/release-broker.py before enabling its unit.
 """
+import ast
+import stat
 import fcntl
 import hashlib
 import json
@@ -55,14 +57,92 @@ class PolicySnapshot(dict):
         self.generation = digest
 
 
-def policy():
-    protected(BASE)
-    protected(POLICY)
-    raw = POLICY.read_bytes()
-    data = json.loads(raw)
-    if data.get("schemaVersion") != 1:
+def _policy_snapshot_at(path, trusted_uid):
+    """Single bounded read anchored in a trusted no-follow directory chain."""
+    import errno
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    if not path.is_absolute() or ".." in path.parts:
+        raise RuntimeError("RELEASE_BROKER_POLICY_PATH_INVALID")
+    def trusted_dir(fd):
+        st = os.fstat(fd)
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid not in (0, trusted_uid):
+            raise RuntimeError("RELEASE_BROKER_UNTRUSTED_ADMIN_PATH")
+        if st.st_mode & 0o022 and not (st.st_uid == 0 and st.st_mode & stat.S_ISVTX):
+            raise RuntimeError("RELEASE_BROKER_UNTRUSTED_ADMIN_PATH")
+    def no_acl(fd):
+        try:
+            os.getxattr(fd, "system.posix_acl_access")
+        except OSError as e:
+            if e.errno != errno.ENODATA:
+                raise RuntimeError("RELEASE_BROKER_POLICY_ACL_UNVERIFIED") from e
+        else:
+            raise RuntimeError("RELEASE_BROKER_POLICY_EXTENDED_ACL")
+    def stamp(st):
+        return (st.st_dev, st.st_ino, st.st_mode, st.st_uid, st.st_gid,
+                st.st_nlink, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    fd = os.open("/", flags)
+    try:
+        trusted_dir(fd)
+        no_acl(fd)
+        for name in path.parent.parts[1:]:
+            child = os.open(name, flags, dir_fd=fd)
+            try:
+                trusted_dir(child)
+                no_acl(child)
+            except BaseException:
+                os.close(child)
+                raise
+            os.close(fd)
+            fd = child
+        parent = os.fstat(fd)
+        if parent.st_uid != trusted_uid or parent.st_mode & 0o022:
+            raise RuntimeError("RELEASE_BROKER_UNTRUSTED_ADMIN_PATH")
+        no_acl(fd)
+        member = os.open(path.name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+        try:
+            before = os.fstat(member)
+            if not stat.S_ISREG(before.st_mode) or before.st_uid != trusted_uid or before.st_mode & 0o077 or before.st_nlink != 1:
+                raise RuntimeError("RELEASE_BROKER_UNTRUSTED_ADMIN_PATH")
+            no_acl(member)
+            if before.st_size > 1048576:
+                raise RuntimeError("RELEASE_BROKER_POLICY_SIZE_INVALID")
+            raw = bytearray()
+            while True:
+                chunk = os.read(member, 65536)
+                if not chunk:
+                    break
+                raw.extend(chunk)
+                if len(raw) > 1048576:
+                    raise RuntimeError("RELEASE_BROKER_POLICY_SIZE_INVALID")
+            if len(raw) != before.st_size or stamp(before) != stamp(os.fstat(member)) or stamp(before) != stamp(os.stat(path.name, dir_fd=fd, follow_symlinks=False)):
+                raise RuntimeError("RELEASE_BROKER_POLICY_READ_DRIFT")
+            # Detect replacement of the directory pathname as well as the file.
+            if (parent.st_dev, parent.st_ino) != (path.parent.lstat().st_dev, path.parent.lstat().st_ino):
+                raise RuntimeError("RELEASE_BROKER_POLICY_READ_DRIFT")
+            no_acl(member)
+            no_acl(fd)
+            raw = bytes(raw)
+        finally:
+            os.close(member)
+    finally:
+        os.close(fd)
+    data = exact_json(raw)
+    if type(data) is not dict or type(data.get("schemaVersion")) is not int or data["schemaVersion"] != 1:
         raise RuntimeError("RELEASE_BROKER_POLICY_INVALID")
+    # Retain legacy policies without leases, but reject malformed numeric JSON.
+    def finite(value):
+        if type(value) is float and not math.isfinite(value):
+            raise ValueError("RELEASE_BROKER_POLICY_NONFINITE")
+        if isinstance(value, dict):
+            for v in value.values():finite(v)
+        elif isinstance(value, list):
+            for v in value:finite(v)
+    finite(data)
     return PolicySnapshot(data, hashlib.sha256(raw).hexdigest())
+
+
+def policy():
+    return _policy_snapshot_at(POLICY, 0)
 
 
 def policy_identity(config):
@@ -270,7 +350,7 @@ def premerge_cleanup_helper(sha):
     return runpy.run_path(str(helper),run_name='installed_premerge_cleanup')['cleanup_run']
 
 
-def execute_operation(operation, sha, config, admission_run=None, lock_fd=None):
+def execute_operation(operation, sha, config, admission_run=None, lock_fd=None, expected_binding=None):
     if operation == PREMERGE_OPERATION:
         # Only an independently installed, root-owned operator can execute this path.
         # Never import or execute candidate controller code as root.
@@ -343,6 +423,10 @@ def execute_operation(operation, sha, config, admission_run=None, lock_fd=None):
         if not current or current.get("sourceSHA") != sha:
             return {"ok": False, "status": "RELEASE_REGISTRY_SHA_MISMATCH"}
         # Existing deploy controller retains its own protected lock and gates.
+        if expected_binding is not None and 'browsingPair' in expected_binding:
+            if operation!='activate' or 'pairedJournalBinding' not in expected_binding:
+                return {"ok":False,"status":"RELEASE_PAIRED_OPERATION_NOT_ADMITTED"}
+            return run("deploy",["apply","--registry-sha256",expected_binding["registrySha256"]])
         return run("deploy", ["apply" if operation == "activate" else "rollback"])
     return {"ok": False, "status": "RELEASE_OPERATION_INVALID"}
 
@@ -413,20 +497,64 @@ def read_transaction(transaction_id):
         protected(TRANSACTIONS)
         target = TRANSACTIONS / (transaction_id + ".json")
         protected(target)
-        transaction = json.loads(target.read_text())
-        if transaction.get("schemaVersion") != 1 or transaction.get("transactionId") != transaction_id:
+        transaction = exact_json(stable_member(target, limit=1024*1024))
+        if (type(transaction) is not dict or type(transaction.get("schemaVersion")) is not int
+                or transaction["schemaVersion"] != 1 or transaction.get("transactionId") != transaction_id):
             raise RuntimeError("RELEASE_TRANSACTION_EVIDENCE_INVALID")
         return {"ok": True, "status": "RELEASE_TRANSACTION_STATUS", "transaction": transaction}
     except FileNotFoundError:
         return {"ok": False, "status": "RELEASE_TRANSACTION_NOT_FOUND"}
-    except (ValueError, RuntimeError):
+    except (OSError, ValueError, RuntimeError):
         return {"ok": False, "status": "RELEASE_TRANSACTION_EVIDENCE_INVALID"}
 
+
+def exact_json(raw):
+    def unique(pairs):
+        result={}
+        for k,v in pairs:
+            if k in result:raise ValueError('RELEASE_DUPLICATE_JSON')
+            result[k]=v
+        return result
+    def reject_constant(_):raise ValueError('RELEASE_NONFINITE_JSON')
+    return json.loads(raw,object_pairs_hook=unique,parse_constant=reject_constant)
+
+def stable_member(path,limit=32*1024*1024):
+    protected(path)
+    stamp=lambda x:(x.st_dev,x.st_ino,x.st_mode,x.st_uid,x.st_gid,x.st_nlink,x.st_size,x.st_mtime_ns,x.st_ctime_ns)
+    a=path.lstat()
+    if not stat.S_ISREG(a.st_mode) or a.st_nlink!=1 or a.st_size>limit:raise RuntimeError('RELEASE_ADMIN_MEMBER_INVALID')
+    with os.fdopen(os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb') as f:
+        if stamp(os.fstat(f.fileno()))!=stamp(a):raise RuntimeError('RELEASE_ADMIN_MEMBER_DRIFT')
+        raw=f.read(limit+1)
+        if len(raw)!=a.st_size or stamp(os.fstat(f.fileno()))!=stamp(a) or stamp(path.lstat())!=stamp(a):
+            raise RuntimeError('RELEASE_ADMIN_MEMBER_DRIFT')
+    return raw
+
+def paired_validator(registry):
+    # Verify exact installed operator bytes BEFORE importing the pure
+    # journal validator and its fixed sibling dependencies.
+    h=registry.get('operatorHashes')
+    if type(h) is not dict:raise RuntimeError('RELEASE_PAIRED_OPERATOR_HASHES')
+    def member(name):
+        if not re.fullmatch('[a-z0-9-]+[.](py|mjs|ps1)',name):raise RuntimeError('RELEASE_PAIRED_OPERATOR_SCOPE')
+        raw=stable_member(BASE/name)
+        if hashlib.sha256(raw).hexdigest()!=h.get(name):raise RuntimeError('RELEASE_PAIRED_OPERATOR_PIN')
+        return raw
+    tree=ast.parse(member('prepare.py'))
+    values=[n.value for n in tree.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='OPERATORS' for t in n.targets)]
+    if len(values)!=1:raise RuntimeError('RELEASE_PAIRED_OPERATOR_DECLARATION')
+    names=ast.literal_eval(values[0])
+    required={'prepare.py','deploy.py','browsing-pair-cutover.py','browsing-pair-maintenance.py','browsing-pair-resume.py','browsing-pair-journal-adoption.py','browsing-pair-repo-tunnel-transition.py','browsing-pair-guarded-rollback.py','browsing-pair-producer-transition.py','admission-lock.py','browsing-pair-release-fence.py'}
+    if type(names) is not tuple or len(names)!=len(set(names)) or set(names)!=set(h) or not required<=set(names):
+        raise RuntimeError('RELEASE_PAIRED_OPERATOR_SET')
+    for name in names:member(name)
+    return runpy.run_path(str(BASE/'browsing-pair-cutover.py'),run_name='broker_paired_journal_validator')
 
 def deployment_binding(sha):
     registry_path = BASE / "registry.json"
     protected(registry_path)
-    registry = json.loads(registry_path.read_text())
+    registry_raw=stable_member(registry_path)
+    registry=exact_json(registry_raw)
     checkpoint = registry.get("checkpoint")
     rollback = registry.get("rollback")
     if (registry.get("schemaVersion") != 2 or registry.get("candidate") != sha
@@ -470,8 +598,53 @@ def deployment_binding(sha):
         binding['browsingRuntimePlan']=plan
     elif 'browsingRuntimePlan' in registry:
         raise RuntimeError('RELEASE_PAIR_RUNTIME_PLAN_WITHOUT_PAIR')
+    # Legacy pair inventory records remain readable but never authorize
+    # guarded activation. Any guarded fields require the full contract.
+    guarded=('maintenanceBootstrap','guardedRollback','checkpointManifestSha256')
+    if any(k in registry for k in guarded):
+        if 'browsingPair' not in registry or any(registry.get(k) is None for k in guarded):
+            raise RuntimeError('RELEASE_GUARDED_BINDING_INCOMPLETE')
+        validator=paired_validator(registry)
+        b=validator['binding'](registry)
+        if b.get('maintenanceBootstrap') is None or b.get('guardedRollback') is None or b['maintenanceBootstrap']['activationApprovalSha256']!=b['guardedRollback']['admissionSha256']:
+            raise RuntimeError('RELEASE_GUARDED_BINDING_INVALID')
+        binding['pairedJournalBinding']=b
+        binding['pairedJournalBindingSha256']=validator['pin'](b)
+        binding['registrySha256']=hashlib.sha256(registry_raw).hexdigest()
+        binding['operatorHashes']=registry['operatorHashes']
+        if stable_member(registry_path)!=registry_raw:raise RuntimeError('RELEASE_GUARDED_REGISTRY_DRIFT')
     return binding
 
+
+def exact_prepare_receipt(evidence, binding, sha):
+    """Authenticate the controller's claimed prepare result against the binding.
+
+    A successful exit alone is not a prepared-generation receipt.
+    This does not grant policy authority or establish continuous live custody.
+    """
+    if (type(evidence) is not dict or type(binding) is not dict
+            or evidence.get('ok') is not True
+            or type(evidence.get('exitCode')) is not int or evidence['exitCode']!=0
+            or evidence.get('status')!='RELEASE_CONTROLLER_COMPLETED'):
+        return False
+    output=evidence.get('output')
+    if not isinstance(output,str) or len(output)>8192:return False
+    try:result=exact_json(output)
+    except (ValueError,TypeError,RecursionError):return False
+    return (type(result) is dict and result.get('prepared') is True
+            and result.get('productionRestarted') is False
+            and binding.get('candidate')==binding.get('sourceSHA')==sha
+            and result.get('sourceSHA')==sha
+            and isinstance(binding.get('rollbackIdentity'),str)
+            and result.get('rollback')==binding['rollbackIdentity']
+            and isinstance(binding.get('deploymentGeneration'),str)
+            and binding['deploymentGeneration']==binding.get('rollbackCheckpoint')
+            and result.get('checkpoint')==binding['deploymentGeneration'])
+
+def prepare_evidence_matches(transaction, sha):
+    evidence=transaction.get('evidence')
+    return (type(evidence) is dict and transaction.get('sha')==sha
+            and exact_prepare_receipt(evidence.get('prepare'),transaction.get('deploymentBinding'),sha))
 
 def transaction_generation_matches(transaction, sha):
     expected = transaction.get("deploymentBinding")
@@ -483,6 +656,114 @@ def transaction_generation_matches(transaction, sha):
         return False
 
 
+def classify_paired_result(expected,sha,result):
+    # Broker lock is held by caller; the deployment lock prevents a
+    # cooperating owner from replacing the journal during classification.
+    # A subprocess exit code alone is never activation evidence.
+    outcome=dict(result)
+    def fail(status,**extra):
+        return dict(outcome,ok=False,status=status,**extra)
+    try:
+        with (BASE/'lock').open('rb') as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            if deployment_binding(sha)!=expected:return fail('RELEASE_TRANSACTION_SUPERSEDED',pairedDisposition='review_required')
+            registry=exact_json(stable_member(BASE/'registry.json'))
+            if hashlib.sha256(stable_member(BASE/'registry.json')).hexdigest()!=expected['registrySha256']:
+                return fail('RELEASE_TRANSACTION_SUPERSEDED',pairedDisposition='review_required')
+            validator=paired_validator(registry)
+            journal_raw=stable_member(BASE/'transaction.json');journal=exact_json(journal_raw)
+            validator['validate'](journal,registry)
+            if journal['binding']!=expected['pairedJournalBinding'] or journal['bindingSha256']!=expected['pairedJournalBindingSha256']:
+                return fail('RELEASE_PAIRED_JOURNAL_BINDING_DRIFT',pairedDisposition='review_required')
+            phase=journal['phase'];decision=journal['decision']
+            if phase not in ('committed','rolled_back'):
+                return fail('RELEASE_PAIRED_RECOVERY_REQUIRED',pairedDisposition='review_required',journalPhase=phase,durableDecision=decision)
+            selected=sha if phase=='committed' else journal['binding']['guardedRollback']['sourceSHA']
+            runtime=registry_status()['runtime']
+            pid=runtime.get('pid')
+            if runtime.get('activeState')!='active' or runtime.get('loadedRelease')!=selected or not isinstance(pid,str) or not pid.isdigit() or int(pid)<=0:
+                return fail('RELEASE_PAIRED_TERMINAL_RUNTIME_MISMATCH',pairedDisposition='review_required',journalPhase=phase)
+            if stable_member(BASE/'transaction.json')!=journal_raw or hashlib.sha256(stable_member(BASE/'registry.json')).hexdigest()!=expected['registrySha256']:
+                return fail('RELEASE_PAIRED_TERMINAL_DRIFT',pairedDisposition='review_required')
+            evidence=dict(journalPhase=phase,durableDecision=decision,journalSha256=hashlib.sha256(journal_raw).hexdigest(),selectedRuntimeSHA=selected,runtimePid=pid)
+            if phase=='rolled_back':
+                return fail('RELEASE_ACTIVATION_ROLLED_BACK',pairedDisposition='rolled_back',**evidence)
+            if result.get('ok') is not True or result.get('exitCode')!=0:
+                return fail('RELEASE_PAIRED_COMMITTED_REVIEW_REQUIRED',pairedDisposition='review_required',**evidence)
+            return dict(outcome,ok=True,status='RELEASE_PAIRED_ACTIVATION_COMMITTED',pairedDisposition='activated',**evidence)
+    except (OSError,ValueError,RuntimeError,KeyError,TypeError,subprocess.SubprocessError) as error:
+        return fail('RELEASE_PAIRED_RESULT_UNVERIFIED',pairedDisposition='review_required',classificationErrorType=type(error).__name__)
+
+def dispatch_policy_failure(config, operation, sha):
+    """Revalidate the accepted request under the worker lock before any effects.
+    Each phase is independently authorized; no transaction-wide policy pin.
+    Premerge has a distinct exact policy/lease recheck in execute_operation.
+    """
+    if operation == PREMERGE_OPERATION:
+        return None
+    try:
+        fresh = policy()
+    except (OSError, ValueError, RuntimeError, TypeError):
+        return "RELEASE_DISPATCH_AUTHORIZATION_UNVERIFIED"
+    generation = getattr(config, "generation", None)
+    if (not isinstance(generation, str) or not re.fullmatch(r"[0-9a-f]{64}", generation)
+            or getattr(fresh, "generation", None) != generation or dict(fresh) != dict(config)
+            or fresh.get("authorizedSha") != sha or operation not in fresh.get("enabledOperations", [])):
+        return "RELEASE_DISPATCH_POLICY_SUPERSEDED"
+    return authorization_lease_failure(fresh)
+
+
+def observe_post_dispatch_authorization(config, operation, sha):
+    """Sample policy after effects; never infer continuous authorization or undo effects."""
+    accepted = getattr(config, "generation", None)
+    evidence = {"acceptedPolicyGeneration": accepted,
+                "observedPolicyGeneration": None,
+                "status": "unverified",
+                "continuousAuthorizationVerified": False,
+                "automaticRetryAllowed": False}
+    try:
+        latest = policy()
+        observed = getattr(latest, "generation", None)
+        if not isinstance(accepted, str) or not re.fullmatch(r"[a-f0-9]{64}", accepted) or not isinstance(observed, str) or not re.fullmatch(r"[a-f0-9]{64}", observed):
+            return evidence
+        evidence["observedPolicyGeneration"] = observed
+        failure = authorization_lease_failure(latest)
+        if failure:
+            evidence["status"] = "lease_expired" if failure == "RELEASE_POLICY_LEASE_EXPIRED" else "lease_invalid"
+        elif latest.get("authorizedSha") != sha or operation not in latest.get("enabledOperations", []):
+            evidence["status"] = "policy_changed"
+        elif observed == accepted and dict(latest) == dict(config):
+            evidence["status"] = "unchanged"
+        else:
+            # Renewal is observable only if every other policy field is unchanged.
+            # A later expiry does not prove renewal happened before the old expiry.
+            old_lease = config.get("authorizationLease")
+            new_lease = latest.get("authorizationLease")
+            old_rest = {k: val for k, val in config.items() if k != "authorizationLease"}
+            new_rest = {k: val for k, val in latest.items() if k != "authorizationLease"}
+            if (isinstance(old_lease, dict) and isinstance(new_lease, dict)
+                    and old_rest == new_rest
+                    and {k: val for k, val in old_lease.items() if k != "expiresAt"} == {k: val for k, val in new_lease.items() if k != "expiresAt"}
+                    and type(old_lease.get("expiresAt")) in (int, float)
+                    and math.isfinite(old_lease["expiresAt"])
+                    and new_lease["expiresAt"] > old_lease["expiresAt"]):
+                evidence["status"] = "same_owner_renewal_observed"
+            else:
+                evidence["status"] = "policy_changed"
+    except (OSError, ValueError, RuntimeError, TypeError, KeyError, OverflowError):
+        evidence["status"] = "unverified"
+    return evidence
+
+
+def attach_post_dispatch_authorization(result, config, operation, sha):
+    """Keep result and paired terminal classification independent of policy observation."""
+    observation = observe_post_dispatch_authorization(config, operation, sha)
+    result = dict(result, dispatchAttempted=True, authorizationAfterDispatch=observation,
+                  automaticRetryAllowed=False,
+                  authorizationReviewRequired=observation["status"] != "unchanged")
+    return result
+
+
 def transaction_worker(transaction_id, operation, sha, config):
     try:
         with LOCK.open("a+") as lock:
@@ -491,26 +772,55 @@ def transaction_worker(transaction_id, operation, sha, config):
             if not snapshot.get("ok"):
                 return
             transaction = snapshot["transaction"]
-            if operation != "prepare" and not transaction_generation_matches(transaction, sha):
+            if (transaction.get("state") != operation + "_running"
+                    or transaction.get("operation") != operation or transaction.get("sha") != sha):
+                transaction.update({"state": "review_required", "updatedAt": time.time()})
+                write_transaction(transaction_id, transaction)
+                return
+            attempted = False
+            denied = dispatch_policy_failure(config, operation, sha)
+            if denied:
+                result = {"ok": False, "status": denied, "pairedDisposition": "review_required", "dispatchAttempted": False}
+            elif operation=="validate" and not prepare_evidence_matches(transaction,sha):
+                result={"ok":False,"status":"RELEASE_TRANSACTION_PREPARE_RECEIPT_INVALID","dispatchAttempted":False,"pairedDisposition":"review_required","automaticRetryAllowed":False}
+            elif operation != "prepare" and not transaction_generation_matches(transaction, sha):
                 result = {"ok": False, "status": "RELEASE_TRANSACTION_SUPERSEDED"}
             else:
                 try:
-                    result = execute_operation(operation, sha, config)
+                    attempted = True
+                    expected=transaction.get('deploymentBinding',{})
+                    if operation in ('activate','rollback') and 'browsingPair' in expected:
+                        result=execute_operation(operation,sha,config,expected_binding=expected)
+                    else:result = execute_operation(operation, sha, config)
                 except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
                     result = {"ok": False, "status": "RELEASE_CONTROLLER_EXCEPTION", "errorType": type(error).__name__}
                 if result.get("ok") and operation == "prepare":
                     try:
                         transaction["deploymentBinding"] = deployment_binding(sha)
+                        if not exact_prepare_receipt(result,transaction["deploymentBinding"],sha):
+                            result=dict(result,ok=False,status="RELEASE_TRANSACTION_PREPARE_RECEIPT_INVALID",
+                                        controllerStatus=result.get("status"),pairedDisposition="review_required")
                     except (FileNotFoundError, ValueError, RuntimeError) as error:
                         result = {"ok": False, "status": "RELEASE_TRANSACTION_GENERATION_EVIDENCE_MISSING",
                                   "errorType": type(error).__name__}
                 elif result.get("ok") and not transaction_generation_matches(transaction, sha):
                     result = {"ok": False, "status": "RELEASE_TRANSACTION_SUPERSEDED"}
+            expected=transaction.get('deploymentBinding',{})
+            if attempted and operation=='activate' and 'pairedJournalBinding' in expected and result.get('status')!='RELEASE_TRANSACTION_SUPERSEDED':
+                result=classify_paired_result(expected,sha,result)
+            if attempted:
+                result = attach_post_dispatch_authorization(result, config, operation, sha)
             evidence = dict(transaction.get("evidence") or {})
             evidence[operation] = result
             success_states = {"prepare": "prepared", "validate": "validated", "activate": "activated", "rollback": "rolled_back"}
+            outcome_state = result.get("pairedDisposition") or (success_states[operation] if result.get("ok") else operation + "_failed")
+            # Do not erase a terminal paired journal/runtime witness. For all other
+            # attempted operations with drift, prohibit progression from this journal.
+            paired_terminal = result.get("pairedDisposition") in ("activated", "rolled_back") and result.get("journalPhase") in ("committed", "rolled_back")
+            if result.get("authorizationReviewRequired") and not paired_terminal:
+                outcome_state = "review_required"
             transaction.update({
-                "state": success_states[operation] if result.get("ok") else operation + "_failed",
+                "state": outcome_state,
                 "operation": operation,
                 "updatedAt": time.time(),
                 "evidence": evidence,
@@ -554,12 +864,17 @@ def handle_transaction(request):
         if transaction.get("state") not in ((expected_state,) if isinstance(expected_state, str) else expected_state):
             return {"ok": False, "status": "RELEASE_TRANSACTION_PHASE_MISMATCH",
                     "transactionId": transaction_id, "observedState": transaction.get("state")}
+        expected=transaction.get('deploymentBinding',{})
+        if 'browsingPair' in expected and (operation=='rollback' or operation=='activate' and 'pairedJournalBinding' not in expected):
+            return {"ok":False,"status":"RELEASE_PAIRED_OPERATION_NOT_ADMITTED","transactionId":transaction_id}
         evidence = transaction.get("evidence")
         required = {"validate": "prepare", "activate": "validate", "rollback": "activate"}[operation]
         if not isinstance(evidence, dict) or not isinstance(evidence.get(required), dict):
             return {"ok": False, "status": "RELEASE_TRANSACTION_EVIDENCE_MISSING", "requiredEvidence": required}
         if operation != "rollback" and evidence[required].get("ok") is not True:
             return {"ok": False, "status": "RELEASE_TRANSACTION_EVIDENCE_INVALID", "requiredEvidence": required}
+        if operation=="validate" and (transaction.get("operation")!="prepare" or not prepare_evidence_matches(transaction,sha)):
+            return {"ok":False,"status":"RELEASE_TRANSACTION_PREPARE_RECEIPT_INVALID","transactionId":transaction_id}
         if not transaction_generation_matches(transaction, sha):
             return {"ok": False, "status": "RELEASE_TRANSACTION_SUPERSEDED", "transactionId": transaction_id}
     lease_failure = authorization_lease_failure(config)
@@ -594,13 +909,23 @@ def worker(run_id, operation, sha, config):
             admission_run='m7-'+run_id[:8] if operation==PREMERGE_OPERATION else None
             record(run_id, {"runId": run_id, "operation": operation, "sha": sha,
                             "state": "running", "startedAt": time.time(), **({'admissionRunId':admission_run} if admission_run else {})})
+            attempted = False
             try:
-                result = execute_operation(operation, sha, config, admission_run, lock.fileno()) if admission_run else execute_operation(operation, sha, config)
+                denied = dispatch_policy_failure(config, operation, sha)
+                if denied:
+                    result = {"ok": False, "status": denied, "dispatchAttempted": False}
+                else:
+                    attempted = True
+                    result = execute_operation(operation, sha, config, admission_run, lock.fileno()) if admission_run else execute_operation(operation, sha, config)
             except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
                 result = {"ok": False, "status": "RELEASE_CONTROLLER_EXCEPTION",
                           "errorType": type(error).__name__}
+            # Premerge has its own exact post-execution authorization and cleanup proof.
+            if attempted and operation != PREMERGE_OPERATION:
+                result = attach_post_dispatch_authorization(result, config, operation, sha)
+            state = "review_required" if result.get("authorizationReviewRequired") else ("succeeded" if result.get("ok") else "failed")
             record(run_id, {"runId": run_id, "operation": operation, "sha": sha,
-                            "state": "succeeded" if result.get("ok") else "failed",
+                            "state": state,
                             "finishedAt": time.time(), "result": result})
     except (OSError, RuntimeError, BlockingIOError) as error:
         try:

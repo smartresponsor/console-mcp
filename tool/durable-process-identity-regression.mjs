@@ -1,0 +1,83 @@
+import assert from "node:assert/strict";
+import {mkdtemp,mkdir,readFile,writeFile,readdir,rm,utimes} from "node:fs/promises";
+import {spawn} from "node:child_process";
+import {once} from "node:events";
+import os from "node:os";
+import path from "node:path";
+import {randomUUID} from "node:crypto";
+import {captureProcessIdentity,observeProcessIdentity,classifyProcessSnapshot} from "../dist/Infrastructure/Process/ProcessIdentity.js";
+import {startAsyncCommandRun,getAsyncCommandRunStatus,stopAsyncCommandRun} from "../dist/Infrastructure/Process/AsyncCommandRun.js";
+const root=await mkdtemp(path.join(os.tmpdir(),"cmcp-durable-identity-"));
+const delay=ms=>new Promise(r=>setTimeout(r,ms));
+const read=p=>readFile(p,"utf8").then(JSON.parse);
+const write=(p,s)=>writeFile(p,JSON.stringify(s));
+const runRoot=path.join(root,".console-mcp","command-run");
+const leaseRoot=path.join(root,".console-mcp","command-run-lease");
+const slots=path.join(root,"var","run","runtime-capacity-heavy");
+const input={workspacePath:root,command:process.execPath,args:["-e","setTimeout(()=>console.log('fixture'),200)"],timeoutMs:5000,kind:"durable-fixture",dedupe:{operationKey:"fixture",repositoryFingerprint:"fixture"}};
+async function done(id){for(let i=0;i<200;i++){const s=await getAsyncCommandRunStatus(root,id);if(!["running","stopping"].includes(s.status))return s;await delay(25);}throw Error("fixture timeout");}
+let child;
+try{
+ if(process.platform==="linux"){
+  child=spawn(process.execPath,["-e","setTimeout(()=>{},10000)"],{stdio:"ignore"});await once(child,"spawn");
+  const native=await captureProcessIdentity(child.pid);
+  const stat=await readFile("/proc/"+child.pid+"/stat","utf8");
+  const ticks=stat.slice(stat.lastIndexOf(")")+2).trim().split(/\s+/)[19];
+  const id=native??{platform:"linux",pid:child.pid,bootId:randomUUID(),pidNamespace:"pid:[0]",startTicks:ticks};
+  const ctx={bootId:id.bootId,pidNamespace:id.pidNamespace};
+  assert.equal(classifyProcessSnapshot(id,ctx,{startTicks:ticks,state:"S"}),"alive");
+  assert.equal(classifyProcessSnapshot(id,ctx,{startTicks:String(BigInt(ticks)+1n),state:"S"}),"reused");
+  assert.equal(classifyProcessSnapshot(id,ctx,{startTicks:ticks,state:"Z"}),"exited");
+  assert.equal(classifyProcessSnapshot(id,ctx,null),"absent");
+  assert.equal(classifyProcessSnapshot(id,{...ctx,bootId:randomUUID()},null),"unknown");
+  console.log("NATIVE_BOOT_BOUND_WITNESS="+(native?"AVAILABLE":"BLOCKED"));
+  assert.equal(await observeProcessIdentity(child.pid,id),native?"alive":"unknown");
+  assert.equal(await observeProcessIdentity(child.pid,{...id,startTicks:String(BigInt(id.startTicks)+1n)}),native?"reused":"unknown");
+  assert.equal(await observeProcessIdentity(child.pid,{...id,bootId:randomUUID()}),"unknown");
+  assert.equal(await observeProcessIdentity(child.pid,{...id,pidNamespace:"pid:[0]"}),"unknown");
+  assert.equal(await observeProcessIdentity(child.pid,null),"unknown");
+  const seed=await startAsyncCommandRun(input);assert.equal((await done(seed.run_id)).status,"succeeded");
+  const statePath=path.join(runRoot,seed.run_id,"state.json"),state=await read(statePath);
+  if(native)assert.ok(state.processIdentity);else assert.equal(state.processIdentity,null);
+  const lease=(await readdir(leaseRoot)).find(n=>n.endsWith(".json"));assert.ok(lease);
+  const leasePath=path.join(leaseRoot,lease);
+  const recovered={...state,status:"running",finishedAt:null,exitCode:null,stopReason:null,pid:child.pid,processIdentity:{...id,startTicks:String(BigInt(id.startTicks)+1n)},deadlineAt:new Date(Date.now()-1000).toISOString()};
+  await write(statePath,recovered);
+  const before=await readFile(statePath),leaseBefore=await readFile(leasePath);
+  const status=await getAsyncCommandRunStatus(root,seed.run_id);
+  assert.equal(status.status,"running");assert.equal(status.ok,false);assert.equal(status.recovery_required,true);assert.equal(status.process_identity_status,native?"reused":"unknown");
+  const stop=await stopAsyncCommandRun(root,seed.run_id,true);assert.equal(stop.recovery_required,true);assert.equal(child.exitCode,null);
+  await assert.rejects(()=>startAsyncCommandRun(input),/ASYNC_COMMAND_RECOVERY_REQUIRED/);
+  assert.deepEqual(await readFile(statePath),before);assert.deepEqual(await readFile(leasePath),leaseBefore);
+  await write(statePath,{...recovered,processIdentity:id});
+  const expired=await getAsyncCommandRunStatus(root,seed.run_id);assert.equal(expired.recovery_required,true);assert.equal(expired.process_identity_status,native?"alive":"unknown");assert.equal(child.exitCode,null);
+  const exited=once(child,"exit");child.kill();await exited;
+  assert.equal(await observeProcessIdentity(id.pid,id),native?"absent":"unknown");
+  const missing=await getAsyncCommandRunStatus(root,seed.run_id);assert.equal(missing.recovery_required,true);assert.equal(missing.process_identity_status,native?"absent":"unknown");
+  await write(statePath,{...recovered,processIdentity:null});
+  assert.equal((await getAsyncCommandRunStatus(root,seed.run_id)).process_identity_status,"unknown");
+ }
+ const other={...input,kind:"lock-fixture",dedupe:{operationKey:"lock",repositoryFingerprint:"fixture"}};
+ const first=await startAsyncCommandRun(other);await done(first.run_id);
+ const leaseFiles=await readdir(leaseRoot);
+ const l=leaseFiles.find(n=>n===first.dedupe_operation_hash+".json");assert.ok(l);
+ const lock=path.join(leaseRoot,l+".lock");await write(lock,{token:"foreign-lock",pid:process.pid});
+ await utimes(lock,new Date(0),new Date(0));
+ const lockBytes=await readFile(lock);
+ await assert.rejects(()=>startAsyncCommandRun(other),/ASYNC_COMMAND_DEDUPE_LOCK_RECOVERY_REQUIRED/);
+ assert.deepEqual(await readFile(lock),lockBytes);
+ await mkdir(slots,{recursive:true});const slot=path.join(slots,"slot-0.lock");
+ await writeFile(slot,"malformed");
+ const held=await startAsyncCommandRun({...input,dedupe:undefined,capacity:{class:"heavy",rootPath:root,limit:1}});
+ assert.equal(held.status,"ASYNC_COMMAND_WAITING_HEAVY_CAPACITY");assert.equal(held.starts_process,false);assert.equal(await readFile(slot,"utf8"),"malformed");
+ await write(slot,{lease_id:"orphan",owner_pid:2147483647});
+ const orphan=await startAsyncCommandRun({...input,dedupe:undefined,capacity:{class:"heavy",rootPath:root,limit:1}});
+ assert.equal(orphan.starts_process,false);assert.equal((await read(slot)).lease_id,"orphan");
+ const live=await startAsyncCommandRun({...input,dedupe:undefined,args:["-e","setTimeout(()=>{},5000)"]});
+ const stopped=await stopAsyncCommandRun(root,live.run_id,true);
+ assert.equal(stopped.status,"stopped");assert.equal(stopped.stop_reason,"requested");
+ console.log("DURABLE_PROCESS_IDENTITY_PASS identity mismatch, foreign context, missing legacy witness, no recovered signal, no replay, lock preservation, orphan capacity hold, local close-confirmed stop");
+}finally{
+ if(child&&child.exitCode===null&&child.signalCode===null){const p=once(child,"exit");child.kill();await p;}
+ await rm(root,{recursive:true,force:true});
+}

@@ -1,15 +1,17 @@
 #!/usr/bin/python3
-import http.client,json,os,runpy,secrets,socket,subprocess,tempfile,time
+import argparse,http.client,json,os,runpy,secrets,socket,subprocess,tempfile,time
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
-BROWSING=Path('/home/alex/smartresponse/mcp/looping/.worktrees/browsing-lease-reconcile-20261127')
+parser=argparse.ArgumentParser(description='Isolated status-only worker protocol fixture')
+parser.add_argument('--browsing-root',required=True,type=Path)
+BROWSING=parser.parse_args().browsing_root.resolve(strict=True)
 M=runpy.run_path(str(ROOT/'ops/ubuntu/deployment/browsing-pair-live-witness.py'))
 def require(ok,msg):
     if not ok:raise RuntimeError(msg)
 with tempfile.TemporaryDirectory(prefix='browsing-express-status-') as tmp:
     with socket.socket() as s:
         s.bind(('127.0.0.1',0));port=s.getsockname()[1]
-    require(port>=1024 and port not in (3333,3334,3335,8791,8793,8795,9223,9224,9230),'UNSAFE_FIXTURE_PORT')
+    require(port>=1024 and port not in (3333,3334,3335,8791,8793,8795,8797,9222,9223,9224,9230,53446,53447),'UNSAFE_FIXTURE_PORT')
     token=secrets.token_hex(32);drain=secrets.token_hex(32)
     env=dict(PATH='/usr/bin:/bin',HOME=tmp,PORT=str(port),BROWSER_MCP_WORKER_PORT=str(port),
              BROWSER_MCP_CONSOLE_ROOT=str(ROOT),BROWSER_MCP_REMOTE_DEBUGGING_PORT='9223',
@@ -18,12 +20,16 @@ with tempfile.TemporaryDirectory(prefix='browsing-express-status-') as tmp:
              BROWSER_MCP_WORKER_DRAIN_TOKEN=drain,CONSOLE_MCP_VISIBLE_OS_LEASES='required',
              CONSOLE_MCP_VISIBLE_LEASE_ROOT=tmp+'/lease')
     Path(tmp+'/lease').mkdir(mode=0o700)
+    # Keep the real 9223 policy mode, but never allow this fixture worker
+    # to initiate any Node socket connection, including to production CDP.
+    preload=Path(tmp)/'deny-outbound.cjs';attempt=Path(tmp)/'outbound-attempt'
+    preload.write_text("const net=require('node:net');const fs=require('node:fs');net.Socket.prototype.connect=function(){fs.appendFileSync("+json.dumps(str(attempt))+",'attempt');throw new Error('FIXTURE_OUTBOUND_DENIED');};")
     with open(tmp+'/worker.log','wb') as log:
-        p=subprocess.Popen(['/usr/bin/node',str(BROWSING/'playwright-worker/src/worker.js')],cwd=tmp,env=env,stdin=subprocess.DEVNULL,stdout=log,stderr=log)
+        p=subprocess.Popen(['/usr/bin/node','--require',str(preload),str(BROWSING/'playwright-worker/src/worker.js')],cwd=tmp,env=env,stdin=subprocess.DEVNULL,stdout=log,stderr=log)
         try:
             deadline=time.monotonic()+10
             while True:
-                require(p.poll() is None,'EXPRESS_WORKER_EXIT')
+                require(p.poll() is None,'EXPRESS_WORKER_EXIT:'+Path(tmp+'/worker.log').read_text()[-2000:])
                 try:
                     # Verify the listener belongs to the exact fixture process.
                     require(M['listener_pid'](port)==p.pid,'EXPRESS_WORKER_PORT_COLLISION')
@@ -48,6 +54,7 @@ with tempfile.TemporaryDirectory(prefix='browsing-express-status-') as tmp:
             require(second['drained'] is True and second['activeOperations']==0,'EXPRESS_DRAIN_WITNESS')
             require(control('/worker-resume')['draining'] is False,'EXPRESS_RESUME')
             require(M['worker_protocol'](token,drain,port)['draining'] is False,'EXPRESS_RESUME_WITNESS')
+            require(not attempt.exists(),'EXPRESS_FIXTURE_OUTBOUND_ATTEMPT')
             print('BROWSING_EXPRESS_STATUS_PROTOCOL_PASS (isolated process; no CDP operations)')
         finally:
             if p.poll() is None:

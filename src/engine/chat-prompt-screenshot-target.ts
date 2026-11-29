@@ -8,27 +8,30 @@ type Rpc = {
   close(): void;
 };
 
-// The capture budget is shared by all commands; only owned-context disposal
-// and its verification may consume the separate cleanup reserve.
-const CAPTURE_BUDGET_MS = 45_000;
-const CLEANUP_RESERVE_MS = 15_000;
-const cleanupCommand = (method: string) =>
-  method === "Target.disposeBrowserContext" || method === "Target.getBrowserContexts";
-function createBudget(now: () => number) {
+// One monotonic deadline begins before screenshot admission. Only cleanup and
+// final read-only verification may consume the separate reserve.
+export type ScreenshotBudget = (cleanup?: boolean) => number;
+const deadlineError = () => new Error("CHAT_PROMPT_SCREENSHOT_DEADLINE_EXCEEDED");
+export function createChatPromptScreenshotBudget(now = () => performance.now()): ScreenshotBudget {
   const start = now();
   return (cleanup = false) => {
-    const remaining = Math.floor(start + CAPTURE_BUDGET_MS + (cleanup ? CLEANUP_RESERVE_MS : 0) - now());
-    if (remaining <= 0) throw new Error("CHAT_PROMPT_SCREENSHOT_DEADLINE_EXCEEDED");
+    const remaining = Math.floor(start + 45_000 + (cleanup ? 15_000 : 0) - now());
+    if (!Number.isFinite(remaining) || remaining <= 0) throw deadlineError();
     return remaining;
   };
 }
-type Budget = ReturnType<typeof createBudget>;
+
+// Only owned-context disposal and its verification use the cleanup reserve.
+const cleanupCommand = (method: string) =>
+  method === "Target.disposeBrowserContext" || method === "Target.getBrowserContexts";
+type Budget = ScreenshotBudget;
 
 // One persistent connection is necessary for session-scoped emulation.
-function connectBrowser(anchor: VisibleSessionEvidence, budget: Budget): Rpc {
+function connectBrowser(anchor: VisibleSessionEvidence, budget: Budget, cleanup = false): Rpc {
   if (anchor.endpoint !== "http://127.0.0.1:9223" || !anchor.browserInstance ||
       !/^\/devtools\/browser\/[a-f0-9-]+$/i.test(anchor.browserInstance))
     throw new Error("CHAT_PROMPT_SCREENSHOT_BROWSER_IDENTITY_INVALID");
+  const connectTimeout = Math.min(3000, budget(cleanup));
   const socket = new WebSocket("ws://127.0.0.1:9223" + anchor.browserInstance);
   let id = 0;
   let closed = false;
@@ -36,7 +39,7 @@ function connectBrowser(anchor: VisibleSessionEvidence, budget: Budget): Rpc {
   let rejectOpen: (e: Error) => void = () => {};
   const ready = new Promise<void>((resolve, reject) => {
     rejectOpen = reject;
-    const timer = setTimeout(() => reject(new Error("CHAT_PROMPT_SCREENSHOT_CDP_CONNECT_TIMEOUT")), Math.min(3000, budget()));
+    const timer = setTimeout(() => reject(new Error("CHAT_PROMPT_SCREENSHOT_CDP_CONNECT_TIMEOUT")), connectTimeout);
     socket.addEventListener("open", () => { clearTimeout(timer); resolve(); }, { once: true });
     socket.addEventListener("error", () => { clearTimeout(timer); reject(new Error("CHAT_PROMPT_SCREENSHOT_CDP_CONNECT_FAILED")); }, { once: true });
     socket.addEventListener("close", () => { clearTimeout(timer); reject(new Error("CHAT_PROMPT_SCREENSHOT_CDP_CLOSED")); }, { once: true });
@@ -100,14 +103,14 @@ const OBSERVE = `(() => {
 
 export async function acquireChatPromptScreenshotTarget(
   anchor: VisibleSessionEvidence,
-  verifyAnchor: () => Promise<void>,
-  connect: (anchor: VisibleSessionEvidence, budget: Budget) => Rpc = connectBrowser,
+  verifyAnchor: (cleanup?: boolean) => Promise<void>,
+  connect: (anchor: VisibleSessionEvidence, budget: Budget, cleanup?: boolean) => Rpc = connectBrowser,
   now: () => number = () => performance.now(),
+  budget: ScreenshotBudget = createChatPromptScreenshotBudget(now),
 ) {
-  const budget = createBudget(now);
   const verifyWithinBudget = async (cleanup = false) => {
     budget(cleanup);
-    await verifyAnchor();
+    await verifyAnchor(cleanup);
     budget(cleanup);
   };
   await verifyWithinBudget();
@@ -117,6 +120,7 @@ export async function acquireChatPromptScreenshotTarget(
     return rpc.call(method, params, session);
   };
   let contextId: string | undefined;
+  let createIssued = false;
   let targetId: string | undefined;
   let sessionId: string | undefined;
   let fingerprint: string | undefined;
@@ -128,11 +132,42 @@ export async function acquireChatPromptScreenshotTarget(
       if (contextId) {
         // Dispose only the context issued to this exact browser WebSocket,
         // even if the separate anchor proof was lost during the operation.
-        await call("Target.disposeBrowserContext", { browserContextId: contextId });
-        const remaining = await call("Target.getBrowserContexts");
-        if (!Array.isArray(remaining?.browserContextIds) || remaining.browserContextIds.includes(contextId))
-          throw new Error("CHAT_PROMPT_SCREENSHOT_DISPOSAL_UNVERIFIED");
+        try {
+          await call("Target.disposeBrowserContext", { browserContextId: contextId });
+          const remaining = await call("Target.getBrowserContexts");
+          if (!Array.isArray(remaining?.browserContextIds) || remaining.browserContextIds.includes(contextId))
+            throw new Error("CHAT_PROMPT_SCREENSHOT_DISPOSAL_UNVERIFIED");
+        } catch (error) {
+          // The original connection may have disappeared, and disposeOnDetach
+          // is only a fallback. Witness the same browser before reconnecting.
+          // Never infer ownership from a context-list difference.
+          rpc.close();
+          try {
+            await verifyWithinBudget(true);
+            const witness = connect(anchor, budget, true);
+            try {
+              budget(true);
+              const list = await witness.call("Target.getBrowserContexts");
+              if (!Array.isArray(list?.browserContextIds)) throw new Error("invalid context inventory");
+              if (list.browserContextIds.includes(contextId)) {
+                budget(true);
+                await witness.call("Target.disposeBrowserContext", { browserContextId: contextId });
+              }
+              budget(true);
+              const remaining = await witness.call("Target.getBrowserContexts");
+              if (!Array.isArray(remaining?.browserContextIds) || remaining.browserContextIds.includes(contextId))
+                throw new Error("context remains");
+              await verifyWithinBudget(true);
+            } finally { witness.close(); }
+          } catch { throw new Error("CHAT_PROMPT_SCREENSHOT_DISPOSAL_UNVERIFIED", { cause: error }); }
+          // Even successful recovery does not authorize image publication.
+          throw new Error("CHAT_PROMPT_SCREENSHOT_DISCONNECT_RECOVERED", { cause: error });
+        }
         await verifyWithinBudget(true);
+      } else if (createIssued) {
+        // A create command without a receipt has an unknown outcome. Do not
+        // dispose arbitrary contexts or assert that detach has cleaned it.
+        throw new Error("CHAT_PROMPT_SCREENSHOT_CONTEXT_CREATION_UNVERIFIED");
       }
     } finally { rpc.close(); }
   };
@@ -147,6 +182,8 @@ export async function acquireChatPromptScreenshotTarget(
   try {
     // An anonymous context prevents capture from accessing existing private tabs.
     // disposeOnDetach is a cleanup fallback if the transport disappears.
+    budget();
+    createIssued = true;
     const context = await call("Target.createBrowserContext", { disposeOnDetach: true });
     if (typeof context?.browserContextId !== "string" || !context.browserContextId)
       throw new Error("CHAT_PROMPT_SCREENSHOT_CONTEXT_UNAVAILABLE");
@@ -175,8 +212,11 @@ export async function acquireChatPromptScreenshotTarget(
           if (value?.url && value.url !== expectedUrl && value.url !== "about:blank")
             throw new Error("CHAT_PROMPT_SCREENSHOT_TARGET_UNVERIFIED");
           if (value?.url === expectedUrl && value.ready === true && value.candidateCount === 1 &&
+              !["user", "assistant"].includes(value.role))
+            throw new Error("CHAT_PROMPT_SCREENSHOT_TARGET_UNVERIFIED");
+          if (value?.url === expectedUrl && value.ready === true && value.candidateCount === 1 &&
               typeof value.content === "string" && value.content.length > 0 && value.content.length <= 2 * 1024 * 1024 && value.bounds) {
-            const current = createHash("sha256").update(value.content).update(JSON.stringify(value.bounds)).digest("hex");
+            const current = createHash("sha256").update(value.role).update(value.content).update(JSON.stringify(value.bounds)).digest("hex");
             if (previous === current) {
               if (fingerprint && fingerprint !== current) throw new Error("CHAT_PROMPT_SCREENSHOT_TARGET_CHANGED");
               fingerprint = current;

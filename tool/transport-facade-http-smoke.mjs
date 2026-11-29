@@ -87,7 +87,8 @@ const serverEnv = {
   CONSOLE_MCP_WORKSPACE_ROOT: transcriptDir,
   CONSOLE_MCP_HOST: "127.0.0.1",
   CONSOLE_MCP_PORT: String(consolePort),
-  CONSOLE_MCP_MANAGED_RUNTIME: "watchdog-session-relay",
+  CONSOLE_MCP_MANAGED_RUNTIME: "smoke-test",
+  CONSOLE_MCP_RELEASE_PROBE: "1",
   CONSOLE_MCP_BEARER_TOKEN: "",
 };
 
@@ -142,9 +143,12 @@ try {
 
   const tools = await client.listTools();
 
+  assert(isAdmissionDenied(new Error('Streamable HTTP error: Error POSTing to endpoint: {"jsonrpc":"2.0","error":{"code":-32003,"message":"Insufficient OAuth scope or tool admission."},"id":2}')), "typed admission denial recognized");
+  assert(!isAdmissionDenied(new Error('Streamable HTTP error: Error POSTing to endpoint: {"jsonrpc":"2.0","error":{"code":-32603,"message":"Insufficient OAuth scope or tool admission."},"id":2}')), "unrelated internal error is not admission denial");
+  assert(!isAdmissionDenied(new Error("connection reset")), "network failure is not admission denial");
   const forbidden = await client.callTool({ name: "read_.system.console.describe", arguments: {} }).then(
     (result) => ({ denied: result.isError === true || /not found|unknown tool|not registered/i.test(JSON.stringify(result)), response: JSON.stringify(result).slice(0,1000) }),
-    (error) => ({ denied: /not found|unknown tool|not registered/i.test(String(error)), error: String(error).slice(0,600) }),
+    (error) => ({ denied: isAdmissionDenied(error), error: String(error).slice(0,600) }),
   );
   assert(forbidden.denied, `non-transport tool denied: ${JSON.stringify(forbidden)}`);
 
@@ -177,8 +181,7 @@ try {
   ].sort();
   const excludedFacadeNames = [
     "write.transport.json.artifact",
-    "write.repo.git.worktree.create",
-    "read_.repo.git.worktree.list",
+    ...REPO_FACADE_TOOL_NAMES,
     ...releaseExpected,
   ];
   for (const name of excludedFacadeNames) {
@@ -193,7 +196,7 @@ try {
   assert(JSON.stringify(releaseTools.tools.map((tool) => tool.name).sort()) === JSON.stringify(releaseExpected), "release facade exact five tools");
   const forbiddenRelease = await releaseClient.callTool({ name: "read_.system.console.describe", arguments: {} }).then(
     (result) => result.isError === true || /not found|unknown tool|not registered/i.test(JSON.stringify(result)),
-    (error) => /not found|unknown tool|not registered/i.test(String(error)),
+    (error) => isAdmissionDenied(error),
   );
   assert(forbiddenRelease, "release facade denies unrelated tools/call");
   await releaseTransport.close();
@@ -225,7 +228,7 @@ try {
   assert(repoTools.tools.find((tool) => tool.name === "read_.repo.git.worktree.list")?._meta?.securitySchemes?.[0]?.scopes?.includes("console:read"), "canonical read tool metadata retained; facade endpoint separately enforces write scope");
   const forbiddenRepo = await repoClient.callTool({ name: "read_.system.console.describe", arguments: {} }).then(
     (result) => result.isError === true || /not found|unknown tool|not registered/i.test(JSON.stringify(result)),
-    (error) => /not found|unknown tool|not registered/i.test(String(error)),
+    (error) => isAdmissionDenied(error),
   );
   assert(forbiddenRepo, "non-repo tool denied");
   await repoTransport.close();
@@ -305,6 +308,14 @@ try {
       body: JSON.stringify({ jsonrpc: "2.0", id: 5, method: "tools/list", params: {} }),
     });
     assert(disabledCanonicalResponse.status === 200, "disabled facades leave canonical route operational");
+    const disabledMainTransport = new StreamableHTTPClientTransport(new URL(disabledOrigin + "/mcp"), { requestInit: { headers: { Authorization: "Bearer " + disabledToken } } });
+    const disabledMainClient = new Client({name:"disabled-facade-ownership",version:"1.0.0"});
+    try {
+      await disabledMainClient.connect(disabledMainTransport);
+      const names = new Set((await disabledMainClient.listTools()).tools.map(t => t.name));
+      assert(names.has("read_.system.console.describe"), "main describe retained");
+      for (const name of excludedFacadeNames) assert(!names.has(name), "disabled facade-owned tool leaked: " + name);
+    } finally { await disabledMainTransport.close(); await disabledMainClient.close?.(); }
     if (process.platform === "linux") {
       for (const route of ["/mcp", "/mcp/repo"]) {
         const t = new StreamableHTTPClientTransport(new URL(disabledOrigin + route), { requestInit: { headers: { Authorization: `Bearer ${disabledToken}` } } });
@@ -313,7 +324,7 @@ try {
           await c.connect(t);
           const listed = await c.listTools();
           assert(!listed.tools.some(tool => OWNER_REPO_FACADE_TOOL_NAMES.includes(tool.name)), "owner capabilities absent from " + route);
-          const denied = await c.callTool({name:"write.repo.workspace.create",arguments:{repositoryName:"must-not-run",initializeGit:true}}).then(r=>r.isError === true || /not found|unknown tool|not registered/i.test(JSON.stringify(r)),e=>/not found|unknown tool|not registered/i.test(String(e)));
+          const denied = await c.callTool({name:"write.repo.workspace.create",arguments:{repositoryName:"must-not-run",initializeGit:true}}).then(r=>r.isError === true || /not found|unknown tool|not registered/i.test(JSON.stringify(r)),e=>isAdmissionDenied(e));
           assert(denied,"owner capability call denied on " + route);
         } finally { await t.close(); await c.close?.(); }
       }
@@ -342,6 +353,22 @@ try {
     await once(server, "exit").catch(() => undefined);
   }
   await rm(transcriptDir, { recursive: true, force: true });
+}
+
+function isAdmissionDenied(error) {
+  const text = String(error);
+  const prefix = "Error POSTing to endpoint: ";
+  const start = text.indexOf(prefix);
+  if (start < 0) return /not found|unknown tool|not registered/i.test(text);
+  try {
+    const body = JSON.parse(text.slice(start + prefix.length));
+    return body.jsonrpc === "2.0" && body.error?.code === -32003
+      && body.error?.message === "Insufficient OAuth scope or tool admission."
+      && (typeof body.id === "number" || typeof body.id === "string")
+      && !("result" in body);
+  } catch {
+    return false;
+  }
 }
 
 function assert(condition, label) {
@@ -381,16 +408,15 @@ async function waitForMetadata(url) {
 }
 
 async function getFreePort() {
-  const server = createServer();
-  await listen(server, 0);
-  const address = server.address();
-  const port = typeof address === "object" && address ? address.port : null;
-  await closeServer(server);
-  if (!port) {
-    throw new Error("Unable to allocate a free port.");
+  for (let attempt = 0; attempt < 40; attempt++) {
+    const server = createServer();
+    const port = 49152 + Math.floor(Math.random() * 16384);
+    try { await listen(server, port); }
+    catch (error) { if (error?.code === "EADDRINUSE") continue; throw error; }
+    await closeServer(server);
+    return port;
   }
-
-  return port;
+  throw new Error("Unable to allocate an isolated high loopback port.");
 }
 
 function listen(server, port) {

@@ -21,7 +21,17 @@ export async function assertVisibleWorkerContract(worker) {
     ts.isObjectLiteralExpression(proof) && proof.properties.length === 2 &&
     ts.isSpreadAssignment(proof.properties[0]) && proof.properties[0].expression.getText(ast) === 'before' &&
     ts.isShorthandPropertyAssignment(proof.properties[1]) && proof.properties[1].name.text === 'preserveActiveTarget');
-  assert.ok(forwardsProof, 'Forward the complete native proof, optionally preserving the active target');
+  // P0 request state owns release and response completion as well as proof.
+  // Admit only the exact reviewed const initializer, with no proof overrides.
+  const block=contextCalls[0].parent.parent;
+  const declarations=block&&ts.isBlock(block)?block.statements.flatMap(statement=>
+    ts.isVariableStatement(statement)&&((statement.declarationList.flags&ts.NodeFlags.Const)!==0)
+      ?Array.from(statement.declarationList.declarations):[]):[];
+  const stateDecl=declarations.find(d=>ts.isIdentifier(d.name)&&d.name.text==="state");
+  const stateProperties=stateDecl?.initializer&&ts.isObjectLiteralExpression(stateDecl.initializer)?stateDecl.initializer.properties:[];
+  const forwardsState=proof&&ts.isIdentifier(proof)&&proof.text==="state"&&stateDecl.pos<contextCalls[0].pos&&
+    stateProperties.map(p=>p.getText(ast)).join("|")==="...before|preserveActiveTarget|release|responsePending: false|send|responseBody: null";
+  assert.ok(forwardsProof||forwardsState, 'Forward the complete native proof with the reviewed P0 request state');
   assert.equal(next?.getText(ast), 'next', 'Continue within the verified async context');
   const source = declaration.getText(ast);
   async function scenario({ external = true, guard = { ok: true, evidence: { targetId: 'verified' } }, attachFails = false, stale = false } = {}) {

@@ -6,7 +6,7 @@ import { z } from "zod";
 import type { ConsoleAuthConfig } from "../Security/Auth/ConsoleAuth.js";
 import type { ConsolePolicy } from "../Policy/ConsolePolicy.js";
 import { assertAllowedRoot } from "../Policy/PathGuard.js";
-import { assertNotWorkspaceUmbrellaRoot } from "../service/code-memory-scope.js";
+import { assertNotWorkspaceUmbrellaRoot } from "../Application/CodeMemory/CodeMemoryScope.js";
 import { runSupervisedCommand } from "../Infrastructure/Process/SupervisedCommand.js";
 import { admitNewOwnerRepository, assertPrivateGitDirectory, isOwnerManagedGitPath } from "../Infrastructure/Process/GitOwnershipContract.js";
 import { assertOwnerRepositoryMutationRoot } from "../Infrastructure/Process/RepositoryMutationContract.js";
@@ -55,6 +55,14 @@ export function registerGitWorktreeTools(server: McpServer, policy: ConsolePolic
   );
 }
 
+export function inspectCreatedWorktreeOwnership(destination: string): { ok: boolean; ownerUid: number | null; executorUid: number | null; verified: boolean } {
+  const st=lstatSync(destination);
+  if(!st.isDirectory()||st.isSymbolicLink())return {ok:false,ownerUid:null,executorUid:null,verified:false};
+  if(process.platform==="win32"||typeof process.geteuid!=="function")return {ok:true,ownerUid:null,executorUid:null,verified:false};
+  const executorUid=process.geteuid();
+  return {ok:st.uid===executorUid,ownerUid:st.uid,executorUid,verified:st.uid===executorUid};
+}
+
 export async function createGitWorktree(policy: ConsolePolicy, input: { workspacePath: string; worktreePath: string; branchName: string; startPoint: string; confirmCreate: boolean }): Promise<Record<string, unknown>> {
   const source = assertAllowedRoot(input.workspacePath, policy.allowedRoots);
   assertNotWorkspaceUmbrellaRoot(policy, source, "git.worktree.create");
@@ -84,6 +92,10 @@ export async function createGitWorktree(policy: ConsolePolicy, input: { workspac
   } else await mkdir(path.dirname(destination), { recursive: true });
   const created = await runSupervisedCommand(repoRoot, "git", ["worktree", "add", "-b", input.branchName, destination, commit], 120000, 4 * 1024 * 1024);
   if (!created.ok) return { ok: false, status: "GIT_WORKTREE_CREATE_FAILED", ...plan, exitCode: created.exitCode, stderr: created.stderr };
+  let destinationOwnership;
+  try { destinationOwnership=inspectCreatedWorktreeOwnership(destination); }
+  catch { return {ok:false,status:"GIT_WORKTREE_POSTCONDITION_FAILED",...plan,destinationOwnership:null}; }
+  if (!destinationOwnership.ok) return {ok:false,status:"GIT_WORKTREE_OWNER_UID_MISMATCH",...plan,destinationOwnership};
   const [head, branch, status, marker] = await Promise.all([
     runSupervisedCommand(destination, "git", ["rev-parse", "HEAD"], 15000, 1024 * 1024),
     runSupervisedCommand(destination, "git", ["branch", "--show-current"], 15000, 1024 * 1024),
@@ -100,7 +112,7 @@ export async function createGitWorktree(policy: ConsolePolicy, input: { workspac
     } catch { nativeOwnerVerified = false; }
   }
   const verified = head.ok && head.stdout.trim() === commit && branch.ok && branch.stdout.trim() === input.branchName && status.ok && status.stdout.trim() === "" && marker !== null && nativeOwnerVerified;
-  return { ok: verified, status: verified ? "GIT_WORKTREE_CREATED" : "GIT_WORKTREE_POSTCONDITION_FAILED", ...plan, actualHead: head.ok ? head.stdout.trim() : null, actualBranch: branch.ok ? branch.stdout.trim() : null, clean: status.ok ? status.stdout.trim() === "" : false, gitMetadataResolved: marker !== null, nativeOwnerVerified };
+  return { ok: verified, status: verified ? "GIT_WORKTREE_CREATED" : "GIT_WORKTREE_POSTCONDITION_FAILED", ...plan, actualHead: head.ok ? head.stdout.trim() : null, actualBranch: branch.ok ? branch.stdout.trim() : null, clean: status.ok ? status.stdout.trim() === "" : false, gitMetadataResolved: marker !== null, nativeOwnerVerified, destinationOwnership };
 }
 async function canonicalWorktreePlacementRoot(policy: ConsolePolicy, repoRoot: string): Promise<string> {
   if (!isOwnerManagedGitPath(repoRoot)) return path.dirname(repoRoot);

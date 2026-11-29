@@ -63,6 +63,9 @@ function createPowerShellCapabilityCache(): { get: () => PowerShellCapability } 
   let refreshInFlight: Promise<void> | null = null;
 
   const refreshIfNeeded = (): void => {
+    // Health is exempt from runtime ingress closure. It must not start
+    // background execution in the managed runtime (including check units).
+    if (process.platform==="linux" && (["systemd","smoke-test"].includes(process.env.CONSOLE_MCP_MANAGED_RUNTIME?.trim()??"") || process.env.CONSOLE_MCP_DEPLOYMENT_ADMISSION==="required")) return;
     if (refreshInFlight) return;
     const now = Date.now();
     const refreshIntervalMs = cached.available ? availableRefreshIntervalMs : unavailableRefreshIntervalMs;

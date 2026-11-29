@@ -1,11 +1,12 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { inspectReadOnlyMerge } from "./git-merge-review.js";
 import type { ConsoleAuthConfig } from "../Security/Auth/ConsoleAuth.js";
 import { runSupervisedCommand } from "../Infrastructure/Process/SupervisedCommand.js";
 import { observeOwnerGitEvidence } from "../Infrastructure/Process/OwnerGitEvidence.js";
 import { assertAllowedRoot } from "../Policy/PathGuard.js";
 import type { ConsolePolicy } from "../Policy/ConsolePolicy.js";
-import { buildWorkspaceUmbrellaWarning, isWorkspaceUmbrellaRoot } from "../service/code-memory-scope.js";
+import { buildWorkspaceUmbrellaWarning, isWorkspaceUmbrellaRoot } from "../Application/CodeMemory/CodeMemoryScope.js";
 
 import { buildConsoleToolRegistration, textResult } from "./common.js";
 
@@ -13,21 +14,22 @@ export function registerWorkspaceStatusTool(server: McpServer, policy: ConsolePo
   server.registerTool(
     "read_.repo.workspace.status",
     {
-      description: "Run approved git status commands in a workspace under the allowed root.",
-      inputSchema: z.object({ workspacePath: z.string().min(1), evidenceNonce: z.string().regex(/^[0-9a-f]{64}$/).optional() }).strict(),
+      description: "Read approved Git status, owner evidence, or an isolated built-in merge preview of an exact local commit. Preview does not scan the worktree or authorize merge.",
+      inputSchema: z.object({ workspacePath: z.string().min(1), evidenceNonce: z.string().regex(/^[0-9a-f]{64}$/).optional(), mergeWithSha: z.string().regex(/^[0-9a-f]{40}$/i).optional() }).strict(),
       ...buildConsoleToolRegistration(authConfig),
     },
-    async ({ workspacePath, evidenceNonce }) => {
+    async ({ workspacePath, evidenceNonce, mergeWithSha }) => {
+      if(evidenceNonce&&mergeWithSha)return textResult({ok:false,status:"GIT_OBSERVATION_MODE_CONFLICT",executionAuthorized:false});
       if (evidenceNonce) {
         try { return textResult(observeOwnerGitEvidence(policy,assertAllowedRoot(workspacePath,policy.allowedRoots),evidenceNonce)); }
         catch { return textResult({ok:false,status:"OWNER_GIT_OBSERVATION_UNAVAILABLE",executionAuthorized:false}); }
       }
-      return textResult(await getWorkspaceStatus(policy, workspacePath));
+      return textResult(await getWorkspaceStatus(policy, workspacePath, mergeWithSha));
     }
   );
 }
 
-export async function getWorkspaceStatus(policy: ConsolePolicy, workspacePath: string): Promise<Record<string, unknown>> {
+export async function getWorkspaceStatus(policy: ConsolePolicy, workspacePath: string, mergeWithSha?:string): Promise<Record<string, unknown>> {
   const cwd = assertAllowedRoot(workspacePath, policy.allowedRoots);
 
   if (isWorkspaceUmbrellaRoot(policy, cwd)) {
@@ -47,6 +49,15 @@ export async function getWorkspaceStatus(policy: ConsolePolicy, workspacePath: s
     };
   }
 
+  if(mergeWithSha){
+    try{
+      const review=await inspectReadOnlyMerge(policy,cwd,mergeWithSha);
+      return {ok:true,workspace_path:cwd,branch:review.branch,status_scan_performed:false,merge_review:review};
+    }catch(error){
+      const message=error instanceof Error?error.message:"";
+      return {ok:false,workspace_path:cwd,status: /^(?:MERGE_REVIEW_[A-Z_]+|GIT_OWNERSHIP_UNSAFE)$/.test(message)?message:"MERGE_REVIEW_FAILED",status_scan_performed:false,executionAuthorized:false};
+    }
+  }
   const results = await Promise.all([
     runSupervisedCommand(cwd, "git", ["status", "--short"], 15000, 1024 * 1024),
     runSupervisedCommand(cwd, "git", ["branch", "--show-current"], 15000, 1024 * 1024),

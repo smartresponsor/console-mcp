@@ -1,3 +1,6 @@
+import { assertDeploymentProducerSupported, deploymentAdmissionRequired, withDeploymentSharedAdmission } from "../Infrastructure/Process/DeploymentAdmission.js";
+import { assertEngineOwnedDirectory, durableEngineWrite, durableEngineAppend, readEngineRevision, acquireDurableEngineLock, releaseDurableEngineLock, syncEngineDirectory } from "./EngineDurablePublication.js";
+import { maintenanceReplayHeld, maintenanceReplayDenied, maintenanceReplayNewTaskSuffix } from "./maintenance-replay-hold.js";
 import { mkdir, open, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
 import crypto from "node:crypto";
 import { existsSync } from "node:fs";
@@ -229,6 +232,9 @@ export async function enqueueTask(
   explicitWorkspacePath?: string,
   options: { reuseActiveComponentWorkspace?: boolean; executionSpecificationHash?: string } = {},
 ): Promise<Record<string, unknown>> {
+  const replaySuffix = maintenanceReplayNewTaskSuffix();
+  assertDeploymentProducerSupported("engine_enqueue");
+  if (replaySuffix === null) return maintenanceReplayDenied();
   await ensureWriteRuntime(paths);
   const component = componentInput.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "");
   if (!component) return { ok: false, error: "component_required" };
@@ -251,6 +257,7 @@ export async function enqueueTask(
     if (options.reuseActiveComponentWorkspace === true && workspaceExists) {
       const existing = await findActiveEngineTaskByComponentWorkspace(paths, { component, workspacePath, executionSpecificationHash: options.executionSpecificationHash });
       if (existing && existing.dry_run === !live) {
+        if (typeof existing.task_id !== "string" || maintenanceReplayHeld(existing.task_id)) return maintenanceReplayDenied(typeof existing.task_id === "string" ? existing.task_id : undefined);
         return {
           ok: true,
           status: "ENGINE_TASK_REUSED_ACTIVE",
@@ -267,8 +274,9 @@ export async function enqueueTask(
       }
     }
   const now = new Date().toISOString();
-  const taskId = "engine-" + stamp() + "-" + component + "-" + crypto.randomBytes(3).toString("hex");
+  const taskId = "engine-" + stamp() + "-" + component + "-" + crypto.randomBytes(3).toString("hex") + replaySuffix;
   const initialGit = workspaceExists ? await captureInitialGitState(workspacePath) : { head: null, statusHash: null, worktreeFingerprint: null };
+  if (maintenanceReplayNewTaskSuffix() !== replaySuffix || maintenanceReplayHeld(taskId)) return maintenanceReplayDenied(taskId);
   const task: EngineTask = {
     task_id: taskId,
     source,
@@ -472,6 +480,7 @@ export function isEngineTaskPreSubmitReconfigurable(task: Record<string, unknown
 }
 
 export async function resetEngineTaskForPreSubmitReconfiguration(paths: EnginePaths, taskId: string): Promise<Record<string, unknown>> {
+  if (maintenanceReplayHeld(taskId)) return maintenanceReplayDenied(taskId);
   await ensureWriteRuntime(paths);
   const task = await readTask(paths, taskId);
   if (!task) return { ok: false, status: "ENGINE_PRE_SUBMIT_RECONFIGURATION_TASK_NOT_FOUND", task_id: taskId };
@@ -584,6 +593,7 @@ export async function getEngineStatus(paths: EnginePaths): Promise<Record<string
 }
 
 export async function setEngineManagementState(paths: EnginePaths, taskId: string, action: "pause" | "resume"): Promise<Record<string, unknown>> {
+  if (action === "resume" && maintenanceReplayHeld(taskId)) return maintenanceReplayDenied(taskId);
   await ensureWriteRuntime(paths);
   if (!/^engine-[a-zA-Z0-9-]+$/.test(taskId)) return { ok: false, status: "ENGINE_TASK_ID_INVALID" };
   const lockPath = path.join(paths.lockDir, taskId + ".management.lock");
@@ -621,8 +631,27 @@ export async function listEngineTask(paths: EnginePaths): Promise<Record<string,
 }
 
 export async function workerTick(paths: EnginePaths, taskId?: string): Promise<Record<string, unknown>> {
-  await ensureWriteRuntime(paths);
-  const task = taskId ? await readTask(paths, taskId) : (await readTaskSummary(paths)).find((item) => (item.status === "queued" || item.status === "planned" || item.status === "running") && !["paused", "stopped", "cancelled"].includes(item.management_state ?? "active"));
+  if (taskId !== undefined && !/^engine-[a-zA-Z0-9_-]{1,200}$/.test(taskId)) throw new Error("ENGINE_TASK_IDENTITY_INVALID");
+  if (!deploymentAdmissionRequired()) return workerTickInternal(paths, taskId, process.platform === "linux");
+  // No path override or fixture helper can be selected via the MCP route.
+  if (!paths.taskDir || !paths.runDir || !paths.lockDir || !paths.sessionDir || !paths.logDir || !paths.eventLog) throw new Error("DEPLOYMENT_PRODUCER_NOT_ADMITTED:engine_tick_paths");
+  const run=await assertEngineOwnedDirectory(paths.runDir);
+  if (run!=="/var/lib/console-mcp/run/engine" ||
+      await assertEngineOwnedDirectory(paths.taskDir)!==path.join(run,"task") ||
+      await assertEngineOwnedDirectory(paths.lockDir)!==path.join(run,"lock") ||
+      await assertEngineOwnedDirectory(paths.sessionDir)!==path.join(run,"session") ||
+      await realpath(path.dirname(paths.eventLog))!==await assertEngineOwnedDirectory(paths.logDir) ||
+      path.basename(paths.eventLog)!=="event.jsonl") throw new Error("DEPLOYMENT_PRODUCER_NOT_ADMITTED:engine_tick_paths");
+  return withDeploymentSharedAdmission(async()=>{
+    const result=await workerTickInternal(paths,taskId,true,true);
+    return {value:result,disposition:"release_confirmed"};
+  });
+}
+
+async function workerTickInternal(paths: EnginePaths, taskId: string | undefined, durable: boolean, preprovisioned = false): Promise<Record<string, unknown>> {
+  if (maintenanceReplayHeld(taskId)) return maintenanceReplayDenied(taskId);
+  if (!preprovisioned) await ensureWriteRuntime(paths);
+  let task = taskId ? await readTask(paths, taskId) : (await readTaskSummary(paths)).find((item) => (item.status === "queued" || item.status === "planned" || item.status === "running") && !["paused", "stopped", "cancelled"].includes(item.management_state ?? "active"));
   if (!task) {
     const event = await appendEvent(paths, { task_id: null, event: "tick_no_task", source: "engine", data: {} });
     return { ok: true, status: "idle", event_id: event.event_id };
@@ -634,13 +663,28 @@ export async function workerTick(paths: EnginePaths, taskId?: string): Promise<R
     const event = await appendEvent(paths, { task_id: task.task_id, event: "tick_skipped_terminal", source: "engine", data: { status: task.status, next_action: task.next_action } });
     return { ok: true, status: "idle", task_id: task.task_id, after_status: task.status, next_action: task.next_action, event_id: event.event_id };
   }
+  if (!/^engine-[a-zA-Z0-9_-]{1,200}$/.test(task.task_id)) throw new Error("ENGINE_TASK_IDENTITY_INVALID");
   const lockPath = path.join(paths.lockDir, task.task_id + ".lock");
-  if (existsSync(lockPath)) {
+  let tickLock: Awaited<ReturnType<typeof open>>;
+  try {
+    tickLock = durable ? await acquireDurableEngineLock(lockPath) : await open(lockPath,"wx");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code!=="EEXIST") throw error;
     const event = await appendEvent(paths, { task_id: task.task_id, event: "tick_skipped_locked", source: "engine", data: { lock_path: lockPath } });
     return { ok: false, status: "locked", task_id: task.task_id, event_id: event.event_id };
   }
-  await writeFile(lockPath, JSON.stringify({ task_id: task.task_id, locked_at: new Date().toISOString(), pid: process.pid }, null, 2), "utf8");
+  let completed=false;
   try {
+    if(!durable) await tickLock.writeFile(JSON.stringify({task_id:task.task_id,pid:process.pid}));
+    const id=task.task_id;
+    const file=path.join(paths.taskDir,id+".json");
+    const revision=durable ? await readEngineRevision(file) : await readFile(file);
+    const refreshed=await readTask(paths,id);
+    if(!refreshed||!(durable?await readEngineRevision(file):await readFile(file)).equals(revision))throw new Error("ENGINE_TICK_REVISION_DRIFT");
+    task=refreshed;
+    if(maintenanceReplayHeld(id)||task.management_state==="paused"||task.management_state==="stopped"||task.management_state==="cancelled"||!["queued","planned","running"].includes(task.status)){
+      completed=true;return {ok:true,status:"management_hold",task_id:id,next_action:"task state no longer eligible for tick"};
+    }
     normalizePhase(task);
     const before = task.status;
     const phaseBefore = task.phase_key ?? REPO_RC_PHASE_PLAN[0];
@@ -664,14 +708,23 @@ export async function workerTick(paths: EnginePaths, taskId?: string): Promise<R
     task.executor_request_id = String(executorRequest.request_id);
     task.executor_request_path = String(executorRequest.request_path);
     task.last_event_id = executorEvent.event_id;
-    await saveTask(paths, task);
+    await saveTask(paths, task, durable ? revision : undefined);
+    completed=true;
     return { ok: true, task_id: task.task_id, before_status: before, after_status: task.status, phase_before: phaseBefore, phase_after: task.phase_key, event_id: event.event_id, executor_event_id: executorEvent.event_id, next_action: task.next_action, executor_request: executorRequest };
   } finally {
-    await rename(lockPath, path.join(paths.lockDir, task.task_id + "." + Date.now() + ".released")).catch(() => undefined);
+    // Unknown outcome retains a durable lock instead of claiming recovery.
+    if(durable){
+      if(completed)await releaseDurableEngineLock(lockPath,tickLock);
+      else await tickLock.close();
+    }else{
+      await tickLock.close();
+      if(completed)await rename(lockPath,path.join(paths.lockDir,task.task_id+"."+Date.now()+".released"));
+    }
   }
 }
 
 export async function runWorkerLoop(paths: EnginePaths, options: { taskId?: string; maxTicks?: number; stopOnIdle?: boolean; stopOnWaitingUser?: boolean } = {}): Promise<Record<string, unknown>> {
+  assertDeploymentProducerSupported("engine_worker_loop");
   await ensureWriteRuntime(paths);
   const maxTicks = options.maxTicks === undefined ? null : Math.max(1, Math.min(options.maxTicks, 50));
   const stopOnIdle = options.stopOnIdle ?? true;
@@ -1047,6 +1100,7 @@ export async function recordEngineBrowserTargetClosure(paths: EnginePaths, taskI
  * immutable; the task file is the publication point for the new content-addressed revision.
  */
 export async function recoverEnginePreSubmitBaseline(paths: EnginePaths, taskId: string): Promise<Record<string, unknown>> {
+  if (maintenanceReplayHeld(taskId)) return maintenanceReplayDenied(taskId);
   await ensureWriteRuntime(paths);
   if (!/^engine-[a-zA-Z0-9-]+$/.test(taskId)) return { ok: false, status: "ENGINE_TASK_ID_INVALID" };
   const lockPath = path.join(paths.lockDir, taskId + ".management.lock");
@@ -1073,6 +1127,7 @@ export async function recoverEnginePreSubmitBaseline(paths: EnginePaths, taskId:
     if (!task.run_spec_path || !task.run_spec_hash || !task.execution_specification_hash) return reject("ENGINE_BASELINE_RECOVERY_SPEC_REQUIRED");
     if (path.resolve(task.run_spec_path) !== path.resolve(paths.sessionDir, "run-spec-" + taskId + ".json")) return reject("ENGINE_BASELINE_RECOVERY_SPEC_PATH_INVALID");
     const previousText = await readFile(task.run_spec_path, "utf8");
+    if (maintenanceReplayHeld(taskId)) return maintenanceReplayDenied(taskId);
     if (sha256(previousText) !== task.run_spec_hash) return reject("ENGINE_BASELINE_RECOVERY_SPEC_HASH_MISMATCH");
     const previous = JSON.parse(previousText) as Record<string, unknown>;
     if (previous.task_id !== taskId || previous.workspace_path !== task.workspace_path
@@ -1089,6 +1144,7 @@ export async function recoverEnginePreSubmitBaseline(paths: EnginePaths, taskId:
     if (JSON.stringify(baseline) !== JSON.stringify(repeated)) return reject("ENGINE_BASELINE_RECOVERY_UNSTABLE");
     const current = await readTask(paths, taskId);
     if (JSON.stringify(current) !== before || existsSync(path.join(paths.lockDir, taskId + ".lock")) || existsSync(path.join(paths.lockDir, taskId + ".cycle.lock"))) return reject("ENGINE_TASK_BUSY");
+    if (maintenanceReplayHeld(taskId)) return maintenanceReplayDenied(taskId);
     const recoveredAt = new Date().toISOString();
     const revision = {
       ...previous,
@@ -1115,6 +1171,7 @@ export async function recoverEnginePreSubmitBaseline(paths: EnginePaths, taskId:
     task.updated_at = recoveredAt;
     task.last_event_id = event.event_id;
     task.next_action = "authorize execution with explicit iteration budget";
+    if (maintenanceReplayHeld(taskId)) return maintenanceReplayDenied(taskId);
     await writeTaskFile(paths, task);
     return { ok: true, status: "ENGINE_PRE_SUBMIT_BASELINE_RECOVERED", task_id: taskId, run_spec_hash: revisionHash, run_spec_path: revisionPath, event_id: event.event_id, execution_authorized: false };
   } finally {
@@ -1124,6 +1181,7 @@ export async function recoverEnginePreSubmitBaseline(paths: EnginePaths, taskId:
 }
 
 export async function authorizeEngineTaskExecution(paths: EnginePaths, taskId: string, input: { authorizedBy: "adopt" | "go"; maxAutoIterations: number }): Promise<Record<string, unknown>> {
+  if (maintenanceReplayHeld(taskId)) return maintenanceReplayDenied(taskId);
   await ensureWriteRuntime(paths);
   const task = await readTask(paths, taskId);
   if (!task) return { ok: false, error: "task_not_found", task_id: taskId };
@@ -1223,6 +1281,7 @@ export async function recordEngineExecutionSpecification(paths: EnginePaths, tas
 }
 
 export async function isEngineTaskExecutionAuthorized(paths: EnginePaths, taskId: string): Promise<boolean> {
+  if (maintenanceReplayHeld(taskId)) return false;
   await ensureReadRuntime(paths);
   const task = await readTask(paths, taskId);
   return task !== null && isTaskExecutionAuthorized(task);
@@ -1585,6 +1644,7 @@ export async function recordEngineReplyBackDispatch(paths: EnginePaths, taskId: 
 }
 
 export async function resetEngineCycleRoundState(paths: EnginePaths, taskId: string): Promise<Record<string, unknown>> {
+  if (maintenanceReplayHeld(taskId)) return maintenanceReplayDenied(taskId);
   await ensureWriteRuntime(paths);
   const task = await readTask(paths, taskId);
   if (!task) return { ok: false, error: "task_not_found", task_id: taskId };
@@ -1849,7 +1909,8 @@ async function writeExecutorRequest(paths: EnginePaths, task: EngineTask, phaseB
     next_action: task.next_action,
     safety_boundary: "no_browser_mutation_in_wave_5",
   };
-  await writeFile(requestPath, JSON.stringify(request, null, 2) + "\n", "utf8");
+  if(process.platform==="linux")await durableEngineWrite(requestPath,JSON.stringify(request,null,2)+"\n",false);
+  else await writeFile(requestPath, JSON.stringify(request, null, 2) + "\n", "utf8");
   return request;
 }
 
@@ -1946,12 +2007,12 @@ async function acquireManagementLock(lockPath: string): Promise<Awaited<ReturnTy
   }
 }
 
-async function saveTask(paths: EnginePaths, task: EngineTask): Promise<void> {
+async function saveTask(paths: EnginePaths, task: EngineTask, expectedRevision?: Buffer): Promise<void> {
   const managementLockPath = path.join(paths.lockDir, task.task_id + ".management.lock");
   let lock: Awaited<ReturnType<typeof open>> | null = null;
   for (let attempt = 0; attempt < 100; attempt += 1) {
     try {
-      lock = await acquireManagementLock(managementLockPath);
+      lock = expectedRevision ? await acquireDurableEngineLock(managementLockPath) : await acquireManagementLock(managementLockPath);
       break;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
@@ -1960,6 +2021,7 @@ async function saveTask(paths: EnginePaths, task: EngineTask): Promise<void> {
   }
   if (!lock) throw new Error("ENGINE_MANAGEMENT_LOCK_BUSY");
   try {
+    if(expectedRevision && !(await readEngineRevision(path.join(paths.taskDir,task.task_id+".json"))).equals(expectedRevision))throw new Error("ENGINE_TICK_REVISION_DRIFT");
     const persisted = await readTask(paths, task.task_id);
     // A writer that read the task before baseline recovery must not overwrite
     // the published revision with its stale snapshot.
@@ -1971,13 +2033,19 @@ async function saveTask(paths: EnginePaths, task: EngineTask): Promise<void> {
     if (persisted && persisted.management_state !== undefined) task.management_state = persisted.management_state;
     await writeTaskFile(paths, task);
   } finally {
-    await lock.close();
-    await unlink(managementLockPath).catch(() => undefined);
+    if(expectedRevision)await releaseDurableEngineLock(managementLockPath,lock);
+    else{
+      await lock.close();
+      await unlink(managementLockPath).catch(() => undefined);
+    }
   }
 }
 
 async function writeTaskFile(paths: EnginePaths, task: EngineTask): Promise<void> {
   const finalPath = path.join(paths.taskDir, task.task_id + ".json");
+  if(process.platform==="linux"){
+    await durableEngineWrite(finalPath,JSON.stringify(task,null,2)+"\n",true);return;
+  }
   const temporaryPath = `${finalPath}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`;
   await writeFile(temporaryPath, JSON.stringify(task, null, 2) + "\n", "utf8");
   await rename(temporaryPath, finalPath);
@@ -1985,7 +2053,8 @@ async function writeTaskFile(paths: EnginePaths, task: EngineTask): Promise<void
 
 async function appendEvent(paths: EnginePaths, input: Omit<EngineEvent, "event_id" | "ts">): Promise<EngineEvent> {
   const event: EngineEvent = { event_id: "event-" + stamp() + "-" + crypto.randomBytes(4).toString("hex"), ts: new Date().toISOString(), ...input };
-  await writeFile(paths.eventLog, JSON.stringify(event) + "\n", { encoding: "utf8", flag: "a" });
+  if(process.platform==="linux")await durableEngineAppend(paths.eventLog,JSON.stringify(event)+"\n");
+  else await writeFile(paths.eventLog, JSON.stringify(event) + "\n", { encoding: "utf8", flag: "a" });
   return event;
 }
 
@@ -2142,6 +2211,7 @@ async function readTask(paths: EnginePaths, taskId: string): Promise<EngineTask 
   const filePath = path.join(paths.taskDir, taskId + ".json");
   if (!existsSync(filePath)) return null;
   const task = JSON.parse(await readFile(filePath, "utf8")) as EngineTask;
+  if (task.task_id !== taskId) throw new Error("ENGINE_TASK_IDENTITY_MISMATCH");
   if (!task.mutation_policy && task.run_spec_path && existsSync(task.run_spec_path)) {
     try {
       const runSpec = JSON.parse(await readFile(task.run_spec_path, "utf8")) as Record<string, unknown>;

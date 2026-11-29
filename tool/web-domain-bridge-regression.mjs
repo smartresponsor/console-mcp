@@ -53,6 +53,9 @@ const worker = createServer(async (req, res) => {
       ok: false, status: 'WEB_RATE_LIMITED', automatic_retry_allowed: false,
       evidence: { kind: 'form-fill', limit: 20, used: 20, windowSeconds: 60, retryAfterSeconds: 12, requestedWrites: 1 },
     }));
+  } else if (input.selector === '#boundary-fixture') {
+    const id='A'.repeat(32);
+    res.end(JSON.stringify({ok:false,status:'WEB_CAPTCHA_ACTION_REQUIRED',targetId:id,evidence:{targetId:id,boundary:{targetId:id,type:'captcha',targetUrl:'https://example.invalid/',source:'playwright-visible-dom',observedAt:new Date().toISOString(),visibleChallengeWidget:true}}}));
   } else if (input.selector === '#timeout-fixture') {
     // Stay pending beyond the bridge's default deadline; cancel when it aborts.
     const timer = setTimeout(() => res.end(JSON.stringify({ ok: true, status: 'WEB_FIXTURE_OBSERVED' })), 120000);
@@ -71,6 +74,11 @@ try {
   const registered = new Map();
   registerWebDomainBridgeTools({ registerTool(name, config, handler) { registered.set(name, { config, handler }); } }, { mode: 'bearer', bearerTokens: ['fixture'] });
   assert.equal(registered.size, consoleWebDomainToolNames.length);
+  const submitSchema=registered.get('write.web.form.submit').config.inputSchema;
+  const expectedOutcome={url:'https://example.invalid/done',element:{selector:'#status',text:'Received'}};
+  const parsed=submitSchema.parse({approved:true,approvalText:'SUBMIT',browserSession:'visible',expectedOutcome});
+  assert.deepEqual(parsed.expectedOutcome,expectedOutcome);
+  assert.equal(submitSchema.safeParse({approved:true,approvalText:'SUBMIT',expectedOutcome:{url:expectedOutcome.url}}).success,false);
   const inputs = {
     'write.web.target.open': { url: 'https://example.invalid/fixture' },
     'write.web.job.open': { url: 'https://example.invalid/fixture' },
@@ -164,9 +172,18 @@ try {
   assert.deepEqual(calls.slice(callStart).map(c => c.route), ['/fill-after-approval'],
     'Quota denial must NOT restart/reconnect the worker, replay the fill, or submit.');
   assert.equal(classifyWebConsumerOutcome(quota).automaticRetryAllowed, false);
+  const boundary=JSON.parse((await click.handler({selector:'#boundary-fixture'})).content[0].text);
+  assert.equal(boundary.console_outcome.disposition,'waiting_human');
+  assert.equal(boundary.console_outcome.automaticRetryAllowed,false);
 
   for (const [status, disposition] of [['WEB_APPROVAL_REQUIRED', 'approval_required'], ['WEB_TARGET_STALE', 'reinspect'], ['WEB_SUBMIT_VERIFIED', 'terminal_success'], ['WEB_SUBMIT_POSTCONDITION_UNVERIFIED', 'terminal_uncertain']]) {
-    const outcome = classifyWebConsumerOutcome({ status });
+    const outcome = classifyWebConsumerOutcome(status === 'WEB_SUBMIT_VERIFIED'
+      ? {status,ok:true,verified:true,retrySafe:false}
+      : {status});
+    if (status === 'WEB_SUBMIT_VERIFIED') {
+      assert.equal(classifyWebConsumerOutcome({status}).disposition,'terminal_uncertain',
+        'Status-only submit success is not sufficient proof.');
+    }
     assert.equal(outcome.disposition, disposition);
     assert.equal(outcome.automaticRetryAllowed, false);
   }

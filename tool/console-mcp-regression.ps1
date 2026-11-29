@@ -112,7 +112,7 @@ foreach ($gitCommitHookBypassRequiredToken in $gitCommitHookBypassRequiredTokens
     }
 }
 
-$entrypointPresetSource = Get-Content -LiteralPath (Join-Path $root 'src/service/chatgpt-entrypoint-preset.ts') -Raw
+$entrypointPresetSource = Get-Content -LiteralPath (Join-Path $root 'src/Consumer/ChatGpt/Entrypoint/ChatGptEntrypointPreset.ts') -Raw
 $entrypointTemplateSource = Get-Content -LiteralPath (Join-Path $root 'prompt/chatgpt/repo-rc-implementation.md') -Raw
 $entrypointRequiredTokens = @(
     'Required opening mixin:',
@@ -268,10 +268,11 @@ Set-Content -LiteralPath (Join-Path $falseGreenWorkspace 'package.json') -Value 
   "name": "console-mcp-rc-false-green-fixture",
   "private": true,
   "scripts": {
-    "build": "node -e \"console.error('Error: synthetic false green'); process.exit(0)\""
+    "build": "node -e \"require('fs').writeFileSync('rc-executed','bad'); console.error('Error: synthetic false green'); process.exit(0)\""
   }
 }
 '@ -Encoding utf8
+$falseGreenHash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $falseGreenWorkspace 'package.json')).Hash
 & (Get-Command git -ErrorAction Stop).Source -C $falseGreenWorkspace init | Out-Null
 
 $portListener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
@@ -388,89 +389,36 @@ try {
     if ($summary.rc_false_green.ok) {
         throw "console.rc unexpectedly accepted a successful command with serious stderr."
     }
-    if ($summary.rc_false_green.validation_results.suspicious_count -lt 1) {
-        throw "console.rc false-green fixture did not increment suspicious_count."
+    if (-not (@($summary.rc_false_green.readiness.blockers) -contains 'rc_execution_review_required')) {
+        throw "RC failed to deny unadmitted execution."
     }
-    if (-not (@($summary.rc_false_green.readiness.blockers) -contains 'validation_suspicious')) {
-        throw "console.rc false-green fixture did not block readiness with validation_suspicious."
+    if ($summary.rc_false_green.full_execution.proposed_patch_plan.enabled) {
+        throw "RC proposed repair of execution admission."
     }
-    if (-not $summary.rc_false_green.full_execution.proposed_patch_plan.enabled) {
-        throw "console.rc full execution did not emit an enabled proposed patch plan."
+    foreach ($item in @($summary.rc_false_green, $summary.rc_repair_gate, $summary.rc_repair_approved)) {
+        if ($item.ok -or -not (@($item.readiness.blockers) -contains 'rc_execution_review_required')) {
+            throw "RC did not return explicit independent admission blocker."
+        }
+        foreach ($command in $item.validation_results.commands) {
+            if ($command.process_ok -or $null -ne $command.exit_code) { throw "Unadmitted validation command ran." }
+        }
     }
-    if ($summary.rc_false_green.full_execution.proposed_patch_plan.write_policy -ne 'no_file_writes') {
-        throw "console.rc full execution proposed patch plan did not stay read-only."
+    foreach ($item in @($summary.rc_repair_gate, $summary.rc_repair_approved)) {
+        $loop = $item.repair_execution.controlled_loop
+        if ($loop.enabled -or $loop.executed -or -not $loop.apply_result.skipped -or $loop.vcs_gate.eligible) {
+            throw "Unadmitted RC repair escaped its gate."
+        }
     }
-    if ($summary.errors.rc_repair_gate) {
-        throw "console.rc repair gate failed: $($summary.errors.rc_repair_gate)"
+    if (-not $summary.rc_repair_approved.stage_artifact_write.written -or
+        $summary.rc_repair_approved.stage_artifact_write.repair_chain.applied -or
+        $summary.rc_repair_approved.stage_artifact_write.repair_chain.save_eligible) {
+        throw "RC denial evidence inconsistent."
     }
-    if (-not $summary.rc_repair_gate.repair_execution.controlled_loop.enabled) {
-        throw "console.rc repair gate did not enable controlled loop with allowed paths and repair limit."
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $falseGreenWorkspace 'package.json')).Hash -ne $falseGreenHash) {
+        throw "Unadmitted RC changed package.json."
     }
-    if ($summary.rc_repair_gate.repair_execution.controlled_loop.executed) {
-        throw "console.rc repair gate unexpectedly executed repair work."
-    }
-    if ($summary.rc_repair_gate.repair_execution.controlled_loop.write_policy -ne 'apply_patch_dry_run_only') {
-        throw "console.rc repair gate did not stay in dry-run-only write policy."
-    }
-    if ($summary.rc_repair_gate.repair_execution.controlled_loop.dry_run_patch_request.tool -ne 'write.repo.patch.apply') {
-        throw "RC repair gate did not emit a canonical patch dry-run request proposal."
-    }
-    if (-not $summary.rc_repair_gate.repair_execution.controlled_loop.dry_run_patch_request.arguments.dryRun) {
-        throw "console.rc repair gate dry-run request proposal did not set dryRun=true."
-    }
-    $repairPatchBody = [string]$summary.rc_repair_gate.repair_execution.controlled_loop.dry_run_patch_request.patch_body
-    $patchPrefix = 'diff --' + 'git'
-    if (-not $repairPatchBody.StartsWith($patchPrefix)) {
-        throw "console.rc repair gate did not emit a concrete unified diff patch body."
-    }
-    if (-not $summary.rc_repair_gate.repair_execution.controlled_loop.dry_run_result.dry_run) {
-        throw "console.rc repair gate did not execute the controlled dry-run boundary."
-    }
-    if ($summary.rc_repair_gate.repair_execution.controlled_loop.dry_run_result.applied) {
-        throw "console.rc repair gate unexpectedly applied a patch."
-    }
-    if ($summary.rc_repair_gate.repair_execution.controlled_loop.dry_run_classification.status -ne 'applicable') {
-        $dryRunDebug = $summary.rc_repair_gate.repair_execution.controlled_loop | ConvertTo-Json -Depth 20 -Compress
-        throw "console.rc repair gate did not classify applicable dry-run result: $dryRunDebug"
-    }
-    if (-not $summary.rc_repair_gate.repair_execution.controlled_loop.dry_run_classification.can_request_apply_approval) {
-        throw "console.rc repair gate did not mark applicable dry-run as approval-ready."
-    }
-    if (-not $summary.rc_repair_gate.repair_execution.controlled_loop.apply_approval_request.enabled) {
-        throw "console.rc repair gate did not expose apply approval request after applicable dry-run."
-    }
-    if (-not $summary.rc_repair_gate.repair_execution.controlled_loop.apply_result.skipped) {
-        throw "console.rc repair gate applied without explicit approval."
-    }
-    if ($summary.errors.rc_repair_approved) {
-        throw "console.rc approved repair failed: $($summary.errors.rc_repair_approved)"
-    }
-    if (-not $summary.rc_repair_approved.repair_execution.controlled_loop.apply_result.applied) {
-        throw "console.rc approved repair did not apply the temporary fixture patch."
-    }
-    if (-not $summary.rc_repair_approved.repair_execution.controlled_loop.post_apply_validation_result.ok) {
-        throw "console.rc approved repair did not revalidate successfully after applying the temporary fixture patch."
-    }
-    if ($summary.rc_repair_gate.repair_execution.controlled_loop.post_apply_validation_result.skipped -ne $true) {
-        throw "console.rc repair gate did not skip revalidation before apply."
-    }
-    if (-not $summary.rc_repair_approved.repair_execution.controlled_loop.vcs_gate.eligible) {
-        throw "console.rc approved repair did not expose green VCS gate."
-    }
-    if ($summary.rc_repair_approved.repair_execution.controlled_loop.vcs_gate.execute_automatically) {
-        throw "console.rc approved repair unexpectedly enabled automatic VCS action."
-    }
-    if ($summary.rc_repair_gate.repair_execution.controlled_loop.vcs_gate.eligible) {
-        throw "console.rc repair gate exposed VCS eligibility without apply and recheck."
-    }
-    if (-not $summary.rc_repair_approved.stage_artifact_write.written) {
-        throw "console.rc approved repair did not write stage evidence."
-    }
-    if (-not $summary.rc_repair_approved.stage_artifact_write.repair_chain.applied) {
-        throw "console.rc approved repair stage evidence did not record applied repair."
-    }
-    if (-not $summary.rc_repair_approved.stage_artifact_write.repair_chain.save_eligible) {
-        throw "console.rc approved repair stage evidence did not record save eligibility."
+    if (Test-Path -LiteralPath (Join-Path $falseGreenWorkspace 'rc-executed')) {
+        throw "Unadmitted RC executed fixture command."
     }
 
     if (-not $summary.replace_dry_run.dry_run -or -not $summary.replace_dry_run.applicable) {

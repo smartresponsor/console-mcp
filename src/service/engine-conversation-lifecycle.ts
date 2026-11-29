@@ -11,7 +11,7 @@ import {
 } from "../engine/engine-core.js";
 import { inventoryChatGptTargets } from "./browser-session-executor.js";
 import { applyBrowserSessionTitlePrefix, deleteChatGptConversationLifecycle, readChatGptConversationLifecycle, renameChatGptConversationLifecycle } from "../tool/chatgpt-chat-open.js";
-import { buildPrefixedChatTitle, resolveChatGptComponentLabel } from "./chatgpt-component-label.js";
+import { buildPrefixedChatTitle, resolveChatGptComponentLabel } from "../Consumer/ChatGpt/ComponentLabel/ChatGptComponentLabel.js";
 
 export type EngineConversationLifecycleOptions = {
   root: string;

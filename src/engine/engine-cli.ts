@@ -10,7 +10,7 @@ import { createEngineBrowserCycleExecutor } from "./engine-cycle-browser.js";
 import { authorizeEngineTaskExecution, recoverEnginePreSubmitBaseline, isEngineTaskExecutionAuthorized, setEngineManagementState, createEnginePaths, enqueueTask, getEngineStatus, getEngineTaskStatus, listEngineTask, recordEngineExecutionSpecification, hashEngineExecutionSpecification, runWorkerLoop, tailEngineEvent, workerTick } from "./engine-core.js";
 import { runEngineCycleRounds } from "./engine-cycle-browser.js";
 import { runEngineCycleStep } from "./engine-cycle.js";
-import { buildChatGptEntrypointPlan } from "../service/chatgpt-entrypoint-preset.js";
+import { buildChatGptEntrypointPlan } from "../Consumer/ChatGpt/Entrypoint/ChatGptEntrypointPreset.js";
 import { buildRedEvidenceEnvelope, buildVerificationEvidenceEnvelope } from "../service/red-evidence-envelope.js";
 import { readRuntimeCapacity, runtimeCapacityAllowsNewWork } from "../service/runtime-capacity.js";
 

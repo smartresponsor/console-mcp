@@ -34,7 +34,7 @@ console.log("Console Web outcome policy regression passed.");
 const { classifyWebConsumerOutcome } = await import('../dist/Consumer/Web/WebOutcomePolicy.js');
 for (const status of ['WEB_COOKIE_ACTION_REQUIRED','WEB_CAPTCHA_ACTION_REQUIRED','WEB_MFA_ACTION_REQUIRED']) {
   const outcome=classifyWebConsumerOutcome({ok:false,status});
-  assert.equal(outcome.disposition,'waiting_human',status);
+  assert.equal(outcome.disposition,'reinspect',status);
   assert.equal(outcome.automaticRetryAllowed,false,status);
   assert.equal(outcome.manualResumeAllowed,true,status);
   assert.equal(outcome.finalExternalActionMayHaveOccurred,false,status);
@@ -53,12 +53,13 @@ const unknownHuman = classifyWebConsumerOutcome({ok:false,status:'WEB_HUMAN_ACTI
 assert.equal(unknownHuman.disposition,'reinspect','Unproven human need must not be presumed');
 assert.equal(unknownHuman.reasonCode,'WEB_CAUSE_UNDETERMINED');
 assert.equal(unknownHuman.resolution.actor,'engineering');
-const login = classifyWebConsumerOutcome({ok:false,status:'WEB_HUMAN_ACTION_REQUIRED',evidence:{boundary:{type:'login_required'}}});
+const evidence=(type)=>({targetId:'A'.repeat(32),boundary:{targetId:'A'.repeat(32),type,targetUrl:'https://example.invalid/',source:'playwright-visible-dom',observedAt:new Date().toISOString(),visibleChallengeWidget:true}});
+const login = classifyWebConsumerOutcome({ok:false,status:'WEB_HUMAN_ACTION_REQUIRED',evidence:evidence('login_required')});
 assert.equal(login.disposition,'waiting_human');
 assert.equal(login.reasonCode,'WEB_AUTH_LOGIN_REQUIRED');
 assert.equal(login.resolution.actor,'human');
 const amazonConsent = classifyWebConsumerOutcome({ok:false,status:'WEB_HUMAN_ACTION_REQUIRED',
-  boundary:{type:'consent_required',requestedAction:'Review privacy/cookie consent',targetUrl:'https://www.amazon.jobs/en/'}});
+  evidence:evidence('consent_required')});
 assert.equal(amazonConsent.status,'WEB_HUMAN_ACTION_REQUIRED');
 assert.equal(amazonConsent.disposition,'waiting_human');
 assert.equal(amazonConsent.reasonCode,'WEB_COOKIE_CONSENT_REQUIRED');
@@ -69,6 +70,39 @@ const mismatch = classifyWebConsumerOutcome({ok:false,status:'WEB_VISIBLE_SESSIO
 assert.equal(mismatch.disposition,'reinspect');
 assert.equal(mismatch.reasonCode,'WEB_WINDOW_FOREGROUND_MISMATCH');
 assert.equal(mismatch.resolution.actor,'browser_supervisor');
+for (const [stage, expected] of [
+  ['window_not_found', 'WEB_WINDOW_NOT_FOUND'],
+  ['window_not_visible', 'WEB_WINDOW_NOT_VISIBLE'],
+  ['process_scope_mismatch', 'WEB_PROCESS_SCOPE_MISMATCH'],
+  ['socket_owner_unresolved', 'WEB_CDP_SOCKET_OWNER_UNRESOLVED'],
+  ['unrecognized_stage', 'WEB_VISIBILITY_PROOF_UNDETERMINED'],
+]) {
+  const result = classifyWebConsumerOutcome({ok:false,status:'WEB_VISIBLE_SESSION_REQUIRED',
+    reason:'VISIBILITY_UNKNOWN',evidence:{x11Diagnostic:{stage}}});
+  assert.equal(result.reasonCode,expected,stage);
+  assert.equal(result.disposition,'reinspect',stage);
+  assert.equal(result.automaticRetryAllowed,false,stage);
+}
+for (const [stage, expected] of [
+  ['window-hidden', 'WEB_WINDOW_NOT_VISIBLE'],
+  ['window-minimized', 'WEB_WINDOW_NOT_VISIBLE'],
+  ['window-not-foreground', 'WEB_WINDOW_FOREGROUND_MISMATCH'],
+  ['foreground-changed', 'WEB_WINDOW_FOREGROUND_CHANGED'],
+  ['window-owner-unavailable', 'WEB_WINDOW_IDENTITY_UNVERIFIED'],
+  ['window-ambiguous', 'WEB_TARGET_SELECTION_AMBIGUOUS'],
+  ['unknown-windows-stage', 'WEB_VISIBILITY_PROOF_UNDETERMINED'],
+]) {
+  const result = classifyWebConsumerOutcome({ok:false,status:'WEB_VISIBLE_SESSION_REQUIRED',
+    reason:'VISIBILITY_UNKNOWN',evidence:{windowsDiagnostic:{stage}}});
+  assert.equal(result.reasonCode,expected,stage);
+  assert.equal(result.automaticRetryAllowed,false,stage);
+}
+for(const status of ["WEB_WINDOW_NOT_FOUND","WEB_CDP_SOCKET_OWNER_UNRESOLVED","WEB_PROCESS_SCOPE_MISMATCH","WEB_WINDOW_FOREGROUND_CHANGED"]){
+ const result=classifyWebConsumerOutcome({ok:false,status});
+ assert.equal(result.disposition,"reinspect");assert.equal(result.automaticRetryAllowed,false);
+}
+const lockPriority=classifyWebConsumerOutcome({ok:false,status:"WEB_VISIBLE_SESSION_REQUIRED",reason:"SESSION_LOCKED",evidence:{x11Diagnostic:{stage:"window_not_found"}}});
+assert.equal(lockPriority.disposition,"waiting_human");
 const ambiguous = classifyWebConsumerOutcome({ok:false,status:'WEB_VISIBLE_SESSION_REQUIRED',reason:'AMBIGUOUS_VISIBLE_SESSIONS'});
 assert.equal(ambiguous.reasonCode,'WEB_TARGET_SELECTION_AMBIGUOUS');
 assert.equal(ambiguous.resolution.action,'BIND_EXACT_TARGET');
@@ -124,9 +158,34 @@ for (const failure of [
   assert.equal(result.automaticRetryAllowed, false);
 }
 const verifiedWithActionFlag = classifyWebConsumerOutcome({
-  ok: true, status: 'WEB_SUBMIT_VERIFIED', externalActionMayHaveOccurred: true,
+  ok: true, verified: true, retrySafe: false, status: 'WEB_SUBMIT_VERIFIED', externalActionMayHaveOccurred: true,
 });
 assert.equal(verifiedWithActionFlag.disposition, 'terminal_success');
 assert.equal(verifiedWithActionFlag.finalExternalActionMayHaveOccurred, true);
 assert.equal(verifiedWithActionFlag.automaticRetryAllowed, false);
 console.log('Status-only granular Web failures regression passed.');
+
+const proven = { ok:true, verified:true, retrySafe:false, status:'WEB_SUBMIT_VERIFIED' };
+for (const override of [{ok:false},{verified:false},{verified:undefined},{retrySafe:true},{retrySafe:undefined},{outcome_unknown:true},{automatic_retry_allowed:true},{reason:'POST_OPERATION_VISIBILITY_UNKNOWN'}]) {
+  const q=classifyWebConsumerOutcome({...proven,...override});
+  assert.equal(q.disposition,'terminal_uncertain');
+  assert.equal(q.automaticRetryAllowed,false);
+  assert.equal(q.finalExternalActionMayHaveOccurred,true);
+}
+assert.equal(classifyWebConsumerOutcome(proven).disposition,'terminal_success');
+console.log('Contradictory submit envelope regression passed.');
+
+for(const [status,type] of [['WEB_CAPTCHA_ACTION_REQUIRED','captcha'],['WEB_MFA_ACTION_REQUIRED','two_factor'],['WEB_COOKIE_ACTION_REQUIRED','consent_required'],['WEB_AUTH_ACTION_REQUIRED','login_required']]){
+ const result={ok:false,status,evidence:evidence(type)};
+ assert.equal(classifyWebConsumerOutcome(result,'A'.repeat(32)).disposition,'waiting_human');
+ assert.equal(classifyWebConsumerOutcome(result,'B'.repeat(32)).disposition,'reinspect');
+ for(const patch of [{observedAt:new Date(Date.now()-121000).toISOString()},{observedAt:new Date(Date.now()+10000).toISOString()},{source:'untrusted'},{targetId:'B'.repeat(32)},{type:'unsupported_control'}]){
+  const changed={...result,evidence:{...result.evidence,boundary:{...result.evidence.boundary,...patch}}};
+  assert.equal(classifyWebConsumerOutcome(changed).disposition,'reinspect');
+ }
+ if(type==='captcha'){
+  result.evidence.boundary.visibleChallengeWidget=false;
+  assert.equal(classifyWebConsumerOutcome(result).disposition,'reinspect');
+ }
+}
+console.log('EXACT_HUMAN_BOUNDARY_CONSUMER_PASS');

@@ -1,0 +1,7 @@
+# M3 Git ownership historical closure
+
+- 7e153108: do not restore positive process-local trust exceptions, even for linked worktrees. Keep native admission, exact operation marker inspection, configured Git executable and owner mutation contract. Keep current preflight fixture, with its explicitly fixture-scoped trust and nonpersistent environment. Archive historical local trust review script.
+- d6eebdef: restore cross-platform executable fixture source, adapt its option parsing, reject positive safe.directory grants and push. Keep actual worktree lifecycle and native ownership postconditions instead of the obsolete scoped-trust assertions. Test copied/hardlinked gitfiles and backlink aliases without asserting that native Git rejects all same-UID aliases.
+- Linux execution required and performed; Windows .NET 8 fixture source is prepared but its native build and execution are unverified. Symlink cases run on Linux because Windows symlink privilege is not assumed. This is not cross-UID owner acceptance.
+
+Administrative 19229f29, 2f8ddd29, ae09452f remain open. Historical Stage09 uses descriptor-anchored sealed inventory (no-follow ancestors, inode checks, hardlink denial, relative internal link validation, special-file rejection). Current deploy.verify uses pathname traversal and is not an equivalent proof. Preserve historical files in place until descriptor custody reconciliation and exact transaction/source attestations are reviewed; do not execute dated root authorizers. No release or policy mutation.

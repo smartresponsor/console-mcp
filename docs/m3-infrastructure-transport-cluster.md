@@ -1,0 +1,17 @@
+# M3 Infrastructure and Transport cluster
+
+- 184752b7: Restore per-tool OAuth scope and exact projected admission before dispatch, atomic denial of mixed batches, allowlisted JOSE error codes and PKCE redaction. Do not log unverified token claims or raw verification errors. Archive dated cross-root source/cmdline discovery and diagnostic scripts; no broad process or filesystem scan. Preserve current transport facade routing.
+- 2397dd42: Restore opt-in response attempted-byte instrumentation at actual facade-aware HTTP listener, offline bounded method baseline utility and real HTTP abort fixture. Keep current ingress and projection authority, never infer delivered bytes.
+- 47138be2: Restore latest bounded offline baseline and disabled-by-default byte instrumentation. Historical rollout document remains evidence in ancestry; new documentation explicitly states current limitations, no rollout or watchdog mutation.
+- 6cc9ef14: Retain current guarded linked worktree lifecycle, placement and ownership, fixture signing isolation, generic JSON transport exclusive commit and add bounded no-follow existing-file verification. Retain current ingress and separate transport facade; no broad publication.
+- b7d68f83: Archive old generic database/window/archive/file second-token facade expansion. Current explicit ownership architecture retains only approved routes and separate transport/network/repo/release admission; no new external endpoints or broad projections. This is a narrower design, not full facade equivalence.
+- d0943381: Retain explicit five-command transaction facade and optional independently admitted ten-command lifecycle projection. Do not restore superseded six-command intermediate release surface. Keep current fixture signing and stronger ownership manifests.
+- ed5d2203: Retain passive routes/neighbors and existing approved seven-read Network facade. No arbitrary network writes or physical serial authorization. Archive obsolete RC workspace override and old passive-only inventory; existing SSH read capability remains separately gated.
+
+HTTP body measurement is opt-in (CONSOLE_MCP_TRACE=1 and CONSOLE_MCP_RESPONSE_BYTES_TRACE=1); counts attempted bytes, not wire bytes or receipt. Offline analyzer accepts a private trace copy, at most 200000 lines and 262144 characters per line; reports method durations not exclusive handler latency. No production traces read.
+
+OAuth endpoint scope remains unchanged. TCP tool calls require actual verified per-tool read/write scope and exact projected admission; an invalid member denies the whole batch before SDK dispatch. Protected local socket authority remains separate. A write-only token does not imply read permission. No credentials or live issuer used in tests. Historical root source/proc discovery is not reinstated.
+
+JSON inbox still requires independently provisioned trusted directory custody. Existing target lookup uses bounded opened regular-file identity checks, rejects symlinks/hardlinks and oversized collisions; sampled checks are not atomic ancestor protection. A concurrent publication can temporarily expose its staging hardlink and fail closed until later retry. No live inbox writes in tests. Windows native no-follow semantics remain unverified.
+
+Other larger branches (including RC release gates, configured Git executable ancestry, dependency branch orchestration and Windows) remain open; no blind merge or production activation.

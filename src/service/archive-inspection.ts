@@ -30,9 +30,22 @@ export function inspectZip(bytes: Buffer, verify=false) {
     if(local+30>offset || bytes.readUInt32LE(local)!==0x04034b50)throw new Error('ZIP local header invalid');
     const localName=bytes.readUInt16LE(local+26),localExtra=bytes.readUInt16LE(local+28),data=local+30+localName+localExtra;
     if(data+compressed>offset || bytes.readUInt16LE(local+6)!==flags || bytes.readUInt16LE(local+8)!==method || !bytes.subarray(local+30,local+30+localName).equals(rawName))throw new Error('ZIP local/central mismatch');
-    if(!(flags&8) && (bytes.readUInt32LE(local+14)!==crc || bytes.readUInt32LE(local+18)!==compressed || bytes.readUInt32LE(local+22)!==expanded))throw new Error('ZIP size/CRC header mismatch');
-    if(ranges.some(([start,end])=>local<end && data+compressed>start))throw new Error('ZIP overlapping entries');
-    ranges.push([local,data+compressed]);total+=expanded;
+    const localValues=[bytes.readUInt32LE(local+14),bytes.readUInt32LE(local+18),bytes.readUInt32LE(local+22)];
+    const centralValues=[crc,compressed,expanded];
+    let entryEnd=data+compressed;
+    if(flags&8){
+      if(localValues.some((value,i)=>value!==0&&value!==centralValues[i]))throw new Error('ZIP size/CRC header mismatch');
+      // ZIP32 data descriptors may have an optional signature. Require an
+      // unambiguous matching descriptor and include its bytes in overlap checks.
+      const matches=(at:number)=>at+12<=offset&&centralValues.every((value,i)=>bytes.readUInt32LE(at+i*4)===value);
+      const ends:number[]=[];
+      if(matches(entryEnd))ends.push(entryEnd+12);
+      if(entryEnd+16<=offset&&bytes.readUInt32LE(entryEnd)===0x08074b50&&matches(entryEnd+4))ends.push(entryEnd+16);
+      if(ends.length!==1)throw new Error('ZIP data descriptor mismatch or ambiguity');
+      entryEnd=ends[0];
+    }else if(localValues.some((value,i)=>value!==centralValues[i]))throw new Error('ZIP size/CRC header mismatch');
+    if(ranges.some(([start,end])=>local<end && entryEnd>start))throw new Error('ZIP overlapping entries');
+    ranges.push([local,entryEnd]);total+=expanded;
     if(total>MAX_OUTPUT || expanded>8*1024*1024)throw new Error('ZIP expanded size limit exceeded');
     if(flags&1 || ![0,8].includes(method))throw new Error('Encrypted or unsupported ZIP method');
     if(verify){

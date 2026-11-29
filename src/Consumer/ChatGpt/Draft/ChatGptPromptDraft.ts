@@ -1,4 +1,4 @@
-import { hashChatGptArtifactText } from "../../../service/chatgpt-artifact-guard.js";
+import { hashChatGptArtifactText } from "../ArtifactGuard/ChatGptArtifactGuard.js";
 import type { BrowserSessionOptions, ChatGptTarget } from "../../../service/browser-session-executor.js";
 import { verifyDraft } from "./ChatGptDraftVerifier.js";
 

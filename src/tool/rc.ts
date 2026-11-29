@@ -14,7 +14,8 @@ import { getAsyncCommandRunOutput, getAsyncCommandRunStatus, stopAsyncCommandRun
 import { startRepositoryWorkerCommand } from "../Infrastructure/Process/RepositoryWorkerHost.js";
 import { resolveRepositoryScopeWithBinding } from "../service/repository-binding.js";
 import { buildRepositoryExecutionFingerprint } from "../Infrastructure/Process/RepositoryExecutionFingerprint.js";
-import { runSupervisedCommand, truncateOutput } from "../Infrastructure/Process/SupervisedCommand.js";
+import { planRcValidation } from "./rc-validation-admission.js";
+import { inspectRcManifest,readRcBoundedFile,type RcManifestCheck } from "./rc-static-manifest.js";
 import { applyUnifiedDiffPatch } from "../Infrastructure/Patch/UnifiedDiffPatch.js";
 import { buildConsoleMutationToolRegistration, buildConsoleToolRegistration, textResult } from "./common.js";
 
@@ -108,6 +109,7 @@ function buildRcDiagnosticSnapshot(
 }
 
 function buildFullExecutionContract(runEnvelope: RcRunEnvelope, readiness: Record<string, unknown>): Record<string, unknown> {
+  const requiresAdmission=Array.isArray(readiness.blockers)&&readiness.blockers.some(b=>b==="rc_execution_review_required"||b==="rc_validation_evidence_missing");
   return {
     enabled: false,
     executed: false,
@@ -116,11 +118,11 @@ function buildFullExecutionContract(runEnvelope: RcRunEnvelope, readiness: Recor
     repair_limit: runEnvelope.repair_limit,
     blockers: Array.isArray(readiness.blockers) ? readiness.blockers.map(String) : [],
     proposed_patch_plan: {
-      enabled: true,
+      enabled: !requiresAdmission,
       generated_from: "readiness",
       write_policy: "no_file_writes",
       candidate_actions: buildPlanCandidateActions(readiness),
-      required_approvals: ["explicit_user_approval", "apply_patch_dry_run_green"],
+      required_approvals: ["explicit_user_approval", "apply_patch_dry_run_green",...(requiresAdmission?["independent_exact_execution_admission"]:[])],
       next_step: buildReadinessPlan(readiness)[0] ?? "confirm_validation_evidence",
     },
     note: "Full mode is contract-only in this RC layer and does not modify files.",
@@ -175,6 +177,7 @@ type ValidationInventory = {
   composer_scripts: string[];
   package_scripts: string[];
   suggested_checks: string[];
+  manifest_checks: RcManifestCheck[];
 };
 
 type ValidationCommandStatus =
@@ -550,11 +553,11 @@ export async function executeRcDiagnose(
     const status = await getWorkspaceStatus(policy, workspace);
     const governance = await readGovernance(workspace, policy);
     const inventory = await buildInventory(workspace, policy, maxFiles);
-    const validation = await detectValidation(workspace);
+    const validation = await detectValidation(workspace,policy);
     const canon = await scanCanon(workspace, policy, inventory.files, maxIssues);
     const boundary = buildBoundaryReport(component, target, inventory.files);
     const validationResults = shouldRunValidationProfile(mode)
-      ? await runValidationProfile(workspace, validation, timeoutMs, getValidationCommandLimit(mode))
+      ? await runValidationProfile(workspace, validation, timeoutMs, getValidationCommandLimit(mode),runEnvelope.validation_profile)
       : null;
     const evidence = buildEvidenceArtifactModel(component, target, mode);
     evidence.write_enabled = writeEvidence;
@@ -564,7 +567,7 @@ export async function executeRcDiagnose(
     const repairExecution = mode === "repair" ? buildRepairExecutionContract(runEnvelope, readiness) : null;
     if (repairExecution !== null) {
       await executeControlledRepairDryRun(policy, workspace, repairExecution);
-      await executeRepairRecheck(workspace, validation, timeoutMs, getValidationCommandLimit(mode), repairExecution);
+      await executeRepairRecheck(workspace, validation, timeoutMs, getValidationCommandLimit(mode), repairExecution,runEnvelope.validation_profile);
     }
     const fullExecution = mode === "full" ? buildFullExecutionContract(runEnvelope, readiness) : null;
     const rcRunbook = buildRcRunbook(workspace, component, target, mode, runEnvelope, readiness, canon, validation, evidence);
@@ -616,8 +619,14 @@ async function readGovernance(workspace: string, policy: ConsolePolicy): Promise
       continue;
     }
 
-    const info = await stat(absolutePath);
-    const text = await readSmallTextFile(absolutePath, 24000);
+    let text:string,info;
+    try{
+      text=(await readRcBoundedFile(workspace,absolutePath,policy,24000,false)).toString("utf8");
+      info=await stat(absolutePath);
+    }catch{
+      files.push({path:relativePath,exists:false,bytes:null,summary:null});
+      continue;
+    }
     files.push({
       path: relativePath,
       exists: true,
@@ -685,96 +694,34 @@ async function buildInventory(workspace: string, policy: ConsolePolicy, maxFiles
   }
 }
 
-async function detectValidation(workspace: string): Promise<ValidationInventory> {
-  const composer = await readJsonObject(path.join(workspace, "composer.json"));
-  const packageJson = await readJsonObject(path.join(workspace, "package.json"));
-  const composerScripts = objectKeys(composer?.scripts);
-  const packageScripts = objectKeys(packageJson?.scripts);
-  const suggestedChecks = new Set<string>();
-
-  if (composer) {
-    suggestedChecks.add("composer validate");
-  }
-  for (const script of composerScripts) {
-    if (isValidationScript(script)) {
-      suggestedChecks.add(`composer run-script ${script}`);
-    }
-  }
-  for (const script of packageScripts) {
-    if (isValidationScript(script)) {
-      suggestedChecks.add(`npm run ${script}`);
-    }
-  }
-
-  return {
-    composer_json: composer !== null,
-    package_json: packageJson !== null,
-    composer_scripts: composerScripts,
-    package_scripts: packageScripts,
-    suggested_checks: Array.from(suggestedChecks),
-  };
+async function detectValidation(workspace: string,policy:ConsolePolicy): Promise<ValidationInventory> {
+  const [composer,npm]=await Promise.all([inspectRcManifest(workspace,policy,"composer"),inspectRcManifest(workspace,policy,"npm")]);
+  const suggestedChecks=new Set<string>();
+  if(composer.check.status==="valid")suggestedChecks.add("composer validate");
+  for(const name of composer.scripts)if(isValidationScript(name))suggestedChecks.add("composer run-script "+JSON.stringify(name));
+  for(const name of npm.scripts)if(isValidationScript(name))suggestedChecks.add("npm run "+JSON.stringify(name));
+  return {composer_json:composer.check.status==="valid",package_json:npm.check.status==="valid",
+    composer_scripts:composer.scripts,package_scripts:npm.scripts,suggested_checks:[...suggestedChecks],
+    manifest_checks:[composer.check,npm.check]};
 }
 
-async function runValidationProfile(workspace: string, validation: ValidationInventory, timeoutMs: number, commandLimit: number): Promise<ValidationProfileResult> {
-  const commands: ValidationCommandResult[] = [];
-  const run = async (label: string, commandName: string, args: string[]): Promise<void> => {
-    const result = await runSupervisedCommand(workspace, commandName, args, timeoutMs, 4 * 1024 * 1024);
-    const stdout = truncateOutput(result.stdout, 10000);
-    const stderr = truncateOutput(result.stderr, 10000);
-    const classification = classifyValidationCommand(label, result.ok, result.exitCode, stdout.text, stderr.text);
-    commands.push({
-      ok: classification.ok,
-      process_ok: result.ok,
-      status: classification.status,
-      classification: classification.status,
-      severity: classification.severity,
-      diagnostic: classification.diagnostic,
-      readiness_blocker: classification.readiness_blocker,
-      label,
-      command: [result.command, ...result.args].join(" "),
-      cwd: result.cwd,
-      exit_code: result.exitCode,
-      stdout: stdout.text,
-      stdout_truncated: stdout.truncated,
-      stderr: stderr.text,
-      stderr_truncated: stderr.truncated,
-    });
-  };
-
-  if (validation.composer_json) {
-    await run("composer_validate", "composer", ["validate"]);
-  }
-  for (const script of validation.composer_scripts) {
-    if (commands.length >= commandLimit) break;
-    if (/fix|write|reset|drop|delete|migrate|load|seed|fixture|install|update|deploy/i.test(script)) continue;
-    if (/^(test|test:|lint|lint:|analyse|analyze|check|check:|phpstan|stan|canon|canon:|owner:canon:enforce|pipeline:local:full|gating:|ai-review:|inspect:|smoke|smoke:)/i.test(script)) {
-      await run(`composer:${script}`, "composer", ["run-script", script]);
-    }
-  }
-  for (const script of validation.package_scripts) {
-    if (commands.length >= commandLimit) break;
-    if (/fix|write|deploy|start|restart|serve|watch|dev/i.test(script)) continue;
-    if (/^(test|test:|typecheck|ui:check|build|lint|lint:|check|check:|smoke|smoke:)/i.test(script)) {
-      await run(`npm:${script}`, "npm", ["run", script]);
-    }
-  }
-
-  const classifications = {} as Record<ValidationCommandStatus, number>;
-  const blockers = new Set<string>();
-  for (const command of commands) {
-    classifications[command.status] = (classifications[command.status] ?? 0) + 1;
-    if (command.readiness_blocker !== null) blockers.add(command.readiness_blocker);
-  }
-  return {
-    ok: commands.every((command) => command.ok),
-    command_count: commands.length,
-    commands,
-    classifications,
-    blockers: Array.from(blockers).sort(),
-    suspicious_count: classifications.false_green_suspected ?? 0,
-    evidence_required_count: classifications.evidence_required ?? 0,
-    failed_count: commands.filter((command) => !command.ok).length,
-  };
+async function runValidationProfile(workspace: string, validation: ValidationInventory, timeoutMs: number, commandLimit: number, profile:RcValidationProfile): Promise<ValidationProfileResult> {
+  void timeoutMs;void commandLimit;
+  // A manifest string is not authority over its transitive scripts, hooks,
+  // plugins, dependencies or mutable source. Generic RC is diagnostic only.
+  const plan=planRcValidation(profile,validation);
+  const selected=validation.manifest_checks.filter(c=>profile==="auto"||profile==="mixed"||(profile==="node_package"&&c.family==="npm")||(profile==="symfony_host"&&c.family==="composer"));
+  const invalid=selected.some(c=>c.status!=="valid"&&c.status!=="not_present");
+  const commands: ValidationCommandResult[]=plan.map(item=>({
+    ok:false,process_ok:false,status:"unsafe_or_not_callable",classification:"unsafe_or_not_callable",
+    severity:"error",diagnostic:"Independent exact source and execution admission required; command was not started.",
+    readiness_blocker:"rc_execution_review_required",label:item.label,command:item.command,cwd:workspace,
+    exit_code:null,stdout:"",stdout_truncated:false,stderr:"",stderr_truncated:false,
+  }));
+  return {ok:false,command_count:commands.length,commands,
+    classifications:{"unsafe_or_not_callable":commands.length} as Record<ValidationCommandStatus,number>,
+    blockers:[commands.length?"rc_execution_review_required":"rc_validation_evidence_missing",...(invalid?["rc_manifest_static_invalid"]:[])],
+    suspicious_count:0,evidence_required_count:commands.length,failed_count:commands.length};
 }
 
 async function scanCanon(workspace: string, policy: ConsolePolicy, files: FileSample[], maxIssues: number): Promise<CanonScan> {
@@ -797,8 +744,10 @@ async function scanCanon(workspace: string, policy: ConsolePolicy, files: FileSa
       continue;
     }
 
-    const text = await readSmallTextFile(absolutePath, 262144);
-    scanContent(file.path, text, issues, maxIssues);
+    try{
+      const text=(await readRcBoundedFile(workspace,absolutePath,policy,262144,true)).toString("utf8");
+      scanContent(file.path,text,issues,maxIssues);
+    }catch{issues.push({rule:"rc_file_observation_unavailable",severity:"error",path:file.path,detail:"Bounded regular-file observation failed."});}
   }
 
   return {
@@ -1020,7 +969,7 @@ function toRepoPath(workspace: string, absolutePath: string): string {
   return path.relative(workspace, absolutePath).replaceAll("\\", "/");
 }
 
-function classifyValidationCommand(
+export function classifyValidationCommand(
   label: string,
   processOk: boolean,
   exitCode: number | null,
@@ -1358,6 +1307,7 @@ function buildRepairExecutionContract(runEnvelope: RcRunEnvelope, readiness: Rec
 function buildControlledRepairLoopGate(runEnvelope: RcRunEnvelope, readiness: Record<string, unknown>): Record<string, unknown> {
   const blockers = Array.isArray(readiness.blockers) ? readiness.blockers.map(String) : [];
   const gateBlockers = [] as string[];
+  if (blockers.some(b=>b==="rc_execution_review_required"||b==="rc_validation_evidence_missing")) gateBlockers.push("rc_independent_execution_admission_required");
   if (runEnvelope.repair_limit <= 0) gateBlockers.push("repair_limit_required");
   if (runEnvelope.allowed_paths.length === 0) gateBlockers.push("allowed_paths_required");
   return {
@@ -1465,12 +1415,14 @@ function buildDryRunPatchRequestProposal(runEnvelope: RcRunEnvelope, readiness: 
 }
 
 function selectRepairPatchBody(runEnvelope: RcRunEnvelope, readiness: Record<string, unknown>): string | null {
+  const blockers=Array.isArray(readiness.blockers)?readiness.blockers.map(String):[];
+  if(blockers.some(b=>b==="rc_execution_review_required"||b==="rc_validation_evidence_missing"))return null;
   const providedPatch = runEnvelope.repair_patch?.trim() ?? "";
   if (providedPatch !== "") {
     return providedPatch;
   }
 
-  return buildSyntheticPackageJsonPatchProposal(runEnvelope, readiness);
+  return null;
 }
 
 function selectRepairExpectedChangedFiles(runEnvelope: RcRunEnvelope): string[] {
@@ -1480,32 +1432,15 @@ function selectRepairExpectedChangedFiles(runEnvelope: RcRunEnvelope): string[] 
 
   return runEnvelope.allowed_paths.slice(0, Math.max(1, runEnvelope.repair_limit));
 }
-function buildSyntheticPackageJsonPatchProposal(runEnvelope: RcRunEnvelope, readiness: Record<string, unknown>): string | null {
-  const blockers = Array.isArray(readiness.blockers) ? readiness.blockers.map(String) : [];
-  if (!runEnvelope.allowed_paths.includes("package.json") || !blockers.includes("validation_suspicious")) {
-    return null;
-  }
-
-  const sourceScript = JSON.stringify("node -e \"console.error('Error: synthetic false green'); process.exit(0)\"");
-  const targetScript = JSON.stringify("node -e \"console.log('synthetic build ok')\"");
-
-  return [
-    "diff --git a/package.json b/package.json",
-    "--- a/package.json",
-    "+++ b/package.json",
-    "@@ -4,3 +4,3 @@",
-    '   "scripts": {',
-    `-    "build": ${sourceScript}`,
-    `+    "build": ${targetScript}`,
-    "   }",
-    "",
-  ].join("\n");
-}
-
 async function executeControlledRepairDryRun(policy: ConsolePolicy, workspace: string, execution: RcRepairExecutionContract): Promise<void> {
   void policy;
   void workspace;
   const loop = execution.controlled_loop;
+  if(loop.enabled!==true){
+    loop.dry_run_result={executed:false,skipped:true,reason:"repair_gate_denied"};
+    loop.apply_result={executed:false,skipped:true,reason:"repair_gate_denied"};
+    return;
+  }
   const request = loop.dry_run_patch_request;
   if (!request || typeof request !== "object" || Array.isArray(request)) {
     loop.dry_run_result = { executed: false, skipped: true, reason: "missing_request" };
@@ -1549,12 +1484,12 @@ async function executeApprovedRepairApply(policy: ConsolePolicy, workspace: stri
   const expectedFiles = Array.isArray(expected) ? expected.map(String) : [];
   return applyUnifiedDiffPatch(policy, { workspacePath: workspace, patch, dryRun: false, expectedChangedFiles: expectedFiles, reason: typeof reason === "string" ? reason : "RC repair approved apply." });
 }
-async function executeRepairRecheck(workspace: string, validation: ValidationInventory, timeoutMs: number, commandLimit: number, execution: RcRepairExecutionContract): Promise<void> {
+async function executeRepairRecheck(workspace: string, validation: ValidationInventory, timeoutMs: number, commandLimit: number, execution: RcRepairExecutionContract,profile:RcValidationProfile): Promise<void> {
   void workspace; void validation; void timeoutMs; void commandLimit;
   const result = execution.controlled_loop.apply_result;
   const record = result && typeof result === "object" && !Array.isArray(result) ? result as Record<string, unknown> : null;
   if (Boolean(record?.applied)) {
-    execution.controlled_loop.post_apply_validation_result = await runValidationProfile(workspace, validation, timeoutMs, commandLimit);
+    execution.controlled_loop.post_apply_validation_result = await runValidationProfile(workspace, validation, timeoutMs, commandLimit,profile);
     execution.controlled_loop.vcs_gate = buildRepairVcsGate(execution.controlled_loop);
     return;
   }

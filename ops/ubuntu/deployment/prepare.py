@@ -4,6 +4,8 @@ import sys
 if not sys.flags.isolated:
     raise SystemExit('Use /usr/bin/python3 -I')
 import argparse
+import copy
+import stat
 import fcntl
 import hashlib
 import json
@@ -20,7 +22,7 @@ import uuid
 B = Path('/opt/console-mcp-deploy')
 L = Path('/home/alex/smartresponse/mcp/console-mcp')
 SYSTEM = Path('/etc/systemd/system')
-OPERATORS = ('deploy.py', 'gates.py', 'permissions-check.py', 'lease-check.mjs', 'diagnostic-test.ps1', 'prepare.py', 'release-store-selector.py', 'preservation-admission.py', 'browsing-pair-admission.py', 'browsing-pair-runtime.py', 'browsing-pair-cutover.py', 'browsing-pair-live-witness.py', 'browsing-pair-publication.py', 'browsing-pair-lifecycle.py')
+OPERATORS = ('deploy.py', 'gates.py', 'permissions-check.py', 'lease-check.mjs', 'diagnostic-test.ps1', 'prepare.py', 'release-store-selector.py', 'preservation-admission.py', 'browsing-pair-admission.py', 'browsing-pair-runtime.py', 'browsing-pair-cutover.py', 'browsing-pair-live-witness.py', 'browsing-pair-publication.py', 'browsing-pair-lifecycle.py', 'browsing-pair-checkpoint.py', 'browsing-pair-ingress-publication.py', 'browsing-pair-maintenance.py', 'browsing-pair-replay-publication.py', 'browsing-pair-host-fence.py', 'browsing-pair-legacy-unix-fence.py', 'browsing-pair-startup-transition.py', 'browsing-pair-diagnostic-receiver.py', 'browsing-pair-diagnostic-host.py', 'browsing-pair-host-files.py', 'browsing-pair-resume.py', 'browsing-pair-journal-adoption.py', 'browsing-pair-repo-tunnel-transition.py', 'browsing-pair-host-service.py', 'browsing-pair-guarded-rollback.py', 'browsing-pair-producer-transition.py', 'browsing-pair-runtime-switch.py', 'browsing-pair-guarded-host-operations.py', 'browsing-pair-root-session.py', 'browsing-pair-root-boundaries.py', 'browsing-pair-fixed-host.py', 'browsing-pair-independent-witness.py', 'admission-lock.py', 'browsing-pair-release-fence.py')
 STORE_SELECTOR = runpy.run_path(str(Path(__file__).with_name('release-store-selector.py')))['store']
 
 
@@ -36,6 +38,122 @@ def protected(path):
 
 def load(path):
     return json.loads(path.read_text())
+
+
+def guarded_member(path, *, optional=False):
+    # Fixed root-owned private inputs; never infer an approval from a build,
+    # a queue observation or the mere presence of a protected directory.
+    try:fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    except FileNotFoundError:
+        if optional:return None
+        raise
+    with os.fdopen(fd,'rb') as f:
+        a=os.fstat(f.fileno())
+        if not (stat.S_ISREG(a.st_mode) and a.st_uid==0 and a.st_nlink==1 and stat.S_IMODE(a.st_mode)==0o600 and 0<a.st_size<=4*1024*1024):
+            raise RuntimeError('GUARDED_PREPARE_MEMBER_CUSTODY')
+        raw=f.read(a.st_size+1)
+        stamp=lambda x:(x.st_dev,x.st_ino,x.st_uid,x.st_gid,x.st_mode,x.st_nlink,x.st_size,x.st_mtime_ns,x.st_ctime_ns)
+        if len(raw)!=a.st_size or stamp(a)!=stamp(os.fstat(f.fileno())) or stamp(a)!=stamp(path.lstat()):
+            raise RuntimeError('GUARDED_PREPARE_MEMBER_DRIFT')
+    return raw
+
+
+def guarded_json(raw):
+    def unique(items):
+        d={}
+        for k,v in items:
+            if k in d:raise RuntimeError('GUARDED_PREPARE_DUPLICATE_JSON')
+            d[k]=v
+        return d
+    value=json.loads(raw,object_pairs_hook=unique)
+    if type(value) is not dict:raise RuntimeError('GUARDED_PREPARE_JSON')
+    return value
+
+
+def guarded_contract(reg,intent,plan_raw,approval_raw,bridge_manifest,bridge_manifest_raw,source):
+    """Validate and assemble the exact existing journal schema.
+    This is preparation only; it never authorizes a service transition.
+    The owner approval is a separately supplied, immutable record.
+    """
+    def require(ok,reason):
+        if not ok:raise RuntimeError(reason)
+    pin=lambda raw:hashlib.sha256(raw).hexdigest()
+    require(type(intent) is dict and set(intent)=={'schemaVersion','candidate','checkpoint','maintenanceBootstrap','guardedRollback'} and type(intent['schemaVersion']) is int and intent['schemaVersion']==1,'GUARDED_PREPARE_INTENT_SCHEMA')
+    require(intent['candidate']==reg['candidate']==reg['sourceSHA'] and intent['checkpoint']==reg['checkpoint'],'GUARDED_PREPARE_INTENT_IDENTITY')
+    source=Path(source)
+    maintenance=runpy.run_path(str(source/'browsing-pair-maintenance.py'),run_name='guarded_prepare_maintenance')
+    bridge=runpy.run_path(str(source/'browsing-pair-guarded-rollback.py'),run_name='guarded_prepare_bridge')
+    cut=runpy.run_path(str(source/'browsing-pair-cutover.py'),run_name='guarded_prepare_cutover')
+    result=copy.deepcopy(reg)
+    result['maintenanceBootstrap']=copy.deepcopy(intent['maintenanceBootstrap'])
+    result['guardedRollback']=copy.deepcopy(intent['guardedRollback'])
+    m=maintenance['plan'](result);b=bridge['binding'](result)
+    require(m is not None and b is not None,'GUARDED_PREPARE_REQUIRED')
+    require(pin(plan_raw)==m['externalFencePlanSha256'] and pin(approval_raw)==m['activationApprovalSha256']==b['admissionSha256'],'GUARDED_PREPARE_EVIDENCE_PIN')
+    require(pin(bridge_manifest_raw)==b['manifestSha256'] and bridge_manifest==guarded_json(bridge_manifest_raw) and bridge_manifest['sourceCommit']==b['sourceSHA'],'GUARDED_PREPARE_BRIDGE_MANIFEST')
+    require(all(bridge_manifest['files'].get(k)==v for k,v in b['guardHashes'].items()),'GUARDED_PREPARE_BRIDGE_GUARDS')
+    plan=guarded_json(plan_raw)
+    require(plan['inventory']['bootId']==m['bootId'],'GUARDED_PREPARE_BOOT')
+    w=plan.get('witnesses')
+    require(type(w) is dict and set(w)=={'protected','oldUnixInodes','restoredExecutables'},'GUARDED_PREPARE_WITNESSES')
+    require(maintenance['digest'](w['protected'])==m['browserIdentitySha256'],'GUARDED_PREPARE_BROWSER_PIN')
+    old=w['oldUnixInodes']
+    require(type(old) is list and old==sorted(set(old)) and len(old)<=4096 and all(type(i) is int and i>0 for i in old),'GUARDED_PREPARE_OLD_INODES')
+    tcp=runpy.run_path(str(source/'browsing-pair-host-fence.py'),run_name='guarded_prepare_tcp')
+    unix=runpy.run_path(str(source/'browsing-pair-legacy-unix-fence.py'),run_name='guarded_prepare_unix')
+    generation=result['checkpoint'].rsplit('-',1)[-1]
+    tcp['render'](generation,plan['plan']['tcp']['ports'])
+    baseline=plan['plan']['unix']['directoryBaseline']
+    require(type(baseline) is dict and set(baseline)==set(unix['PATHS']),'GUARDED_PREPARE_UNIX_SET')
+    require(all(type(v) is dict and set(v)=={'dev','ino','uid','gid','mode'} and all(type(x) is int for x in v.values()) and v['dev']>=0 and v['ino']>0 and (v['uid'],v['gid'],v['mode'])==(993,1001,0o710) for v in baseline.values()),'GUARDED_PREPARE_UNIX_BASELINE')
+    producer=runpy.run_path(str(source/'browsing-pair-producer-transition.py'),run_name='guarded_prepare_producer')
+    expected_policy={'schemaVersion':1,'kind':'bounded-maintenance-restart','administratorModel':'trusted_cooperative_admin','historicalEngineReplayAllowed':False,'externalDeliveryGuarantee':'not_proven','externalRetryRiskExplicitlyAccepted':True,'producerScope':sorted(producer['UNITS']),'requireCompleteNativeExclusion':True}
+    require(type(plan.get('restartPolicy')) is dict and type(plan['restartPolicy'].get('schemaVersion')) is int and plan['restartPolicy']==expected_policy,'GUARDED_PREPARE_RESTART_POLICY')
+    require(type(w['restoredExecutables']) is dict and set(w['restoredExecutables'])==set(producer['UNITS'])-{producer['WATCHDOG']},'GUARDED_PREPARE_PRODUCER_SET')
+    require(all(type(v) is dict and set(v)=={'uid','executableSha256'} and type(v['uid']) is int and v['uid']>=0 and re.fullmatch('[0-9a-f]{64}',v['executableSha256']) for v in w['restoredExecutables'].values()),'GUARDED_PREPARE_PRODUCER_PIN')
+    # Exact approval binding, with no implicit wildcard or automatically
+    # generated approval. This schema is not itself activation permission:
+    # the independent host admission denials remain in force.
+    expected={'schemaVersion':1,'kind':'owner-maintenance-admission','candidate':result['candidate'],'checkpoint':result['checkpoint'],'incumbent':result['rollback'],'bridge':b['sourceSHA'],'bridgeManifestSha256':b['manifestSha256'],'bootId':m['bootId'],'externalFencePlanSha256':m['externalFencePlanSha256'],'browserIdentitySha256':m['browserIdentitySha256'],'outstandingInventorySha256':m['outstandingInventorySha256'],'unknownOutcomePolicy':m['unknownOutcomePolicy']}
+    require(guarded_json(approval_raw)==expected,'GUARDED_PREPARE_APPROVAL_BINDING')
+    # The checkpoint pin is added only after the existing checkpoint
+    # mechanism completes. Validate the real cutover schema whenever present.
+    if 'checkpointManifestSha256' in result:cut['binding'](result)
+    return result
+
+
+def load_guarded_intent():
+    raw=guarded_member(B/'guarded-prepare-intent.json')
+    i=guarded_json(raw)
+    if not re.fullmatch('[0-9]{8}T[0-9]{6}Z-[0-9a-f]{32}',i.get('checkpoint','')):
+        raise RuntimeError('GUARDED_PREPARE_GENERATION')
+    return raw,i
+
+
+def verify_guarded_inputs(reg,source,deploy,intent_raw):
+    current,i=load_guarded_intent()
+    if current!=intent_raw:raise RuntimeError('GUARDED_PREPARE_INTENT_DRIFT')
+    g=i['checkpoint'].rsplit('-',1)[-1]
+    plan=guarded_member(B/('maintenance-plan-'+g+'.json'))
+    approval=guarded_member(B/('maintenance-admission-'+g+'.json'))
+    tree=deploy['release']({'bridge':i['guardedRollback']['sourceSHA']},'bridge')
+    manifest=deploy['verify'](tree)
+    if deploy['pair_required'](tree) is not False:raise RuntimeError('GUARDED_PREPARE_BRIDGE_PAIR')
+    deploy['preservation_admission'](tree)
+    result=guarded_contract(reg,i,plan,approval,manifest,(tree/'release.json').read_bytes(),source)
+    # All observations are fresh and independently obtained. Root namespace
+    # admission and no-replay are intentionally NOT inferred here.
+    m=result['maintenanceBootstrap'];w=runpy.run_path(str(source/'browsing-pair-independent-witness.py'),run_name='guarded_prepare_witness')
+    live=runpy.run_path(str(source/'browsing-pair-live-witness.py'),run_name='guarded_prepare_live')
+    identity=live['proc_identity'](m['incumbentPid'])
+    if identity[0]!=m['incumbentStartTicks'] or Path('/proc/sys/kernel/random/boot_id').read_text().strip()!=m['bootId']:
+        raise RuntimeError('GUARDED_PREPARE_INCUMBENT_DRIFT')
+    a=w['outstanding']();z=w['outstanding']()
+    if a!=z or w['digest'](a)!=m['outstandingInventorySha256']:raise RuntimeError('GUARDED_PREPARE_QUEUE_DRIFT')
+    if w['digest'](w['protected']())!=m['browserIdentitySha256']:raise RuntimeError('GUARDED_PREPARE_BROWSER_DRIFT')
+    if live['proc_identity'](m['incumbentPid'])!=identity or load_guarded_intent()[0]!=intent_raw:
+        raise RuntimeError('GUARDED_PREPARE_OBSERVATION_DRIFT')
+    return result,tree
 
 
 def check_pending():
@@ -182,7 +300,8 @@ def prepare(sha, source, deploy, gates):
     health = gates['rpc'](pid, 3334, 'read_.system.console.health')
     if not health.get('ok') or health.get('pid') != pid or health.get('buildFingerprint') != old_manifest['buildFingerprint']:
         raise RuntimeError('Actual production health does not match the sealed rollback')
-    gates['queue']()
+    guarded=load_guarded_intent() if pair is not None else None
+    if guarded is None:gates['queue']()
     browser = gates['browser']()
     processes = gates['browser_processes']()
     target = (B / 'target-id').read_text().strip()
@@ -195,23 +314,31 @@ def prepare(sha, source, deploy, gates):
     runtime_plan = deploy['pair_runtime_plan'](candidate,pair,gates['show']) if pair is not None else None
     if runtime_plan is not None and runtime_plan['baseline']['consolePid'] != pid:
         raise RuntimeError('PAIR_RUNTIME_PID_DRIFT')
-    generation = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + '-' + uuid.uuid4().hex
-    checkpoint(generation, pid)
+    generation = guarded[1]['checkpoint'] if guarded is not None else time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + '-' + uuid.uuid4().hex
     reg = dict(schemaVersion=2, candidate=sha, sourceSHA=sha, rollback=old.name, oldPid=pid,
                checkpoint=generation, preparedAt=time.time(), probePort=53446, rollbackProbePort=53447,
                targetPort=9224, expectedWindowCount=len(browser['windows']),
                expectedPageCount=sum(t[1] == 'page' for c in browser['cdp'].values() for t in c['targets']),
                rollbackRegistryFingerprint=health['canonicalRegistryFingerprint'],
                operatorHashes={name: digest(source / name) for name in OPERATORS})
+    rollback_runtime=old
     if pair is not None:
         reg['browsingPair']=pair
         reg['browsingRuntimePlan']=runtime_plan
+        reg,rollback_runtime=verify_guarded_inputs(reg,source,deploy,guarded[0])
+    saved_checkpoint=checkpoint(generation,pid)
+    if pair is not None:
+        checkpoint_module=runpy.run_path(str(source/'browsing-pair-checkpoint.py'),run_name='pair_checkpoint')
+        reg['checkpointManifestSha256']=checkpoint_module['seal'](saved_checkpoint,generation)
+        checkpoint_module['verify_console_config'](saved_checkpoint,generation,reg['checkpointManifestSha256'],SYSTEM/'console-mcp.service',SYSTEM/'console-mcp.service.d',Path('/etc/console-mcp/console-mcp.env'))
+        checked,selected=verify_guarded_inputs(reg,source,deploy,guarded[0])
+        if checked!=reg or selected!=rollback_runtime:raise RuntimeError('GUARDED_PREPARE_BINDING_DRIFT')
     for name in OPERATORS:
         deploy['atomic'](B / name, (source / name).read_bytes(), 0o644)
     deploy['atomic'](B / 'browser-baseline.json', json.dumps(browser).encode(), 0o644)
     deploy['atomic'](B / 'browser-processes.json', json.dumps(processes).encode(), 0o644)
     deploy['atomic'](B / 'registry.json', json.dumps(reg, indent=2).encode(), 0o644)
-    configure_check('rollback', old, reg['rollbackProbePort'], deploy, reg)
+    configure_check('rollback', rollback_runtime, reg['rollbackProbePort'], deploy, reg)
     configure_check('candidate', candidate, reg['probePort'], deploy, reg)
     deploy['ctl']('daemon-reload')
     if int(gates['show']('console-mcp.service', 'MainPID')) != pid:
@@ -219,7 +346,45 @@ def prepare(sha, source, deploy, gates):
     print(json.dumps(dict(prepared=True, sourceSHA=sha, rollback=old.name, checkpoint=generation, productionRestarted=False)))
 
 
-def validate(sha, deploy, gates):
+def attest_incumbent(reg,deploy,gates):
+    expected=deploy['release'](reg,'rollback')
+    unit='console-mcp.service'
+    pid=reg.get('oldPid')
+    if type(pid) is not int or pid<=0 or gates['show'](unit,'ActiveState')!='active':
+        raise RuntimeError('VALIDATE_INCUMBENT_INACTIVE')
+    if int(gates['show'](unit,'MainPID'))!=pid or current_release(gates)!=expected:
+        raise RuntimeError('VALIDATE_INCUMBENT_IDENTITY_DRIFT')
+    identity=gates['process_identity'](pid)
+    manifest=deploy['verify'](expected)
+    health=gates['rpc'](pid,3334,'read_.system.console.health')
+    if (type(health) is not dict or health.get('ok') is not True or health.get('pid')!=pid
+            or health.get('buildFingerprint')!=manifest.get('buildFingerprint')
+            or not manifest.get('buildFingerprint')
+            or not reg.get('rollbackRegistryFingerprint')
+            or health.get('canonicalRegistryFingerprint')!=reg['rollbackRegistryFingerprint']):
+        raise RuntimeError('VALIDATE_INCUMBENT_HEALTH_DRIFT')
+    if gates['show'](unit,'ActiveState')!='active' or int(gates['show'](unit,'MainPID'))!=pid or current_release(gates)!=expected:
+        raise RuntimeError('VALIDATE_INCUMBENT_OBSERVATION_DRIFT')
+    if gates['process_identity'](pid)!=identity:raise RuntimeError('VALIDATE_INCUMBENT_PROCESS_DRIFT')
+    return {'pid':pid,'release':expected.name,'processIdentity':identity,'buildFingerprint':manifest['buildFingerprint'],
+            'registryFingerprint':reg['rollbackRegistryFingerprint']}
+
+
+def admit_sandbox(reg,deploy,gates):
+    incumbent=attest_incumbent(reg,deploy,gates)
+    candidate=deploy['release'](reg,'candidate')
+    rollback=deploy['release'](reg,'rollback') if reg.get('browsingPair') is None else deploy['release']({'bridge':reg['guardedRollback']['sourceSHA']},'bridge')
+    manifests={role:{**deploy['verify'](tree),'expectedCatalog':gates['expected_catalog'](tree)} for role,tree in (('candidate',candidate),('rollback',rollback))}
+    first=gates['sandbox_record']('candidate')
+    old=gates['sandbox_record']('rollback')
+    result=gates['verify_sandbox_set'](reg,incumbent,manifests,first,old,time.time())
+    if gates['sandbox_record']('candidate')!=first or gates['sandbox_record']('rollback')!=old or attest_incumbent(reg,deploy,gates)!=incumbent:
+        raise RuntimeError('SANDBOX_ADMISSION_DRIFT')
+    return result
+
+
+def validate(sha, deploy, gates, *, admission):
+    admission.assert_empty()
     check_pending()
     reg = load(B / 'registry.json')
     if reg['sourceSHA'] != sha or reg['candidate'] != sha:
@@ -229,12 +394,26 @@ def validate(sha, deploy, gates):
         if digest(B / name) != expected:
             raise RuntimeError('Administrative controller drift')
     pair=deploy['check_pair_generation'](deploy['release'](reg,'candidate'),reg)
+    incumbent=attest_incumbent(reg,deploy,gates)
+    if pair is not None:
+        checkpoint_module=runpy.run_path(str(B/'browsing-pair-checkpoint.py'),run_name='pair_checkpoint')
+        checkpoint_module['verify_console_config'](B/'checkpoints'/reg['checkpoint'],reg['checkpoint'],reg['checkpointManifestSha256'],SYSTEM/'console-mcp.service',SYSTEM/'console-mcp.service.d',Path('/etc/console-mcp/console-mcp.env'))
     if pair is not None and deploy['pair_runtime_plan'](deploy['release'](reg,'candidate'),pair,gates['show'])!=reg.get('browsingRuntimePlan'):
         raise RuntimeError('PAIR_RUNTIME_PLAN_DRIFT')
-    gates['queue']()
+    guarded=load_guarded_intent() if pair is not None else None
+    selected_rollback=None
+    if guarded is not None:
+        checked,selected_rollback=verify_guarded_inputs(reg,B,deploy,guarded[0])
+        if checked!=reg:raise RuntimeError('GUARDED_VALIDATE_BINDING_DRIFT')
+    else:gates['queue']()
     gates['verify_browser_snapshot'](reg)
+    validation_id=uuid.uuid4().hex
+    proofs={}
+    # Candidate record is the commit marker for both checks. Invalidate any
+    # previous marker before launching either isolated check.
+    deploy['atomic'](B/'sandbox-result.json',json.dumps({'passed':False,'validationId':validation_id}).encode())
     for role, port in (('rollback', reg['rollbackProbePort']), ('candidate', reg['probePort'])):
-        tree = deploy['release'](reg, role)
+        tree = selected_rollback if role=='rollback' and selected_rollback is not None else deploy['release'](reg, role)
         manifest = deploy['verify'](tree)
         unit = 'console-mcp-' + role + '-check.service'
         try:
@@ -242,26 +421,89 @@ def validate(sha, deploy, gates):
             if gates['show'](unit, 'ActiveState') != 'active':
                 raise RuntimeError('Isolated check unit is not active')
             pid = int(gates['show'](unit, 'MainPID'))
+            identity=gates['process_identity'](pid)
             health = gates['rpc'](pid, port, 'read_.system.console.health')
+            catalog=gates['catalog_witness'](gates['rpc'](pid,port,None),gates['expected_catalog'](tree))
+            if int(gates['show'](unit,'MainPID'))!=pid or gates['process_identity'](pid)!=identity:
+                raise RuntimeError('SANDBOX_CATALOG_PROCESS_DRIFT')
             if not health.get('ok') or health.get('pid') != pid or health.get('buildFingerprint') != manifest['buildFingerprint']:
                 raise RuntimeError('Isolated authenticated build verification failed')
             if role == 'rollback' and health['canonicalRegistryFingerprint'] != reg['rollbackRegistryFingerprint']:
                 raise RuntimeError('Rollback registry differs from current production')
             gates['verify_browser_snapshot'](reg)
-            proof = dict(passed=True, at=time.time(), registryFingerprint=health['canonicalRegistryFingerprint'],
-                         buildFingerprint=health['buildFingerprint'], pid=pid, sourceSHA=sha, **{role:reg[role]})
+            proof = dict(passed=True, at=time.time(), validationId=validation_id, registrySha256=gates['proof_digest'](reg), checkpoint=reg['checkpoint'], incumbent=incumbent, registryFingerprint=health['canonicalRegistryFingerprint'],
+                         buildFingerprint=health['buildFingerprint'], pid=pid, sourceSHA=sha, **catalog, **{role:reg[role]})
             if pair is not None:
                 proof['browsingPair']=pair
                 proof['browsingRuntimePlan']=reg['browsingRuntimePlan']
-            deploy['atomic'](B / ('sandbox-result.json' if role == 'candidate' else 'rollback-sandbox-result.json'), json.dumps(proof, indent=2).encode())
+                proof['runtimeSHA']=tree.name
+                proof['guardedRollback']=reg['guardedRollback']
+                proof['maintenanceBootstrap']=reg['maintenanceBootstrap']
+            proofs[role]=proof
         finally:
             deploy['ctl']('stop', unit)
+        if gates['show'](unit,'ActiveState')!='inactive' or gates['show'](unit,'MainPID')!='0':raise RuntimeError('SANDBOX_STOP_UNVERIFIED')
     deploy['check_pair_generation'](deploy['release'](reg,'candidate'),reg)
     if pair is not None and deploy['pair_runtime_plan'](deploy['release'](reg,'candidate'),pair,gates['show'])!=reg.get('browsingRuntimePlan'):
         raise RuntimeError('PAIR_RUNTIME_PLAN_DRIFT')
-    if int(gates['show']('console-mcp.service', 'MainPID')) != reg['oldPid']:
-        raise RuntimeError('Production PID changed during isolated validation')
+    if guarded is not None:
+        checked,selected=verify_guarded_inputs(reg,B,deploy,guarded[0])
+        if checked!=reg or selected!=selected_rollback:raise RuntimeError('GUARDED_VALIDATE_POST_DRIFT')
+    if attest_incumbent(reg,deploy,gates)!=incumbent:
+        raise RuntimeError('VALIDATE_INCUMBENT_POST_DRIFT')
+    # All operator pins were verified above. A stopped MainPID alone is
+    # insufficient: require stable idle systemd state and empty cgroups.
+    fence=runpy.run_path(str(B/'browsing-pair-release-fence.py'),run_name='validation_release_fence')
+    service=runpy.run_path(str(B/'browsing-pair-host-service.py'),run_name='validation_service_witness')
+    fence['require_retired'](service['empty'])
+    admission.assert_empty()
+    proofs['candidate']['rollbackProofSha256']=gates['proof_digest'](proofs['rollback'])
+    deploy['atomic'](B/'rollback-sandbox-result.json',json.dumps(proofs['rollback'],indent=2).encode())
+    deploy['atomic'](B/'sandbox-result.json',json.dumps(proofs['candidate'],indent=2).encode())
     print(json.dumps(dict(validated=True, sourceSHA=sha, productionRestarted=False)))
+
+
+def validate_with_admission(sha,deploy,gates):
+    """Existing administrative lock must already be held by main.
+    Hold the exact shared/exclusive boundary from before validation's queue
+    witness through durable proof publication; never create/repair the fence.
+    """
+    reg=load(B/'registry.json')
+    if reg.get('sourceSHA')!=sha or reg.get('candidate')!=sha:
+        raise RuntimeError('Prepared source identity mismatch')
+    name='admission-lock.py'
+    member=B/name
+    protected(member)
+    before=member.lstat()
+    if not stat.S_ISREG(before.st_mode) or before.st_uid!=0 or before.st_nlink!=1 or before.st_mode&0o022 or not 0<before.st_size<=65536:
+        raise RuntimeError('VALIDATION_ADMISSION_HELPER_CUSTODY')
+    stamp=lambda s:(s.st_dev,s.st_ino,s.st_uid,s.st_gid,s.st_mode,s.st_nlink,s.st_size,s.st_mtime_ns,s.st_ctime_ns)
+    fd=os.open(member,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    with os.fdopen(fd,'rb') as stream:
+        if stamp(os.fstat(stream.fileno()))!=stamp(before):
+            raise RuntimeError('VALIDATION_ADMISSION_HELPER_DRIFT')
+        raw=stream.read(65537)
+        if len(raw)!=before.st_size or stamp(os.fstat(stream.fileno()))!=stamp(before) or stamp(member.lstat())!=stamp(before):
+            raise RuntimeError('VALIDATION_ADMISSION_HELPER_DRIFT')
+    if hashlib.sha256(raw).hexdigest()!=reg.get('operatorHashes',{}).get(name):
+        raise RuntimeError('VALIDATION_ADMISSION_HELPER_PIN')
+    # Execute the verified bytes, not a second pathname lookup. The
+    # module is registered because dataclasses resolves its annotations.
+    import types
+    module=types.ModuleType('validation_admission_'+uuid.uuid4().hex)
+    module.__file__=str(member)
+    sys.modules[module.__name__]=module
+    try:
+        exec(compile(raw,str(member),'exec'),module.__dict__)
+        with module.Fence(module.production_boundary(),'exclusive',15) as fence:
+            fence.assert_empty()
+            if load(B/'registry.json')!=reg:
+                raise RuntimeError('VALIDATION_ADMISSION_REGISTRY_DRIFT')
+            # validate checks every installed operator pin, candidate and
+            # rollback, existing queue/guarded-intent and browser gates.
+            validate(sha,deploy,gates,admission=fence)
+    finally:
+        sys.modules.pop(module.__name__,None)
 
 
 def main():
@@ -291,7 +533,7 @@ def main():
         if args.action == 'prepare':
             prepare(args.sha, source, deploy, gates)
         else:
-            validate(args.sha, deploy, gates)
+            validate_with_admission(args.sha, deploy, gates)
 
 
 if __name__ == '__main__':

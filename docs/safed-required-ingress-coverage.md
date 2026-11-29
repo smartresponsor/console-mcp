@@ -1,0 +1,7 @@
+# Required admission ingress coverage
+
+The existing runtime tool ingress remains the single MCP registration wrapper. Required mode denies every tool except exact health/describe, two read-only release status routes, and the already fenced single worker tick (multi-tick remains denied in its own guard). Unknown read-prefixed tools are not trusted. Maintenance closure precedes required admission and permits only health. Invalid admission configuration denies non-health work. No additional public authority is granted.
+
+Managed Linux health, including smoke-test units, now uses static PowerShell capability detection, not the former background version probe, because health is exempt from ingress closure. This means version may be null in managed mode.
+
+This is a restricted commissioning mode, not a production-ready feature configuration. Required remains disabled/unset by default. Most existing tools would be unavailable if enabled. A successful handler return is not proof of descendant termination; do not blindly wrap all handlers in release_confirmed. Direct CLI, external workers, browser/CDP clients, independent services and prior runtime are not covered by this wrapper. Existing maintenance controller must separately fence, drain and verify their identities and cgroups. No live activation, config change, installation or historical merge. The original native fixture proves only the underlying primitives.

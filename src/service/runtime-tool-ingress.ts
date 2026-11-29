@@ -1,8 +1,21 @@
 import fs from "node:fs";
+import { deploymentAdmissionRequired } from "../Infrastructure/Process/DeploymentAdmission.js";
+import type { ServerResponse } from "node:http";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 const markerPath = "/var/lib/console-mcp-deployment-quiesce";
 const healthName = "read_.system.console.health";
+// Explicit audited control-plane reads and the already fenced single tick.
+// Names are exact, never inferred from read_ or a caller-supplied prefix.
+const requiredAdmissionTools = new Set([
+  "read_.system.console.describe",
+  "read_.release.runtime.status",
+  "read_.release.transaction.status",
+  "write.engine.worker.tick",
+]);
+export function requiredIngressAllows(name:string):boolean {
+  return name===healthName || requiredAdmissionTools.has(name);
+}
 
 export type IngressMarker = { state: "open" } | { state: "quiescing"; generation: string } | { state: "unavailable" };
 
@@ -41,7 +54,7 @@ export function decodeRuntimeIngressMarker(raw: Buffer): IngressMarker {
     ? { state: "quiescing", generation: value.slice(0, -1) } : { state: "unavailable" };
 }
 
-export function createRuntimeToolIngress(marker: () => IngressMarker, enabled: boolean) {
+export function createRuntimeToolIngress(marker: () => IngressMarker, enabled: boolean, required: () => boolean = () => false) {
   let active = 0;
   const read = (): IngressMarker => {
     try { return enabled ? marker() : { state: "open" }; }
@@ -68,10 +81,21 @@ export function createRuntimeToolIngress(marker: () => IngressMarker, enabled: b
         mutation_attempted: false, automatic_retry_allowed: false };
       return { isError: true, structuredContent: result, content: [{ type: "text", text: JSON.stringify(result) }] };
     }
+    // Admission required is a deliberately restricted commissioning mode.
+    // Unknown effects, including read-named handlers, never get an implicit
+    // release-confirmed disposition just because their Promise resolves.
+    let admissionRequired:boolean;
+    try { admissionRequired=required(); }
+    catch { return admissionDenied("DEPLOYMENT_ADMISSION_CONFIGURATION_INVALID"); }
+    if(admissionRequired&&!requiredIngressAllows(name))return admissionDenied("DEPLOYMENT_PRODUCER_NOT_ADMITTED");
     // No await between the marker check and admission/count increment.
     active++;
     try { return await handler(...args); }
     finally { active--; }
+  }
+  function admissionDenied(status:string) {
+    const result={ok:false,status,mutation_attempted:false,automatic_retry_allowed:false};
+    return {isError:true,structuredContent:result,content:[{type:"text",text:JSON.stringify(result)}]};
   }
   function wrap(server: McpServer): McpServer {
     return new Proxy(server, {
@@ -85,8 +109,19 @@ export function createRuntimeToolIngress(marker: () => IngressMarker, enabled: b
       },
     }) as McpServer;
   }
-  return { snapshot, invoke, wrap };
+  function rejectClosedUnixRequest(res: ServerResponse): boolean {
+    const state = read();
+    if (state.state === "open") return false;
+    // Check before HTTP routing, auth, trace, body parsing or dispatch.
+    // Applies to every request, including a reused/accepted descriptor.
+    res.writeHead(503, { "Content-Type": "application/json; charset=utf-8",
+      "Connection": "close", "Cache-Control": "no-store" });
+    res.end(JSON.stringify({ ok: false, status: "RUNTIME_UNIX_INGRESS_QUIESCED",
+      reason: state.state, mutation_attempted: false, automatic_retry_allowed: false }));
+    return true;
+  }
+  return { snapshot, invoke, wrap, rejectClosedUnixRequest };
 }
 
 export const runtimeToolIngress = createRuntimeToolIngress(readMarker,
-  process.platform === "linux" && process.env.CONSOLE_MCP_MANAGED_RUNTIME?.trim() === "systemd");
+  process.platform === "linux" && process.env.CONSOLE_MCP_MANAGED_RUNTIME?.trim() === "systemd", deploymentAdmissionRequired);

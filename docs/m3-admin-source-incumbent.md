@@ -1,0 +1,5 @@
+# Source provenance and incumbent validation
+
+The sealer checks exact SHA and tree, native ownership, clean tracked/untracked status, and cached origin/master ancestry before and after the committed archive. It uses a sanitized Git environment, no positive safe.directory grants, and no replace refs. A cached remote ref is not a fresh remote attestation or signed source authorization. A trusted owner can still mutate the repository between sampled observations; exact immutable signed source admission remains required.
+
+Validation independently checks the incumbent loaded release, active state, PID, sealed build and authenticated registry fingerprint before sandbox effects and after isolated checks. Sandbox evidence records checkpoint and sampled incumbent identity. Consumption of the extended proof, full operator custody, boot/start identity for legacy releases, and compatibility against actual sealed rollback artifacts remain independent gates. Existing paired guard remains unchanged. No privileged commands or historical authorizers executed.

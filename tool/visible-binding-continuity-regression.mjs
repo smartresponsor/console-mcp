@@ -16,6 +16,7 @@ const failure = reason => ({...proof(),ok:false,status:'WEB_VISIBLE_SESSION_REQU
  visibility_verified:false,user_interaction_ready:false});
 let inspections = [], selections = [], handlers = [], invoked = [];
 let afterHandler = null;
+let handlerResult = null;
 let current = proof(), discovery = failure('AMBIGUOUS_VISIBLE_SESSIONS');
 const probes = {
  select:async (ports,id) => { selections.push({ports,id}); return id ? (ports.includes(Number(new URL(current.evidence.endpoint).port)) && id === current.evidence.targetId ? current : failure('BROWSER_TARGET_STALE')) : discovery; },
@@ -30,7 +31,7 @@ async function call(name,input={},scope='client-one') {
  server.registerTool(name,{},async args=>{
   invoked.push({name,args}); handlers.push(name);
   if (afterHandler) current = afterHandler;
-  return {content:[{type:'text',text:JSON.stringify({ok:true,status:name==='write.web.browser.bind'?'WEB_TARGET_BOUND':'OK'})}]};
+  return {content:[{type:'text',text:JSON.stringify(handlerResult ?? {ok:true,status:name==='write.web.browser.bind'?'WEB_TARGET_BOUND':'OK'})}]};
  });
  return parse(await runWithMcpRequestContext('fixture',()=>registered.get(name)(input),scope));
 }
@@ -112,10 +113,23 @@ const uncertain=await call('write.web.page.click',{},'post-change');
 assert.equal(uncertain.ok,false);
 assert.equal(uncertain.outcome_unknown,true);
 assert.equal(uncertain.automatic_retry_allowed,false);
+assert.equal(uncertain.console_outcome.disposition,'terminal_uncertain');
 assert.equal(uncertain.visible_session.reason,'VISIBLE_TARGET_IDENTITY_CHANGED');
 assert.equal(uncertain.visible_session.evidence.verifiedAt,null);
 assert.equal(uncertain.visible_session.states.includes('USER_INTERACTION_READY'),false);
 afterHandler=null;
+// Upstream failure survives postcondition denial without raw error duplication.
+current=proof();
+await call('write.web.browser.bind',{browserSession:'visible',targetId:A},'capture-failure');
+handlerResult={ok:false,status:'WEB_PAGE_CAPTURE_FAILED',error:'fixture downstream failure'};
+afterHandler=failure('VISIBILITY_UNKNOWN');
+const failedCapture=await call('read_.web.page.capture',{browserSession:'visible'},'capture-failure');
+assert.equal(failedCapture.ok,false);
+assert.equal(failedCapture.upstream_status,'WEB_PAGE_CAPTURE_FAILED');
+assert.equal(failedCapture.upstream_error_present,true);
+assert.equal(failedCapture.outcome_unknown,true);
+assert.equal(failedCapture.automatic_retry_allowed,false);
+handlerResult=null;afterHandler=null;
 // Duplicate exact targets across CDP instances must not return success-shaped denials.
 let duplicateInvoked=false;
 const duplicateHandlers=new Map();
@@ -136,3 +150,11 @@ if (process.platform !== 'win32') {
  assert.equal(duplicate.outcome_unknown,true);
 }
 console.log('Visible binding continuity regression PASS');
+
+const {assessBrowserAuthContinuity}=await import('../dist/service/browser-auth-continuity.js');
+for(const [observation,status] of [['LOGIN_UI_PRESENT','WEB_AUTH_LOGIN_REQUIRED'],['MFA_UI_PRESENT','WEB_AUTH_MFA_REQUIRED'],['CAPTCHA_UI_PRESENT','WEB_AUTH_CAPTCHA_REQUIRED'],['NOT_DETECTED','WEB_AUTH_CONTINUITY_UNKNOWN']]){
+ const a=proof(),b={...proof(),page_authentication_observation:observation};
+ const result=assessBrowserAuthContinuity(a,b);
+ assert.equal(result.status,status);assert.equal(result.authenticated,false);
+}
+assert.equal(assessBrowserAuthContinuity(proof(),proof({targetId:B})).status,'WEB_AUTH_SESSION_IDENTITY_CHANGED');

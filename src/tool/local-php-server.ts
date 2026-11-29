@@ -1,6 +1,8 @@
+import { assertManagedExecutionAdmission } from "../Infrastructure/Process/ManagedExecutionAdmission.js";
+import { runtimeStartHold, reserveManagedRuntimeStart, recordManagedRuntimeObservation, stopWithoutNativeOwnership } from "../Infrastructure/Process/ManagedRuntimeRecovery.js";
 import { spawn } from "node:child_process";
 import { closeSync, existsSync, openSync, readFileSync } from "node:fs";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import path from "node:path";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -48,7 +50,6 @@ type HttpProbe = {
   error: string | null;
 };
 
-type CommandResult = Awaited<ReturnType<typeof runSupervisedCommand>>;
 
 export function registerLocalPhpServerTool(server: McpServer, policy: ConsolePolicy, authConfig: ConsoleAuthConfig): void {
   const readRegistration = buildConsoleToolRegistration(authConfig);
@@ -123,6 +124,7 @@ async function runLocalPhpServer(policy: ConsolePolicy, input: LocalPhpInput): P
 
   if (input.action === "restart") {
     const stopped = await stopManagedServer(workspace, statePath, host, port, healthPath);
+    if (stopped.ok !== true) return { ok: false, action: "restart", status: "MANAGED_RESTART_STOP_UNVERIFIED", stopped };
     const started = await startManagedServer(workspace, statePath, host, port, resolved.publicDir, resolved.router, healthPath, waitMs);
     return { ok: Boolean(started.ok), action: input.action, stopped, started };
   }
@@ -212,22 +214,9 @@ async function buildStatus(workspace: string, statePath: string, host: LocalPhpH
 }
 
 async function startManagedServer(workspace: string, statePath: string, host: LocalPhpHost, port: number, publicDir: string, router: string, healthPath: string, waitMs: number): Promise<Record<string, unknown>> {
-  const existingState = await readState(statePath);
-  const existingManaged = await getManagedProcessStatus(statePath, existingState);
-  const existingProbe = await probeHttp(buildUrl(host, port, healthPath), 3000);
-  if (existingManaged.running && existingProbe.ok) {
-    return {
-      ok: true,
-      action: "start",
-      alreadyRunning: true,
-      workspace,
-      host,
-      port,
-      managed: existingManaged,
-      probe: existingProbe,
-      state: existingState ? sanitizeState(existingState) : null,
-    };
-  }
+  assertManagedExecutionAdmission(workspace, "php", true);
+  const hold = await runtimeStartHold(statePath, host, port);
+  if (hold) return hold;
 
   const runtimeDir = path.dirname(statePath);
   const logDir = path.join(runtimeDir, "local-php-server-log");
@@ -240,7 +229,9 @@ async function startManagedServer(workspace: string, statePath: string, host: Lo
   const startedAt = new Date().toISOString();
   const php = resolveCommandExecutable("php").replaceAll("\"", "");
 
+  let reservation: Awaited<ReturnType<typeof reserveManagedRuntimeStart>> | undefined;
   try {
+    reservation = await reserveManagedRuntimeStart(statePath);
     const child = spawn(php, ["-S", `${host}:${port}`, "-t", publicDir, router], {
       cwd: workspace,
       detached: true,
@@ -249,6 +240,7 @@ async function startManagedServer(workspace: string, statePath: string, host: Lo
       stdio: ["ignore", outFd, errFd],
     });
 
+    child.on("error", () => { /* retained marker requires reconciliation */ });
     child.unref();
     const state: LocalPhpState = {
       tool: "local-php-server",
@@ -264,7 +256,7 @@ async function startManagedServer(workspace: string, statePath: string, host: Lo
       stdoutLog,
       stderrLog,
     };
-    await writeState(statePath, state);
+    await recordManagedRuntimeObservation(reservation, state);
 
     const probe = await waitForHttp(state.url, waitMs);
     const managed = await getManagedProcessStatus(statePath, state);
@@ -282,46 +274,14 @@ async function startManagedServer(workspace: string, statePath: string, host: Lo
       state: sanitizeState(state),
     };
   } finally {
+    await reservation?.close();
     closeSync(outFd);
     closeSync(errFd);
   }
 }
 
 async function stopManagedServer(workspace: string, statePath: string, host: LocalPhpHost, port: number, healthPath: string): Promise<Record<string, unknown>> {
-  const state = await readState(statePath);
-  const before = await getManagedProcessStatus(statePath, state);
-  if (!state || !before.running || state.pid <= 0) {
-    const probe = await probeHttp(buildUrl(host, port, healthPath), 3000);
-    return {
-      ok: !probe.ok,
-      action: "stop",
-      stopped: false,
-      reason: state ? "managed_process_not_running" : "managed_state_not_found",
-      workspace,
-      host,
-      port,
-      managed: before,
-      probe,
-      state: state ? sanitizeState(state) : null,
-    };
-  }
-
-  const taskkill = await runSupervisedCommand(workspace, "taskkill", ["/PID", String(state.pid), "/T", "/F"], 30000, 1024 * 1024);
-  await rm(statePath, { force: true });
-  await sleep(1000);
-  const probe = await probeHttp(buildUrl(state.host, state.port, state.healthPath), 3000);
-  return {
-    ok: taskkill.ok || !probe.ok,
-    action: "stop",
-    stopped: taskkill.ok,
-    workspace,
-    host: state.host,
-    port: state.port,
-    taskkill: sanitizeCommandResult(taskkill),
-    managedBefore: before,
-    probe,
-    state: sanitizeState(state),
-  };
+  return { ...await stopWithoutNativeOwnership(statePath), action: "stop" };
 }
 
 function getStatePath(workspace: string, port: number): string {
@@ -339,10 +299,7 @@ async function readState(statePath: string): Promise<LocalPhpState | null> {
   return parsed as LocalPhpState;
 }
 
-async function writeState(statePath: string, state: LocalPhpState): Promise<void> {
-  await mkdir(path.dirname(statePath), { recursive: true });
-  await writeFile(statePath, `${JSON.stringify(state, null, 2)}\n`, "utf8");
-}
+
 
 async function getManagedProcessStatus(statePath: string, state: LocalPhpState | null): Promise<ProcessStatus> {
   if (!state || state.pid <= 0) {
@@ -415,11 +372,7 @@ function sanitizeState(state: LocalPhpState): Record<string, unknown> {
   };
 }
 
-function sanitizeCommandResult(result: CommandResult): Record<string, unknown> {
-  const stdout = truncateOutput(result.stdout);
-  const stderr = truncateOutput(result.stderr);
-  return { ok: result.ok, command: result.command, args: result.args, cwd: result.cwd, exitCode: result.exitCode, stdout: stdout.text, stdoutTruncated: stdout.truncated, stderr: stderr.text, stderrTruncated: stderr.truncated };
-}
+
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));

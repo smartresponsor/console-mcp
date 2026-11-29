@@ -1,7 +1,8 @@
 import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
-import { readFile, rm } from "node:fs/promises";
+import os from "node:os";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { generateKeyPair, exportJWK, SignJWT } from "jose";
@@ -18,14 +19,14 @@ publicJwk.use = "sig";
 publicJwk.alg = "RS256";
 
 const issuerPort = await getFreePort();
-const consolePort = await getFreePort();
+const consolePort=await getFreePort(true);
 const issuerOrigin = `http://127.0.0.1:${issuerPort}/`;
 const issuerOriginNoSlash = issuerOrigin.slice(0, -1);
 const consoleOrigin = `http://127.0.0.1:${consolePort}`;
 const jwksPath = "/.well-known/jwks.json";
 const jwksUri = new URL(jwksPath, issuerOrigin).toString();
 const scope = "console:read";
-const transcriptDir = path.join(rootDir, "var", "transcript");
+const transcriptDir = await mkdtemp(path.join(os.tmpdir(),"m3-oauth-trace-"));
 const httpTracePath = path.join(transcriptDir, "http-trace.ndjson");
 const oauthDebugPath = path.join(transcriptDir, "oauth-debug.ndjson");
 
@@ -67,6 +68,9 @@ await listen(issuerServer, issuerPort);
 
 const serverEnv = {
   ...process.env,
+  CONSOLE_MCP_WORKSPACE_ROOT: transcriptDir,
+  CONSOLE_MCP_TRANSCRIPT_DIR: transcriptDir,
+  CONSOLE_MCP_RELEASE_PROBE:"1",
   CONSOLE_MCP_AUTH_MODE: "oauth",
   CONSOLE_MCP_SERVER_NAME: "oauth-smoke-mcp",
   CONSOLE_MCP_PUBLIC_ORIGIN: consoleOrigin,
@@ -78,7 +82,7 @@ const serverEnv = {
   CONSOLE_MCP_OAUTH_DEBUG: "1",
   CONSOLE_MCP_HOST: "127.0.0.1",
   CONSOLE_MCP_PORT: String(consolePort),
-  CONSOLE_MCP_MANAGED_RUNTIME: "watchdog-session-relay",
+  CONSOLE_MCP_MANAGED_RUNTIME: "smoke-test",
   CONSOLE_MCP_BEARER_TOKEN: "",
 };
 
@@ -150,6 +154,48 @@ try {
   const describe = await client.callTool({ name: "read_.system.console.describe", arguments: {} });
   const health = await client.callTool({ name: "read_.system.console.health", arguments: {} });
   const tools = await client.listTools();
+  const writeTool=tools.tools.find(t=>t.name.startsWith("write."));
+  assert(writeTool,"write capability present in catalog fixture");
+  const call=(id,name)=>({jsonrpc:"2.0",id,method:"tools/call",params:{name,arguments:{}}});
+  for(const [id,body] of [[9201,call(9201,writeTool.name)],[9202,[call(9202,"read_.system.console.health"),call(9203,writeTool.name)]],
+      [9204,call(9204,"write.unknown.invalid")],[9205,{jsonrpc:"2.0",id:9205,method:"tools/call",params:{name:123}}]]){
+    const denied=await fetch(consoleOrigin+"/mcp",{method:"POST",headers:{Authorization:`Bearer ${token}`,"content-type":"application/json",accept:"application/json, text/event-stream"},body:JSON.stringify(body)});
+    assert(denied.status===403,"scope gate denies "+id);await denied.text();
+  }
+  const requestTrace=path.join(transcriptDir,"mcp-request-trace.ndjson");
+  let blocked=[];
+  for(let i=0;i<100;i++){
+    blocked=(await readNdjson(requestTrace)).filter(r=>r.auth_failure_class==="oauth_tool_scope_validation");
+    if(blocked.length===4)break;await delay(30);
+  }
+  assert(blocked.length===4&&blocked.every(r=>r.mcp_dispatch_reached===false),"all scope denials precede SDK dispatch");
+  const {sanitizeDiagnosticText}=await import("../dist/Infrastructure/Diagnostics/RuntimeDiagnostics.js");
+  for(const raw of ["?state=STATE_TEST&code_challenge=CHALLENGE_TEST&code_verifier=VERIFIER_TEST",'{"state":"STATE_TEST","code_verifier":"VERIFIER_TEST"}',"--state=STATE_TEST --code_verifier=VERIFIER_TEST"]){
+    const clean=sanitizeDiagnosticText(raw);assert(!/STATE_TEST|CHALLENGE_TEST|VERIFIER_TEST/.test(clean),"PKCE redaction");
+  }
+  console.log("OAUTH_EXACT_TOOL_SCOPE_AND_BATCH_DENIAL_PASS");
+  const both=await new SignJWT({scope:"console:read console:write"}).setProtectedHeader({alg:"RS256",kid:publicJwk.kid})
+    .setIssuer(issuerOrigin).setAudience(consoleOrigin).setIssuedAt().setExpirationTime("5m").sign(issuerKeys.privateKey);
+  const request=async(route,body)=>fetch(consoleOrigin+route,{method:"POST",headers:{Authorization:"Bearer "+both,"content-type":"application/json",accept:"application/json, text/event-stream"},body:JSON.stringify(body),signal:AbortSignal.timeout(10000)});
+  const decode=async(response)=>{const raw=await response.text();return JSON.parse(raw.split("\n").find(l=>l.startsWith("data: "))?.slice(6)??raw);};
+  const groups=["browser","repo"];
+  const admission=JSON.parse(await readFile(path.join(rootDir,"policy/console-tool-admission.json"),"utf8"));
+  const lists=await Promise.all(groups.map(async(group,i)=>{
+    const response=await request("/mcp/"+group,{jsonrpc:"2.0",id:9300+i,method:"tools/list",params:{}});
+    assert(response.status===200,"facade listing "+group);const result=await decode(response);
+    const names=result.result.tools.map(t=>t.name).sort();
+    const expected=admission.declarations.filter(d=>d.consumers.includes("chatgpt")&&d.lifecycle!=="retired"&&d.name.split(".")[1]===group).map(d=>d.name).sort();
+    assert(JSON.stringify(names)===JSON.stringify(expected),"exact projection "+group);return names;
+  }));
+  assert(lists[0].length>0&&lists[1].length>0&&!lists[0].some(x=>lists[1].includes(x)),"facade disjointness");
+  const rejected=await Promise.all(groups.map((group,i)=>request("/mcp/"+group,call(9310+i,lists[1-i].find(n=>n.startsWith("read_."))))));
+  for(const response of rejected){assert(response.status===403,"cross facade denial");await response.text();}
+  for(let i=0;i<100;i++){
+    blocked=(await readNdjson(requestTrace)).filter(r=>r.auth_failure_class==="oauth_tool_scope_validation");
+    if(blocked.length===6)break;await delay(30);
+  }
+  assert(blocked.length===6&&blocked.every(r=>r.mcp_dispatch_reached===false),"cross facade requests never dispatched");
+  console.log("OAUTH_CONCURRENT_BROWSER_REPO_ISOLATION_PASS");
 
   await transport.close();
   await client.close?.();
@@ -188,6 +234,7 @@ try {
   if (server.exitCode === null && server.signalCode === null) {
     await once(server, "exit").catch(() => undefined);
   }
+  await rm(transcriptDir,{recursive:true,force:true});
 }
 
 function assert(condition, label) {
@@ -226,9 +273,9 @@ async function waitForMetadata(url) {
   throw new Error(`console-mcp metadata endpoint did not become ready in time.\n${logs.join("")}`);
 }
 
-async function getFreePort() {
+async function getFreePort(high=false) {
   const server = createServer();
-  await listen(server, 0);
+  await listen(server, high ? 49152+Math.floor(Math.random()*16384):0);
   const address = server.address();
   const port = typeof address === "object" && address ? address.port : null;
   await closeServer(server);

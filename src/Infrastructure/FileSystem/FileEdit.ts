@@ -2,7 +2,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import crypto from "node:crypto";
 import type { ConsolePolicy } from "../../Policy/ConsolePolicy.js";
-import { assertNotWorkspaceUmbrellaRoot } from "../../service/code-memory-scope.js";
+import { assertNotWorkspaceUmbrellaRoot } from "../../Application/CodeMemory/CodeMemoryScope.js";
 import { assertReadablePath, isWithinRoot } from "../../Policy/PathGuard.js";
 import { sanitizeText } from "../Process/ProcessRuntime.js";
 import { assertOwnerMutationTarget } from "../Process/RepositoryMutationContract.js";

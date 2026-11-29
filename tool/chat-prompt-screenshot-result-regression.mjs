@@ -17,6 +17,11 @@ assert.equal(result.content[0].text.includes(url), false);
 assert.equal(result.content[0].text.includes(png.toString("base64")), false);
 assert.equal(result.structuredContent.artifact.sha256, metadata.sha256);
 assert.equal(result.structuredContent.artifact.bytes, png.length);
+assert.equal(result.structuredContent.themeSource, "local_time_fallback");
+const systemPlan = prepareChatPromptScreenshot(url, new Date(), "dark");
+const systemResult = CallToolResultSchema.parse(chatPromptScreenshotResult({ plan: systemPlan, png, metadata }));
+assert.equal(systemResult.structuredContent.themeSource, "system");
+assert.equal(systemResult.structuredContent.theme, "dark");
 for (const bad of [{ png: Buffer.from([0]) }, { metadata: { ...metadata, sha256: "0".repeat(64) } }]) {
   const failure = CallToolResultSchema.parse(chatPromptScreenshotResult({ plan, png, metadata, ...bad }));
   assert.equal(failure.isError, true);

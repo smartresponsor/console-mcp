@@ -17,7 +17,12 @@ export function nativeGitArguments(cwd: string, args: readonly string[]): string
   const routing = process.platform === "linux" && process.env.CONSOLE_MCP_REPO_OWNER_ROUTING === "1";
   const resolved = path.resolve(cwd);
   if (routing && !isOwnerManagedGitPath(cwd) && isOwnerManagedGitPath(realpathSync(resolved))) throw new Error("GIT_OWNER_PATH_UNSAFE");
-  if (!isOwnerManagedGitPath(cwd)) return [...args];
+  // Status is observational, including on ordinary and owner-executed repos.
+  // Do not add safe.directory exceptions; suppress fsmonitor and index refresh.
+  const statusArgs = args[0]==="status"
+    ? ["--no-optional-locks","-c","core.fsmonitor=false","-c","diff.autoRefreshIndex=false",...args]
+    : [...args];
+  if (!isOwnerManagedGitPath(cwd)) return statusArgs;
   if (realpathSync(resolved) !== resolved) throw new Error("GIT_OWNER_PATH_UNSAFE");
   // Only these two existing internal overrides are supported.
   let i = 0;
@@ -46,7 +51,7 @@ export function nativeGitArguments(cwd: string, args: readonly string[]): string
     if (!readOnly || rest.some(a=>/^--(?:output(?:=|$)|ext-diff$|textconv$|write(?:=|$)|update(?:=|$))/.test(a))) throw new Error("GIT_OWNER_ROUTE_REQUIRED");
     return ["--no-optional-locks","-c","safe.directory=","-c","diff.autoRefreshIndex=false","-c","core.fsmonitor=false",...args];
   }
-  return ["-c", "safe.directory=", ...args];
+  return ["-c", "safe.directory=", ...statusArgs];
 }
 
 export function canonicalOwnerDirectory(cwd: string, allowRoot = false): void {

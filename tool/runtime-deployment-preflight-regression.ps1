@@ -1,4 +1,10 @@
+param([switch]$GitMarkerRegression)
 $ErrorActionPreference = 'Stop'
+if ($GitMarkerRegression) {
+  & node (Join-Path $PSScriptRoot 'git-operation-marker-regression.mjs')
+  if ($LASTEXITCODE -ne 0) { throw 'GIT_MARKER_REGRESSION_FAILED' }
+  exit 0
+}
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 # Trust only this isolated checkout for this test process and its child processes.
 $existingGitConfigCount = 0
@@ -13,10 +19,20 @@ $env:GIT_CONFIG_COUNT = [string]($existingGitConfigCount + 1)
 $script = Join-Path $PSScriptRoot 'runtime-deployment-preflight.ps1'
 . (Join-Path $PSScriptRoot 'test-fixture.ps1')
 $temp = New-ConsoleTestFixture -Prefix 'cmcp-preflight'
+function Add-FixtureGitTrust([string]$Path) {
+  $resolved = (Resolve-Path -LiteralPath $Path -ErrorAction Stop).Path
+  if ($resolved -ne $root -and -not $resolved.StartsWith($temp + [IO.Path]::DirectorySeparatorChar,[StringComparison]::Ordinal)) { throw 'FIXTURE_TRUST_OUTSIDE_SCOPE' }
+  $count = [int]$env:GIT_CONFIG_COUNT
+  if ($count -lt 0 -or $count -ge 1000) { throw 'FIXTURE_TRUST_COUNT' }
+  Set-Item -Path "Env:GIT_CONFIG_KEY_$count" -Value 'safe.directory'
+  Set-Item -Path "Env:GIT_CONFIG_VALUE_$count" -Value $resolved
+  $env:GIT_CONFIG_COUNT = [string]($count + 1)
+}
 try {
   $candidate = Join-Path $temp 'candidate'
   & git -C $root worktree add --detach $candidate HEAD | Out-Null
   if ($LASTEXITCODE -ne 0) { throw 'Cannot create isolated candidate' }
+  Add-FixtureGitTrust $candidate
   $sha = (& git -C $candidate rev-parse HEAD).Trim()
   $output = & pwsh -NoProfile -File $script -WorkspacePath $root -CandidatePath $candidate -ExpectedCommit $sha 2>&1
   $exit = $LASTEXITCODE
@@ -33,6 +49,7 @@ try {
   $active = Join-Path $temp 'active-dirty'
   & git -C $root worktree add --detach $active HEAD | Out-Null
   if ($LASTEXITCODE -ne 0) { throw 'Cannot create isolated active worktree' }
+  Add-FixtureGitTrust $active
   try {
     Set-Content -LiteralPath (Join-Path $active 'local-unsaved-change.txt') -Value 'preserve me'
     New-Item -ItemType Directory -Path (Join-Path $candidate 'dist') -Force | Out-Null

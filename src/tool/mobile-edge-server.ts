@@ -1,6 +1,8 @@
+import { assertManagedExecutionAdmission } from "../Infrastructure/Process/ManagedExecutionAdmission.js";
+import { runtimeStartHold, reserveManagedRuntimeStart, recordManagedRuntimeObservation, stopWithoutNativeOwnership } from "../Infrastructure/Process/ManagedRuntimeRecovery.js";
 import { spawn } from "node:child_process";
 import { closeSync, existsSync, openSync } from "node:fs";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import path from "node:path";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -45,7 +47,6 @@ type HealthStatus = {
   error: string | null;
 };
 
-type SupervisedCommandShape = Awaited<ReturnType<typeof runSupervisedCommand>>;
 
 export function registerMobileEdgeServerTool(server: McpServer, policy: ConsolePolicy, authConfig: ConsoleAuthConfig): void {
   const readRegistration = buildConsoleToolRegistration(authConfig);
@@ -99,6 +100,7 @@ async function runMobileEdgeServer(policy: ConsolePolicy, workspacePath: string,
 
   if (action === "restart") {
     const stopped = await stopManagedServer(cwd, statePath, port);
+    if (stopped.ok !== true) return { ok: false, action: "restart", status: "MANAGED_RESTART_STOP_UNVERIFIED", stopped };
     const started = await startManagedServer(cwd, statePath, port, script, waitMs);
     return { ok: Boolean(started.ok), action, stopped, started };
   }
@@ -149,21 +151,9 @@ async function buildStatus(cwd: string, statePath: string, port: number): Promis
 }
 
 async function startManagedServer(cwd: string, statePath: string, port: number, script: MobileEdgeScript, waitMs: number): Promise<Record<string, unknown>> {
-  const existingState = await readState(statePath);
-  const existingProcess = await getManagedProcessStatus(statePath, existingState);
-  const existingHealth = await probeHealth(buildHealthUrl(port), 3000);
-  if (existingProcess.running && existingHealth.ok) {
-    return {
-      ok: true,
-      action: "start",
-      alreadyRunning: true,
-      cwd,
-      port,
-      managed: existingProcess,
-      health: existingHealth,
-      state: existingState ? sanitizeState(existingState) : null,
-    };
-  }
+  assertManagedExecutionAdmission(cwd, "npm", true);
+  const hold = await runtimeStartHold(statePath, "127.0.0.1", port);
+  if (hold) return hold;
 
   const runtimeDir = path.dirname(statePath);
   const logDir = path.join(runtimeDir, "mobile-edge-log");
@@ -177,7 +167,9 @@ async function startManagedServer(cwd: string, statePath: string, port: number, 
   const npm = resolveCommandExecutable("npm").replaceAll("\"", "");
   const startedAt = new Date().toISOString();
 
+  let reservation: Awaited<ReturnType<typeof reserveManagedRuntimeStart>> | undefined;
   try {
+    reservation = await reserveManagedRuntimeStart(statePath);
     const child = spawn(npm, ["run", script], {
       cwd,
       detached: true,
@@ -189,6 +181,7 @@ async function startManagedServer(cwd: string, statePath: string, port: number, 
       stdio: ["ignore", outFd, errFd],
     });
 
+    child.on("error", () => { /* retained marker requires reconciliation */ });
     child.unref();
     const state: MobileEdgeState = {
       packageName: managedPackageName,
@@ -201,7 +194,7 @@ async function startManagedServer(cwd: string, statePath: string, port: number, 
       stdoutLog,
       stderrLog,
     };
-    await writeState(statePath, state);
+    await recordManagedRuntimeObservation(reservation, state);
 
     const health = await waitForHealth(state.healthUrl, waitMs);
     const processStatus = await getManagedProcessStatus(statePath, state);
@@ -217,44 +210,14 @@ async function startManagedServer(cwd: string, statePath: string, port: number, 
       state: sanitizeState(state),
     };
   } finally {
+    await reservation?.close();
     closeSync(outFd);
     closeSync(errFd);
   }
 }
 
 async function stopManagedServer(cwd: string, statePath: string, port: number): Promise<Record<string, unknown>> {
-  const state = await readState(statePath);
-  const before = await getManagedProcessStatus(statePath, state);
-  if (!state || !before.running || state.pid <= 0) {
-    const health = await probeHealth(buildHealthUrl(port), 3000);
-    return {
-      ok: !health.ok,
-      action: "stop",
-      stopped: false,
-      reason: state ? "managed_process_not_running" : "managed_state_not_found",
-      cwd,
-      port,
-      managed: before,
-      health,
-      state: state ? sanitizeState(state) : null,
-    };
-  }
-
-  const taskkill = await runSupervisedCommand(cwd, "taskkill", ["/PID", String(state.pid), "/T", "/F"], 30000, 1024 * 1024);
-  await rm(statePath, { force: true });
-  await sleep(1000);
-  const health = await probeHealth(buildHealthUrl(state.port), 3000);
-  return {
-    ok: taskkill.ok || !health.ok,
-    action: "stop",
-    stopped: taskkill.ok,
-    cwd,
-    port: state.port,
-    taskkill: sanitizeCommandResult(taskkill),
-    managedBefore: before,
-    health,
-    state: sanitizeState(state),
-  };
+  return { ...await stopWithoutNativeOwnership(statePath), action: "stop" };
 }
 
 function getStatePath(cwd: string): string {
@@ -274,10 +237,7 @@ async function readState(statePath: string): Promise<MobileEdgeState | null> {
   return parsed as MobileEdgeState;
 }
 
-async function writeState(statePath: string, state: MobileEdgeState): Promise<void> {
-  await mkdir(path.dirname(statePath), { recursive: true });
-  await writeFile(statePath, `${JSON.stringify(state, null, 2)}\n`, "utf8");
-}
+
 
 async function getManagedProcessStatus(statePath: string, state: MobileEdgeState | null): Promise<ProcessStatus> {
   if (!state || state.pid <= 0) {
@@ -346,21 +306,7 @@ function sanitizeState(state: MobileEdgeState): Record<string, unknown> {
   };
 }
 
-function sanitizeCommandResult(result: SupervisedCommandShape): Record<string, unknown> {
-  const stdout = truncateOutput(result.stdout);
-  const stderr = truncateOutput(result.stderr);
-  return {
-    ok: result.ok,
-    command: result.command,
-    args: result.args,
-    cwd: result.cwd,
-    exitCode: result.exitCode,
-    stdout: stdout.text,
-    stdoutTruncated: stdout.truncated,
-    stderr: stderr.text,
-    stderrTruncated: stderr.truncated,
-  };
-}
+
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));

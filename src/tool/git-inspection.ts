@@ -1,7 +1,9 @@
 import { registerGitRemoteAddDraft } from "./infrastructure-rc-git-remote-draft.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { existsSync, lstatSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { execFileSync } from "node:child_process";
+import { buildSafeEnv, resolveCommandInvocation } from "../Infrastructure/Process/ProcessRuntime.js";
+import { assertManagedExecutionAdmission } from "../Infrastructure/Process/ManagedExecutionAdmission.js";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -9,7 +11,7 @@ import { z } from "zod";
 import type { ConsoleAuthConfig } from "../Security/Auth/ConsoleAuth.js";
 import type { ConsolePolicy } from "../Policy/ConsolePolicy.js";
 import { assertAllowedRoot } from "../Policy/PathGuard.js";
-import { buildWorkspaceUmbrellaWarning, assertNotWorkspaceUmbrellaRoot, isWorkspaceUmbrellaRoot } from "../service/code-memory-scope.js";
+import { buildWorkspaceUmbrellaWarning, assertNotWorkspaceUmbrellaRoot, isWorkspaceUmbrellaRoot } from "../Application/CodeMemory/CodeMemoryScope.js";
 import { normalizeRepoPath, runSupervisedCommand, truncateOutput } from "../Infrastructure/Process/SupervisedCommand.js";
 import { admitNewOwnerRepository, prepareNewPrivateGitDirectory, assertPrivateGitDirectory, isOwnerManagedGitPath, nativeGitArguments } from "../Infrastructure/Process/GitOwnershipContract.js";
 import { requireRepositoryOwnerActor } from "../Infrastructure/Process/RepositoryMutationContract.js";
@@ -1219,7 +1221,7 @@ async function buildGitSyncPlan(policy: ConsolePolicy, workspacePath: string): P
     executeTool = "write.repo.git.pull.ff.only";
   } else if ((branchStatus.ahead ?? 0) > 0) {
     nextAction = "push_current";
-    executeTool = "write.repo.git.push.current";
+    executeTool = "write.repo.git.push.current.branch";
   } else {
     nextAction = "already_synced";
   }
@@ -1382,28 +1384,45 @@ function normalizeExplicitRepoPath(value: string): string {
   return normalized;
 }
 
-function isGitOperationInProgress(cwd: string, markers: string[]): boolean {
-  return markers.some((marker) => {
-    try {
-      // Resolve per-worktree metadata rather than assuming .git is a directory.
-      const markerPath = execFileSync("git", isOwnerManagedGitPath(cwd) ? nativeGitArguments(cwd, ["rev-parse", "--git-path", marker]) : ["-c", `safe.directory=${cwd}`, "-C", cwd, "rev-parse", "--git-path", marker], {
-        cwd,
-        encoding: "utf8",
-        timeout: 5000,
-        stdio: ["ignore", "pipe", "ignore"],
+export function isGitOperationInProgress(cwd: string, markers: string[]): boolean {
+  try {
+    assertManagedExecutionAdmission(cwd, "git");
+    const probe = (args: string[]): string => {
+      const invocation = resolveCommandInvocation("git", nativeGitArguments(cwd, args));
+      if (invocation.shell) throw new Error("shell-backed Git probe");
+      const result = execFileSync(invocation.command, invocation.args, {
+        cwd, encoding:"utf8", timeout:5000, maxBuffer:65536,
+        env:buildSafeEnv(), windowsHide:true, stdio:["ignore","pipe","ignore"],
       }).trim();
-      if (markerPath.length === 0) throw new Error("empty Git marker path");
+      if (!result || /[\r\n\0]/.test(result)) throw new Error("invalid Git metadata path");
+      return result;
+    };
+    // No safe.directory grant. Resolve the actual per-worktree metadata using
+    // the same operator-configured Git executable and environment as other probes.
+    const rawDir = probe(["rev-parse","--absolute-git-dir"]);
+    if (!path.isAbsolute(rawDir)) throw new Error("relative Git directory");
+    const gitDir = path.resolve(rawDir);
+    const initial = lstatSync(gitDir);
+    if (!initial.isDirectory() || initial.isSymbolicLink() || path.relative(gitDir,realpathSync(gitDir)) !== "") throw new Error("unsafe Git metadata directory");
+    const admitted = new Set(["rebase-merge","rebase-apply","MERGE_HEAD","CHERRY_PICK_HEAD","REVERT_HEAD"]);
+    for (const marker of markers) {
+      if (!admitted.has(marker)) throw new Error("unknown Git operation marker");
+      const reported = path.resolve(cwd,probe(["rev-parse","--git-path",marker]));
+      if (path.relative(reported,path.join(gitDir,marker)) !== "") throw new Error("Git marker escaped worktree metadata");
+      let present = false;
       try {
-        const stat = lstatSync(path.resolve(cwd, markerPath));
-        if (stat.isSymbolicLink()) throw new Error("symlinked Git operation marker");
-        return true;
+        const entry = lstatSync(reported);
+        if (entry.isSymbolicLink() || !(marker.startsWith("rebase-") ? entry.isDirectory() : entry.isFile())) throw new Error("unsafe Git operation marker");
+        present = true;
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
-        throw error;
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       }
-    } catch {
-      throw new Error("GIT_OPERATION_STATE_UNVERIFIABLE");
+      const after = lstatSync(gitDir);
+      if (!after.isDirectory() || after.isSymbolicLink() || initial.dev!==after.dev || initial.ino!==after.ino || path.relative(gitDir,realpathSync(gitDir))!=="") throw new Error("Git metadata directory changed");
+      if (present) return true;
     }
-  });
+    return false;
+  } catch {
+    throw new Error("GIT_OPERATION_STATE_UNVERIFIABLE");
+  }
 }
-

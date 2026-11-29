@@ -1,4 +1,4 @@
-import { resolveWebFailureReason, type WebFailureReason } from "./WebFailureReason.js";
+import { resolveWebFailureReason, verifiedHumanBoundary, type WebFailureReason } from "./WebFailureReason.js";
 export type WebOutcomeDisposition =
   | "continue"
   | "waiting_human"
@@ -35,6 +35,7 @@ export const webOutcomePolicySummary = Object.freeze({
 
 const GRANULAR_SESSION_FAILURES = new Set([
   "WEB_WINDOW_NOT_VISIBLE", "WEB_WINDOW_IDENTITY_UNVERIFIED", "WEB_WINDOW_FOREGROUND_MISMATCH",
+  "WEB_WINDOW_NOT_FOUND", "WEB_CDP_SOCKET_OWNER_UNRESOLVED", "WEB_PROCESS_SCOPE_MISMATCH", "WEB_WINDOW_FOREGROUND_CHANGED",
   "WEB_GUI_SESSION_LOCKED", "WEB_GUI_SESSION_UNAVAILABLE", "WEB_VISIBILITY_PROOF_UNDETERMINED",
   "WEB_TARGET_SELECTION_AMBIGUOUS", "WEB_BROWSER_TARGET_STALE", "WEB_BROWSER_PROFILE_MISMATCH",
   "WEB_CDP_SESSION_UNAVAILABLE", "WEB_NATIVE_WINDOW_NOT_VISIBLE", "WEB_PAGE_NOT_FOREGROUND", "WEB_DESKTOP_INPUT_UNAVAILABLE",
@@ -43,7 +44,7 @@ const GRANULAR_SESSION_FAILURES = new Set([
   "WEB_VISIBLE_BINDING_CAPACITY",
 ]);
 
-export function classifyWebConsumerOutcome(value: unknown): WebOutcomeClassification {
+export function classifyWebConsumerOutcome(value: unknown, expectedTargetId?: string): WebOutcomeClassification {
   const result = isRecord(value) ? value : {};
   const status = typeof result.status === "string" ? result.status : null;
 
@@ -53,7 +54,22 @@ export function classifyWebConsumerOutcome(value: unknown): WebOutcomeClassifica
       "Do not capture, retry or submit. A local operator must review quarantine, close the recorded browser and audit local cleanup before a fresh bind and approval.");
   }
 
+  // A recovery query observes worker evidence only. It cannot promote a lost
+  // Console-side response, visibility proof, or backend effect to success.
+  if (status === "WEB_ACTION_EVIDENCE_OBSERVED" || status === "WEB_ACTION_EVIDENCE_UNAVAILABLE"
+      || status === "WEB_ACTION_EVIDENCE_ID_MISMATCH" || status === "WEB_ACTION_EVIDENCE_RESPONSE_UNVERIFIED"
+      || status === "WEB_ACTION_EVIDENCE_TERMINAL_UNVERIFIED") {
+    return classification(status, "terminal_uncertain", false, true, true,
+      "Inspect the existing action evidence and reconcile the external outcome. Never automatically replay the action.");
+  }
+
   if (status === "WEB_SUBMIT_VERIFIED") {
+    if (result.ok !== true || result.verified !== true || result.outcome_unknown === true
+        || result.retrySafe !== false || result.automatic_retry_allowed === true
+        || result.reason === "POST_OPERATION_VISIBILITY_UNKNOWN") {
+      return classification(status, "terminal_uncertain", false, true, true,
+        "The claimed submission success lacks consistent confirmation evidence. Reconcile the external outcome; never automatically repeat submit.");
+    }
     return classification(status, "terminal_success", false, false, true,
       "Treat the external submission as complete and preserve confirmation evidence.");
   }
@@ -82,10 +98,10 @@ export function classifyWebConsumerOutcome(value: unknown): WebOutcomeClassifica
       || status === "WEB_AUTH_ACTION_REQUIRED"
       || status === "WEB_MFA_ACTION_REQUIRED") {
     const detail = resolveWebFailureReason(result);
-    if (detail.reasonCode === "WEB_CAUSE_UNDETERMINED"
-        && (status === "WEB_HUMAN_ACTION_REQUIRED" || status === "WEB_AUTH_ACTION_REQUIRED")) {
+    if (!verifiedHumanBoundary(result,expectedTargetId)) {
       return classification(status, "reinspect", false, true, false,
-        "The human-action category lacks a verified cause. Collect boundary evidence before assigning a human step.", detail);
+        "Human action lacks fresh exact target-bound evidence. Re-inspect without replay.",
+        {reasonCode:"WEB_CAUSE_UNDETERMINED",resolution:{actor:"engineering",action:"COLLECT_EVIDENCE_AND_REINSPECT"},automatic_retry_allowed:false});
     }
     return classification(status, "waiting_human", false, true, false,
       "Pause Console orchestration, let the user complete the verified human action, then re-inspect before resuming.", detail);
@@ -94,6 +110,10 @@ export function classifyWebConsumerOutcome(value: unknown): WebOutcomeClassifica
   if (status === "WEB_SESSION_ROTATED_REINSPECT_REQUIRED" || status === "WEB_SESSION_ROTATION_UNVERIFIED") {
     return classification(status, "reinspect", false, true, false,
       "The rejected fill was not replayed. Re-bind the exact target, inspect the form and obtain a new approval receipt.");
+  }
+
+  if (status === "WEB_BOUNDARY_REINSPECTION_REQUIRED") {
+    return classification(status,"reinspect",false,true,false,"Re-inspect the exact target without replaying mutations.");
   }
 
   if (status === "WEB_TARGET_STALE"

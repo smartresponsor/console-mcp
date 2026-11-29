@@ -15,7 +15,10 @@ const calls=[];
 const server=http.createServer(async(req,res)=>{
  let raw='';for await(const c of req)raw+=c;
  calls.push({route:req.url,auth:req.headers.authorization,lease:req.headers['x-console-browser-lease-root'],body:JSON.parse(raw)});
- res.setHeader('content-type','application/json');res.end(JSON.stringify({ok:true,status:'FIXTURE_OBSERVED'}));
+ res.setHeader('content-type','application/json');
+ const input=calls.at(-1).body;
+ const action=typeof input.actionEvidenceId==='string';
+ res.end(JSON.stringify(action?{ok:true,status:req.url.endsWith('/click')?'WEB_CLICK_TRANSITION_VERIFIED':'WEB_SUBMIT_VERIFIED',verified:true,retrySafe:false,actionEvidenceId:input.actionEvidenceId,actionEvidenceScope:'worker',actionEvidenceSha256:'a'.repeat(64)}:{ok:true,status:'FIXTURE_OBSERVED'}));
 });
 server.listen(0,'127.0.0.1');await once(server,'listening');
 const original=http.request;
