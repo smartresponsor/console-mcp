@@ -71,6 +71,11 @@ try {
   const registered = new Map();
   registerWebDomainBridgeTools({ registerTool(name, config, handler) { registered.set(name, { config, handler }); } }, { mode: 'bearer', bearerTokens: ['fixture'] });
   assert.equal(registered.size, consoleWebDomainToolNames.length);
+  const submitSchema=registered.get('write.web.form.submit').config.inputSchema;
+  const expectedOutcome={url:'https://example.invalid/done',element:{selector:'#status',text:'Received'}};
+  const parsed=submitSchema.parse({approved:true,approvalText:'SUBMIT',browserSession:'visible',expectedOutcome});
+  assert.deepEqual(parsed.expectedOutcome,expectedOutcome);
+  assert.equal(submitSchema.safeParse({approved:true,approvalText:'SUBMIT',expectedOutcome:{url:expectedOutcome.url}}).success,false);
   const inputs = {
     'write.web.target.open': { url: 'https://example.invalid/fixture' },
     'write.web.job.open': { url: 'https://example.invalid/fixture' },
