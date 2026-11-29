@@ -1,0 +1,7 @@
+# Protected RC and authenticated catalog evidence
+
+Generic RC previously selected executable scripts by name from a mutable repository. This is not a read-only or independently admitted execution contract. RC validate/full/repair now inventory commands by requested profile and return a blocking execution-review status, including empty inventory. No npm or Composer scripts run through generic RC, and its repair path cannot patch away that blocker. Explicit independently admitted execution remains a separate future contract; exact script text alone cannot prove transitive source or dependency authority.
+
+Root candidate and rollback sandbox proof now requires a complete authenticated tools/list response, exact codex projection from the already verified release policy, a digest and count, and sampled sandbox PID/start identity. The existing generation/checkpoint/rollback pin and protected custody remain mandatory. Old receipts without catalog witness are not eligible. No root action or live sandbox validation performed. Catalog evidence attests names, not every tool schema or continuous process authority.
+
+Historical Browser facade, raw bearer/provider discovery and broad cross-repository review scripts are not restored. Existing shared browser locks, exact target evidence and current facade authority retained. The three large historical tips remain open until all additional facade/review contracts are independently dispositioned. No canonical integration, activation or signing.

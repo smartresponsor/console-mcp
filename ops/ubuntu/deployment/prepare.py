@@ -374,7 +374,7 @@ def admit_sandbox(reg,deploy,gates):
     incumbent=attest_incumbent(reg,deploy,gates)
     candidate=deploy['release'](reg,'candidate')
     rollback=deploy['release'](reg,'rollback') if reg.get('browsingPair') is None else deploy['release']({'bridge':reg['guardedRollback']['sourceSHA']},'bridge')
-    manifests={'candidate':deploy['verify'](candidate),'rollback':deploy['verify'](rollback)}
+    manifests={role:{**deploy['verify'](tree),'expectedCatalog':gates['expected_catalog'](tree)} for role,tree in (('candidate',candidate),('rollback',rollback))}
     first=gates['sandbox_record']('candidate')
     old=gates['sandbox_record']('rollback')
     result=gates['verify_sandbox_set'](reg,incumbent,manifests,first,old,time.time())
@@ -420,14 +420,18 @@ def validate(sha, deploy, gates):
             if gates['show'](unit, 'ActiveState') != 'active':
                 raise RuntimeError('Isolated check unit is not active')
             pid = int(gates['show'](unit, 'MainPID'))
+            identity=gates['process_identity'](pid)
             health = gates['rpc'](pid, port, 'read_.system.console.health')
+            catalog=gates['catalog_witness'](gates['rpc'](pid,port,None),gates['expected_catalog'](tree))
+            if int(gates['show'](unit,'MainPID'))!=pid or gates['process_identity'](pid)!=identity:
+                raise RuntimeError('SANDBOX_CATALOG_PROCESS_DRIFT')
             if not health.get('ok') or health.get('pid') != pid or health.get('buildFingerprint') != manifest['buildFingerprint']:
                 raise RuntimeError('Isolated authenticated build verification failed')
             if role == 'rollback' and health['canonicalRegistryFingerprint'] != reg['rollbackRegistryFingerprint']:
                 raise RuntimeError('Rollback registry differs from current production')
             gates['verify_browser_snapshot'](reg)
             proof = dict(passed=True, at=time.time(), validationId=validation_id, registrySha256=gates['proof_digest'](reg), checkpoint=reg['checkpoint'], incumbent=incumbent, registryFingerprint=health['canonicalRegistryFingerprint'],
-                         buildFingerprint=health['buildFingerprint'], pid=pid, sourceSHA=sha, **{role:reg[role]})
+                         buildFingerprint=health['buildFingerprint'], pid=pid, sourceSHA=sha, **catalog, **{role:reg[role]})
             if pair is not None:
                 proof['browsingPair']=pair
                 proof['browsingRuntimePlan']=reg['browsingRuntimePlan']

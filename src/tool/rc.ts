@@ -14,7 +14,7 @@ import { getAsyncCommandRunOutput, getAsyncCommandRunStatus, stopAsyncCommandRun
 import { startRepositoryWorkerCommand } from "../Infrastructure/Process/RepositoryWorkerHost.js";
 import { resolveRepositoryScopeWithBinding } from "../service/repository-binding.js";
 import { buildRepositoryExecutionFingerprint } from "../Infrastructure/Process/RepositoryExecutionFingerprint.js";
-import { runSupervisedCommand, truncateOutput } from "../Infrastructure/Process/SupervisedCommand.js";
+import { planRcValidation } from "./rc-validation-admission.js";
 import { applyUnifiedDiffPatch } from "../Infrastructure/Patch/UnifiedDiffPatch.js";
 import { buildConsoleMutationToolRegistration, buildConsoleToolRegistration, textResult } from "./common.js";
 
@@ -554,7 +554,7 @@ export async function executeRcDiagnose(
     const canon = await scanCanon(workspace, policy, inventory.files, maxIssues);
     const boundary = buildBoundaryReport(component, target, inventory.files);
     const validationResults = shouldRunValidationProfile(mode)
-      ? await runValidationProfile(workspace, validation, timeoutMs, getValidationCommandLimit(mode))
+      ? await runValidationProfile(workspace, validation, timeoutMs, getValidationCommandLimit(mode),runEnvelope.validation_profile)
       : null;
     const evidence = buildEvidenceArtifactModel(component, target, mode);
     evidence.write_enabled = writeEvidence;
@@ -564,7 +564,7 @@ export async function executeRcDiagnose(
     const repairExecution = mode === "repair" ? buildRepairExecutionContract(runEnvelope, readiness) : null;
     if (repairExecution !== null) {
       await executeControlledRepairDryRun(policy, workspace, repairExecution);
-      await executeRepairRecheck(workspace, validation, timeoutMs, getValidationCommandLimit(mode), repairExecution);
+      await executeRepairRecheck(workspace, validation, timeoutMs, getValidationCommandLimit(mode), repairExecution,runEnvelope.validation_profile);
     }
     const fullExecution = mode === "full" ? buildFullExecutionContract(runEnvelope, readiness) : null;
     const rcRunbook = buildRcRunbook(workspace, component, target, mode, runEnvelope, readiness, canon, validation, evidence);
@@ -715,66 +715,21 @@ async function detectValidation(workspace: string): Promise<ValidationInventory>
   };
 }
 
-async function runValidationProfile(workspace: string, validation: ValidationInventory, timeoutMs: number, commandLimit: number): Promise<ValidationProfileResult> {
-  const commands: ValidationCommandResult[] = [];
-  const run = async (label: string, commandName: string, args: string[]): Promise<void> => {
-    const result = await runSupervisedCommand(workspace, commandName, args, timeoutMs, 4 * 1024 * 1024);
-    const stdout = truncateOutput(result.stdout, 10000);
-    const stderr = truncateOutput(result.stderr, 10000);
-    const classification = classifyValidationCommand(label, result.ok, result.exitCode, stdout.text, stderr.text);
-    commands.push({
-      ok: classification.ok,
-      process_ok: result.ok,
-      status: classification.status,
-      classification: classification.status,
-      severity: classification.severity,
-      diagnostic: classification.diagnostic,
-      readiness_blocker: classification.readiness_blocker,
-      label,
-      command: [result.command, ...result.args].join(" "),
-      cwd: result.cwd,
-      exit_code: result.exitCode,
-      stdout: stdout.text,
-      stdout_truncated: stdout.truncated,
-      stderr: stderr.text,
-      stderr_truncated: stderr.truncated,
-    });
-  };
-
-  if (validation.composer_json) {
-    await run("composer_validate", "composer", ["validate"]);
-  }
-  for (const script of validation.composer_scripts) {
-    if (commands.length >= commandLimit) break;
-    if (/fix|write|reset|drop|delete|migrate|load|seed|fixture|install|update|deploy/i.test(script)) continue;
-    if (/^(test|test:|lint|lint:|analyse|analyze|check|check:|phpstan|stan|canon|canon:|owner:canon:enforce|pipeline:local:full|gating:|ai-review:|inspect:|smoke|smoke:)/i.test(script)) {
-      await run(`composer:${script}`, "composer", ["run-script", script]);
-    }
-  }
-  for (const script of validation.package_scripts) {
-    if (commands.length >= commandLimit) break;
-    if (/fix|write|deploy|start|restart|serve|watch|dev/i.test(script)) continue;
-    if (/^(test|test:|typecheck|ui:check|build|lint|lint:|check|check:|smoke|smoke:)/i.test(script)) {
-      await run(`npm:${script}`, "npm", ["run", script]);
-    }
-  }
-
-  const classifications = {} as Record<ValidationCommandStatus, number>;
-  const blockers = new Set<string>();
-  for (const command of commands) {
-    classifications[command.status] = (classifications[command.status] ?? 0) + 1;
-    if (command.readiness_blocker !== null) blockers.add(command.readiness_blocker);
-  }
-  return {
-    ok: commands.every((command) => command.ok),
-    command_count: commands.length,
-    commands,
-    classifications,
-    blockers: Array.from(blockers).sort(),
-    suspicious_count: classifications.false_green_suspected ?? 0,
-    evidence_required_count: classifications.evidence_required ?? 0,
-    failed_count: commands.filter((command) => !command.ok).length,
-  };
+async function runValidationProfile(workspace: string, validation: ValidationInventory, timeoutMs: number, commandLimit: number, profile:RcValidationProfile): Promise<ValidationProfileResult> {
+  void timeoutMs;void commandLimit;
+  // A manifest string is not authority over its transitive scripts, hooks,
+  // plugins, dependencies or mutable source. Generic RC is diagnostic only.
+  const plan=planRcValidation(profile,validation);
+  const commands: ValidationCommandResult[]=plan.map(item=>({
+    ok:false,process_ok:false,status:"unsafe_or_not_callable",classification:"unsafe_or_not_callable",
+    severity:"error",diagnostic:"Independent exact source and execution admission required; command was not started.",
+    readiness_blocker:"rc_execution_review_required",label:item.label,command:item.command,cwd:workspace,
+    exit_code:null,stdout:"",stdout_truncated:false,stderr:"",stderr_truncated:false,
+  }));
+  return {ok:false,command_count:commands.length,commands,
+    classifications:{"unsafe_or_not_callable":commands.length} as Record<ValidationCommandStatus,number>,
+    blockers:[commands.length?"rc_execution_review_required":"rc_validation_evidence_missing"],
+    suspicious_count:0,evidence_required_count:commands.length,failed_count:commands.length};
 }
 
 async function scanCanon(workspace: string, policy: ConsolePolicy, files: FileSample[], maxIssues: number): Promise<CanonScan> {
@@ -1358,6 +1313,7 @@ function buildRepairExecutionContract(runEnvelope: RcRunEnvelope, readiness: Rec
 function buildControlledRepairLoopGate(runEnvelope: RcRunEnvelope, readiness: Record<string, unknown>): Record<string, unknown> {
   const blockers = Array.isArray(readiness.blockers) ? readiness.blockers.map(String) : [];
   const gateBlockers = [] as string[];
+  if (blockers.some(b=>b==="rc_execution_review_required"||b==="rc_validation_evidence_missing")) gateBlockers.push("rc_independent_execution_admission_required");
   if (runEnvelope.repair_limit <= 0) gateBlockers.push("repair_limit_required");
   if (runEnvelope.allowed_paths.length === 0) gateBlockers.push("allowed_paths_required");
   return {
@@ -1465,12 +1421,14 @@ function buildDryRunPatchRequestProposal(runEnvelope: RcRunEnvelope, readiness: 
 }
 
 function selectRepairPatchBody(runEnvelope: RcRunEnvelope, readiness: Record<string, unknown>): string | null {
+  const blockers=Array.isArray(readiness.blockers)?readiness.blockers.map(String):[];
+  if(blockers.some(b=>b==="rc_execution_review_required"||b==="rc_validation_evidence_missing"))return null;
   const providedPatch = runEnvelope.repair_patch?.trim() ?? "";
   if (providedPatch !== "") {
     return providedPatch;
   }
 
-  return buildSyntheticPackageJsonPatchProposal(runEnvelope, readiness);
+  return null;
 }
 
 function selectRepairExpectedChangedFiles(runEnvelope: RcRunEnvelope): string[] {
@@ -1480,32 +1438,15 @@ function selectRepairExpectedChangedFiles(runEnvelope: RcRunEnvelope): string[] 
 
   return runEnvelope.allowed_paths.slice(0, Math.max(1, runEnvelope.repair_limit));
 }
-function buildSyntheticPackageJsonPatchProposal(runEnvelope: RcRunEnvelope, readiness: Record<string, unknown>): string | null {
-  const blockers = Array.isArray(readiness.blockers) ? readiness.blockers.map(String) : [];
-  if (!runEnvelope.allowed_paths.includes("package.json") || !blockers.includes("validation_suspicious")) {
-    return null;
-  }
-
-  const sourceScript = JSON.stringify("node -e \"console.error('Error: synthetic false green'); process.exit(0)\"");
-  const targetScript = JSON.stringify("node -e \"console.log('synthetic build ok')\"");
-
-  return [
-    "diff --git a/package.json b/package.json",
-    "--- a/package.json",
-    "+++ b/package.json",
-    "@@ -4,3 +4,3 @@",
-    '   "scripts": {',
-    `-    "build": ${sourceScript}`,
-    `+    "build": ${targetScript}`,
-    "   }",
-    "",
-  ].join("\n");
-}
-
 async function executeControlledRepairDryRun(policy: ConsolePolicy, workspace: string, execution: RcRepairExecutionContract): Promise<void> {
   void policy;
   void workspace;
   const loop = execution.controlled_loop;
+  if(loop.enabled!==true){
+    loop.dry_run_result={executed:false,skipped:true,reason:"repair_gate_denied"};
+    loop.apply_result={executed:false,skipped:true,reason:"repair_gate_denied"};
+    return;
+  }
   const request = loop.dry_run_patch_request;
   if (!request || typeof request !== "object" || Array.isArray(request)) {
     loop.dry_run_result = { executed: false, skipped: true, reason: "missing_request" };
@@ -1549,12 +1490,12 @@ async function executeApprovedRepairApply(policy: ConsolePolicy, workspace: stri
   const expectedFiles = Array.isArray(expected) ? expected.map(String) : [];
   return applyUnifiedDiffPatch(policy, { workspacePath: workspace, patch, dryRun: false, expectedChangedFiles: expectedFiles, reason: typeof reason === "string" ? reason : "RC repair approved apply." });
 }
-async function executeRepairRecheck(workspace: string, validation: ValidationInventory, timeoutMs: number, commandLimit: number, execution: RcRepairExecutionContract): Promise<void> {
+async function executeRepairRecheck(workspace: string, validation: ValidationInventory, timeoutMs: number, commandLimit: number, execution: RcRepairExecutionContract,profile:RcValidationProfile): Promise<void> {
   void workspace; void validation; void timeoutMs; void commandLimit;
   const result = execution.controlled_loop.apply_result;
   const record = result && typeof result === "object" && !Array.isArray(result) ? result as Record<string, unknown> : null;
   if (Boolean(record?.applied)) {
-    execution.controlled_loop.post_apply_validation_result = await runValidationProfile(workspace, validation, timeoutMs, commandLimit);
+    execution.controlled_loop.post_apply_validation_result = await runValidationProfile(workspace, validation, timeoutMs, commandLimit,profile);
     execution.controlled_loop.vcs_gate = buildRepairVcsGate(execution.controlled_loop);
     return;
   }

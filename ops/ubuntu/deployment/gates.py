@@ -56,11 +56,46 @@ def rpc(pid,port,name,args=None):
  hello=request({'jsonrpc':'2.0','id':1,'method':'initialize','params':{'protocolVersion':'2024-11-05','capabilities':{},'clientInfo':{'name':'deployment-gate','version':'1'}}})
  if isinstance(hello.get('result',{}).get('protocolVersion'),str):headers['MCP-Protocol-Version']=hello['result']['protocolVersion']
  request({'jsonrpc':'2.0','method':'notifications/initialized'})
+ if name is None:
+  result=request({'jsonrpc':'2.0','id':2,'method':'tools/list','params':{}})
+  if 'error' in result or type(result.get('result')) is not dict:raise RuntimeError('SANDBOX_CATALOG_RESPONSE')
+  return catalog_names(result['result'])
  out=request({'jsonrpc':'2.0','id':2,'method':'tools/call','params':{'name':name,'arguments':args or {}}})
  if 'error' in out:raise RuntimeError('MCP RPC error')
  text=out['result']['content'][0]['text']
  try:return json.loads(text)
  except ValueError:return {'ok':False,'nonJsonToolError':text[:1200]}
+def catalog_names(result):
+ if type(result) is not dict or result.get('nextCursor') is not None:raise RuntimeError('SANDBOX_CATALOG_INCOMPLETE')
+ entries=result.get('tools')
+ if type(entries) is not list or not 3<=len(entries)<=1000:raise RuntimeError('SANDBOX_CATALOG_SIZE')
+ names=[]
+ for item in entries:
+  name=item.get('name') if type(item) is dict else None
+  if type(name) is not str or not re.fullmatch(r'[A-Za-z0-9_.-]{1,128}',name):raise RuntimeError('SANDBOX_CATALOG_NAME')
+  names.append(name)
+ if len(set(names))!=len(names):raise RuntimeError('SANDBOX_CATALOG_DUPLICATE')
+ if not {'read_.system.console.health','read_.system.console.describe','read_.repo.workspace.status'}.issubset(names):raise RuntimeError('SANDBOX_CATALOG_REQUIRED')
+ return sorted(names)
+
+def expected_catalog(tree):
+ p=tree/'policy/console-tool-admission.json'
+ # The caller first verifies the independently sealed release inventory.
+ with p.open('rb') as f:raw=f.read(2097153)
+ if len(raw)>2097152:raise RuntimeError('SANDBOX_CATALOG_POLICY_SIZE')
+ data=json.loads(raw)
+ if type(data) is not dict or data.get('schemaVersion')!=1 or data.get('id')!='console-tool-admission' or data.get('status')!='active':raise RuntimeError('SANDBOX_CATALOG_POLICY')
+ declarations=data.get('declarations')
+ if type(declarations) is not list or len(declarations)>1000:raise RuntimeError('SANDBOX_CATALOG_POLICY')
+ if any(type(row) is not dict or type(row.get('name')) is not str or type(row.get('consumers')) is not list or row.get('lifecycle') not in ('experimental','admitted','deprecated','retired') for row in declarations):raise RuntimeError('SANDBOX_CATALOG_POLICY')
+ if len({row['name'] for row in declarations})!=len(declarations):raise RuntimeError('SANDBOX_CATALOG_POLICY_DUPLICATE')
+ return catalog_names({'tools':[{'name':row['name']} for row in declarations if row['lifecycle']!='retired' and 'codex' in row['consumers']]})
+
+def catalog_witness(names,expected):
+ observed=catalog_names({'tools':[{'name':n} for n in names]})
+ if observed!=expected:raise RuntimeError('SANDBOX_CATALOG_PROJECTION_DRIFT')
+ return {'authenticatedMcpSmoke':True,'advertisedToolCount':len(observed),'advertisedCatalogSha256':proof_digest(observed)}
+
 def agent(op,**kw):
  request_id='deployment-gates'
  request=dict(version=1,requestId=request_id,operation=op,**kw)
@@ -218,6 +253,8 @@ def verify_sandbox_set(reg,incumbent,manifests,candidate,rollback,now):
   require(type(at) in (int,float) and math.isfinite(at) and 0<=now-at<600,'SANDBOX_FRESHNESS')
   require(type(proof.get('pid')) is int and proof['pid']>0 and proof['pid']!=reg['oldPid'],'SANDBOX_PROBE_PID')
   require(type(proof.get('registryFingerprint')) is str and bool(proof['registryFingerprint']) and proof.get('buildFingerprint')==manifests[role]['buildFingerprint'],'SANDBOX_BUILD')
+  expected=manifests[role]['expectedCatalog']
+  require(type(expected) is list and proof.get('authenticatedMcpSmoke') is True and type(proof.get('advertisedToolCount')) is int and proof['advertisedToolCount']==len(expected) and proof.get('advertisedCatalogSha256')==proof_digest(expected),'SANDBOX_CATALOG_BINDING')
   if role=='rollback':require(proof['registryFingerprint']==reg['rollbackRegistryFingerprint'],'SANDBOX_ROLLBACK_REGISTRY')
   if reg.get('browsingPair') is not None:
    for key in ('browsingPair','browsingRuntimePlan','guardedRollback','maintenanceBootstrap'):

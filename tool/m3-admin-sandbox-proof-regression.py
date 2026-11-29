@@ -8,10 +8,11 @@ class Proofs(unittest.TestCase):
  def setUp(self):
   self.now=time.time();self.reg=dict(candidate='a'*40,sourceSHA='a'*40,rollback='b'*40,oldPid=42,checkpoint='fixture',rollbackRegistryFingerprint='registry')
   self.inc=dict(pid=42,release=self.reg['rollback'],buildFingerprint='old',registryFingerprint='registry',processIdentity={'bootId':'a'*36,'startTicks':'42'})
-  self.m={'candidate':{'buildFingerprint':'new'},'rollback':{'buildFingerprint':'old'}}
+  self.names=sorted(['read_.system.console.health','read_.system.console.describe','read_.repo.workspace.status'])
+  self.m={'candidate':{'buildFingerprint':'new','expectedCatalog':self.names},'rollback':{'buildFingerprint':'old','expectedCatalog':self.names}}
   self.proofs={}
   for role in self.m:
-   self.proofs[role]=dict(passed=True,at=self.now-2 if role=='rollback' else self.now-1,validationId='c'*32,checkpoint='fixture',sourceSHA=self.reg['sourceSHA'],registrySha256=G['proof_digest'](self.reg),incumbent=copy.deepcopy(self.inc),pid=43 if role=='candidate' else 44,registryFingerprint='registry',buildFingerprint=self.m[role]['buildFingerprint'],**{role:self.reg[role]})
+   self.proofs[role]=dict(passed=True,at=self.now-2 if role=='rollback' else self.now-1,validationId='c'*32,checkpoint='fixture',sourceSHA=self.reg['sourceSHA'],registrySha256=G['proof_digest'](self.reg),incumbent=copy.deepcopy(self.inc),pid=43 if role=='candidate' else 44,registryFingerprint='registry',buildFingerprint=self.m[role]['buildFingerprint'],**G['catalog_witness'](self.names,self.names),**{role:self.reg[role]})
   self.pin()
  def pin(self):self.proofs['candidate']['rollbackProofSha256']=G['proof_digest'](self.proofs['rollback'])
  def verify(self):return G['verify_sandbox_set'](self.reg,self.inc,self.m,self.proofs['candidate'],self.proofs['rollback'],self.now)
@@ -25,6 +26,15 @@ class Proofs(unittest.TestCase):
      old=copy.deepcopy(self.proofs);self.proofs[role][key]=value
      if role=='rollback':self.pin()
      self.deny();self.proofs=old
+ def test_catalog_binding(self):
+  for role in self.proofs:
+   for key,val in [('authenticatedMcpSmoke',False),('advertisedToolCount',4),('advertisedCatalogSha256','bad')]:
+    old=copy.deepcopy(self.proofs);self.proofs[role][key]=val
+    if role=='rollback':self.pin()
+    self.deny();self.proofs=old
+  for result in [{'tools':[{'name':n} for n in self.names]+[{'name':self.names[0]}]}, {'nextCursor':'more','tools':[{'name':n} for n in self.names]}, {'tools':[{'name':'missing'}]}]:
+   with self.assertRaises(RuntimeError):G['catalog_names'](result)
+  with self.assertRaises(RuntimeError):G['catalog_witness'](self.names+['write.extra'],self.names)
  def test_mixed_publication(self):
   self.proofs['rollback']['pid']=55;self.deny()
  def test_pid_reuse(self):
@@ -61,7 +71,7 @@ class Proofs(unittest.TestCase):
   def record(role):
    calls.append(role);return copy.deepcopy(self.proofs[role])
   dep={'release':lambda reg,k:Path('/fixture')/reg[k],'verify':lambda tree:self.m['candidate' if tree.name==self.reg['candidate'] else 'rollback']}
-  gates={**G,'sandbox_record':record}
+  gates={**G,'sandbox_record':record,'expected_catalog':lambda _:self.names}
   with patch.dict(P['admit_sandbox'].__globals__,attest_incumbent=lambda *_:self.inc):
    self.assertEqual(P['admit_sandbox'](self.reg,dep,gates),self.proofs['candidate'])
    self.assertEqual(calls,['candidate','rollback','candidate','rollback'])
