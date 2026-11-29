@@ -369,5 +369,74 @@ class PolicyCasTest(unittest.TestCase):
                 result=test_replace_if_generation(p,p.with_name("lock"),cas.generation(p.read_bytes()),"new",30,{"schemaVersion":1,"authorizedSha":"b"*40,"enabledOperations":["prepare"]})
             self.assertEqual(result["expiresAt"],131)
 
+class BoundPhaseTest(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
+        self.base=Path(self.temp.name);self.policy=self.base/'policy';self.lock=self.base/'lock'
+        self.raw=json.dumps(dict(schemaVersion=1,authorizedSha='a'*40,enabledOperations=['activate','rollback'])).encode()
+        self.policy.write_bytes(self.raw);self.policy.chmod(0o600)
+        self.sha='b'*40;self.source=self.base/'source'
+        generation='20261129T000000Z-'+'c'*32
+        self.binding=dict(candidate=self.sha,sourceSHA=self.sha,deploymentGeneration=generation,rollbackCheckpoint=generation,oldPid=42,rollbackIdentity='a'*40,rollbackRegistryFingerprint='registry')
+        self.record=dict(phase='validate',sha=self.sha,sourcePath=str(self.source),source=dict(sha=self.sha,tree='d'*40,originMaster=self.sha,source=str(self.source)),release=self.binding,
+                         transaction=dict(transactionId='e'*32,state='prepared',operation='prepare',sha=self.sha,deploymentBinding=self.binding,prepareEvidenceVerified=True))
+    def pin(self,record=None):
+        return cas.generation(json.dumps(record if record is not None else self.record,sort_keys=True,separators=(',',':'),allow_nan=False).encode())
+    def run_bound(self,attest=None,phase='validate',pin=None):
+        return cas._bound_phase(self.policy,self.lock,cas.generation(self.raw),'owner',30,phase,self.source,self.sha,pin or self.pin(),attest or (lambda:self.record),now=100,trusted_uid=os.geteuid())
+    def test_under_real_lock_and_no_privilege_inheritance(self):
+        calls=[]
+        def attest():
+            with self.lock.open('r+b') as f:
+                with self.assertRaises(BlockingIOError):cas.fcntl.flock(f,cas.fcntl.LOCK_EX|cas.fcntl.LOCK_NB)
+            calls.append(True);return self.record
+        result=self.run_bound(attest)
+        self.assertEqual(calls,[True]);self.assertEqual(result['attestationSha256'],self.pin())
+        policy=test_inspect(self.policy)['policy']
+        self.assertEqual(policy['enabledOperations'],['validate']);self.assertEqual(policy['sourcePath'],str(self.source))
+    def test_prepare_only(self):
+        self.record['phase']='prepare';del self.record['transaction']
+        self.run_bound(phase='prepare');self.assertEqual(test_inspect(self.policy)['policy']['enabledOperations'],['prepare'])
+    def test_refuse_activation(self):
+        with self.assertRaisesRegex(ValueError,'BOUND_PHASE_INVALID'):self.run_bound(phase='activate')
+        self.assertEqual(self.policy.read_bytes(),self.raw)
+    def test_stale_attestation(self):
+        pin=self.pin();self.record['release']['oldPid']=43
+        with self.assertRaisesRegex(cas.PolicyConflict,'ATTESTATION_DRIFT'):self.run_bound(pin=pin)
+        self.assertEqual(self.policy.read_bytes(),self.raw)
+    def test_invalid_transaction(self):
+        self.record['transaction']['prepareEvidenceVerified']=False
+        with self.assertRaisesRegex(RuntimeError,'TRANSACTION_BINDING'):self.run_bound()
+        self.assertEqual(self.policy.read_bytes(),self.raw)
+    def test_origin_exact_not_ancestor(self):
+        self.record['source']['originMaster']='f'*40
+        with self.assertRaisesRegex(RuntimeError,'BINDING_MISMATCH'):self.run_bound()
+        self.assertEqual(self.policy.read_bytes(),self.raw)
+    def test_binding_exception(self):
+        def denied():raise RuntimeError('attestation denied')
+        with self.assertRaisesRegex(RuntimeError,'attestation denied'):self.run_bound(denied)
+        self.assertEqual(self.policy.read_bytes(),self.raw)
+    def test_policy_replaced_same_bytes(self):
+        def drift():
+            tmp=self.base/'other';tmp.write_bytes(self.raw);tmp.chmod(0o600);tmp.replace(self.policy);return self.record
+        with self.assertRaisesRegex(cas.PolicyConflict,'GENERATION_CONFLICT'):self.run_bound(drift)
+        self.assertEqual(self.policy.read_bytes(),self.raw)
+    def test_lock_replaced(self):
+        def drift():
+            self.lock.rename(self.base/'old-lock');self.lock.touch(mode=0o600);return self.record
+        with self.assertRaisesRegex(cas.PolicyConflict,'LOCK_REPLACED'):self.run_bound(drift)
+        self.assertEqual(self.policy.read_bytes(),self.raw)
+    def test_parent_replaced(self):
+        parent=self.base/'parent';parent.mkdir(mode=0o700);self.policy.rename(parent/'policy');self.policy=parent/'policy';self.lock=parent/'lock'
+        def drift():
+            parent.rename(self.base/'moved');parent.mkdir(mode=0o700);return self.record
+        with self.assertRaisesRegex(cas.PolicyConflict,'PARENT_DRIFT'):self.run_bound(drift)
+        self.assertEqual((self.base/'moved'/'policy').read_bytes(),self.raw)
+        self.assertFalse(self.policy.exists())
+    def test_root_api_cannot_be_called_as_service(self):
+        if os.geteuid()==0:self.skipTest('non-root negative witness only')
+        with self.assertRaisesRegex(PermissionError,'ROOT_REQUIRED'):
+            cas.replace_bound_phase_if_generation('0'*64,'owner',30,'validate',self.source,self.sha,self.pin(),lambda:self.record)
+
 if __name__ == "__main__":
     unittest.main()

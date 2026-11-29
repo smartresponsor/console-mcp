@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 """Atomic root-owned broker policy CAS using no-follow dirfd operations."""
 import fcntl
+import copy
 import hashlib
 import json
 import math
@@ -192,7 +193,7 @@ def _write_atomic_at(directory_fd: int, target_name: str, encoded: bytes) -> Non
 
 def _replace_if_generation(path: Path, lock_path: Path, expected_generation: str,
                             owner: str, lease_seconds: int, new_policy: dict,
-                            now: float | None, trusted_uid: int) -> dict:
+                            now: float | None, trusted_uid: int, *, binding_check=None) -> dict:
     """Update a root-owned policy atomically under a dirfd-anchored CAS lock."""
     if (not isinstance(owner, str) or not owner
             or type(lease_seconds) not in (int, float)
@@ -222,6 +223,7 @@ def _replace_if_generation(path: Path, lock_path: Path, expected_generation: str
                     or lock_metadata.st_mode & 0o077):
                 raise RuntimeError("RELEASE_POLICY_UNTRUSTED_PATH")
             fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            fixed_now=now
             now = time.time() if now is None else now
             if not math.isfinite(now + lease_seconds):
                 raise ValueError("RELEASE_POLICY_CLOCK_INVALID")
@@ -244,13 +246,41 @@ def _replace_if_generation(path: Path, lock_path: Path, expected_generation: str
             if (isinstance(lease, dict) and lease.get("owner") != owner
                     and lease.get("expiresAt") > now):
                 raise PolicyConflict("RELEASE_POLICY_LEASE_HELD")
+            binding_pin=None
+            if binding_check is not None:
+                # Trusted in-process owner attestation, not a caller-supplied
+                # broker request, and never execute an external command here.
+                binding_pin=binding_check()
+                if not isinstance(binding_pin,str) or re.fullmatch(r'[0-9a-f]{64}',binding_pin) is None:
+                    raise RuntimeError("RELEASE_POLICY_BINDING_INVALID")
+                # A cooperating administrator can change the directory entry
+                # during attestation. Do not publish to a detached namespace.
+                reopened=_open_directory_chain(path.parent,trusted_uid)
+                try:
+                    x,y=os.fstat(reopened),os.fstat(directory_fd)
+                    if (x.st_dev,x.st_ino)!=(y.st_dev,y.st_ino):
+                        raise PolicyConflict("RELEASE_POLICY_PARENT_DRIFT")
+                finally:os.close(reopened)
+                if not _same_inode_at(directory_fd,lock_name,lock_fd) or os.fstat(lock_fd).st_nlink!=1:
+                    raise PolicyConflict("RELEASE_POLICY_LOCK_REPLACED")
+                stamp=lambda st:(st.st_dev,st.st_ino,st.st_mode,st.st_uid,st.st_gid,st.st_nlink,st.st_size,st.st_mtime_ns,st.st_ctime_ns)
+                if stamp(os.stat(policy_name,dir_fd=directory_fd,follow_symlinks=False))!=stamp(policy_metadata) or _read_regular_at(directory_fd,policy_name,trusted_uid)!=current:
+                    raise PolicyConflict("RELEASE_POLICY_GENERATION_CONFLICT")
+                # Lease starts after potentially expensive attestation, not
+                # from the original lock acquisition sample.
+                after=time.time() if fixed_now is None else fixed_now
+                if not math.isfinite(after+lease_seconds) or after<now:
+                    raise RuntimeError("RELEASE_POLICY_CLOCK_INVALID")
+                now=after
             updated = dict(new_policy)
             updated["authorizationLease"] = {
                 "owner": owner, "expiresAt": now + lease_seconds}
             encoded = (json.dumps(updated, indent=2, sort_keys=True, allow_nan=False) + "\n").encode()
             _write_atomic_at(directory_fd, policy_name, encoded)
-            return {"generation": generation(encoded), "owner": owner,
-                    "expiresAt": now + lease_seconds}
+            receipt={"generation": generation(encoded), "owner": owner,
+                     "expiresAt": now + lease_seconds}
+            if binding_pin is not None:receipt["attestationSha256"]=binding_pin
+            return receipt
         finally:
             os.close(lock_fd)
     finally:
@@ -274,3 +304,61 @@ def _replace_if_generation_for_test(path: Path, lock_path: Path, expected_genera
     return _replace_if_generation(path, lock_path, expected_generation, owner,
                                   lease_seconds, new_policy, now=now,
                                   trusted_uid=trusted_uid)
+
+
+def _bound_phase(path,lock_path,expected_generation,owner,lease_seconds,phase,
+                 source_path,sha,expected_attestation_sha256,attest,*,now,trusted_uid):
+    """Internal owner composition: exact phase, source, and independent pin.
+
+    The trusted caller supplies a read-only attestation function, not a
+    precomputed READY boolean. This API is not a broker operation or CLI.
+    A production caller must independently admit its executable and inputs.
+    """
+    if phase not in ('prepare','validate'):
+        raise ValueError('RELEASE_POLICY_BOUND_PHASE_INVALID')
+    if not isinstance(source_path,Path) or not source_path.is_absolute() or '..' in source_path.parts:
+        raise ValueError('RELEASE_POLICY_SOURCE_PATH_INVALID')
+    if not isinstance(sha,str) or re.fullmatch('[0-9a-f]{40}',sha) is None:
+        raise ValueError('RELEASE_POLICY_AUTHORIZATION_INVALID')
+    if not isinstance(expected_attestation_sha256,str) or re.fullmatch('[0-9a-f]{64}',expected_attestation_sha256) is None or not callable(attest):
+        raise ValueError('RELEASE_POLICY_BINDING_INVALID')
+    policy=dict(schemaVersion=1,authorizedSha=sha,sourcePath=str(source_path),enabledOperations=[phase])
+    def check():
+        result=attest()
+        if type(result) is not dict or result.get('phase')!=phase or result.get('sha')!=sha or result.get('sourcePath')!=str(source_path):
+            raise RuntimeError('RELEASE_POLICY_BINDING_MISMATCH')
+        source=result.get('source')
+        release=result.get('release')
+        if (type(source) is not dict or source.get('sha')!=sha or source.get('originMaster')!=sha or source.get('source')!=str(source_path)
+                or not isinstance(source.get('tree'),str) or re.fullmatch('[0-9a-f]{40}',source['tree']) is None
+                or type(release) is not dict or release.get('candidate')!=sha or release.get('sourceSHA')!=sha
+                or not isinstance(release.get('deploymentGeneration'),str) or not re.fullmatch('[0-9]{8}T[0-9]{6}Z-[0-9a-f]{32}',release['deploymentGeneration'])
+                or release.get('rollbackCheckpoint')!=release['deploymentGeneration']
+                or type(release.get('oldPid')) is not int or release['oldPid']<=0
+                or not isinstance(release.get('rollbackIdentity'),str) or not release['rollbackIdentity']
+                or not isinstance(release.get('rollbackRegistryFingerprint'),str) or not release['rollbackRegistryFingerprint']):
+            raise RuntimeError('RELEASE_POLICY_BINDING_MISMATCH')
+        if phase=='validate':
+            tx=result.get('transaction')
+            if (type(tx) is not dict or not isinstance(tx.get('transactionId'),str) or not re.fullmatch('[0-9a-f]{32}',tx['transactionId'])
+                    or tx.get('state')!='prepared' or tx.get('operation')!='prepare' or tx.get('sha')!=sha
+                    or tx.get('deploymentBinding')!=release or tx.get('prepareEvidenceVerified') is not True):
+                raise RuntimeError('RELEASE_POLICY_TRANSACTION_BINDING')
+        pin=generation(json.dumps(result,sort_keys=True,separators=(',',':'),allow_nan=False).encode())
+        if pin!=expected_attestation_sha256:raise PolicyConflict('RELEASE_POLICY_ATTESTATION_DRIFT')
+        return pin
+    return _replace_if_generation(path,lock_path,expected_generation,owner,lease_seconds,policy,now,trusted_uid,binding_check=check)
+
+
+def replace_bound_phase_if_generation(expected_generation,owner,lease_seconds,phase,
+                                      source_path,sha,expected_attestation_sha256,attest):
+    """Root-only library contract; no installed CLI, arbitrary path or UID override.
+
+    This does not independently authenticate the trusted caller's attestation
+    implementation. Owner admission of that implementation is a separate gate.
+    """
+    if os.geteuid()!=0:raise PermissionError('RELEASE_POLICY_ROOT_REQUIRED')
+    base=Path('/opt/console-mcp-deploy')
+    return _bound_phase(base/'broker-policy.json',base/'broker.lock',expected_generation,
+                        owner,lease_seconds,phase,source_path,sha,
+                        expected_attestation_sha256,attest,now=None,trusted_uid=0)
