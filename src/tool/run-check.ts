@@ -7,7 +7,7 @@ import type { ConsoleAuthConfig } from "../Security/Auth/ConsoleAuth.js";
 import type { AllowedCheck, ConsolePolicy } from "../Policy/ConsolePolicy.js";
 import { assertAllowedRoot } from "../Policy/PathGuard.js";
 import { runNamedCheck, sanitizeText } from "../Infrastructure/Process/ProcessRuntime.js";
-import { useIsolatedExecution, startIsolatedExecution, isolatedLifecycle } from "../Infrastructure/Process/IsolatedExecutionClient.js";
+import { useIsolatedExecution, startIsolatedExecution, isolatedLifecycle, assertIsolatedOutputRange } from "../Infrastructure/Process/IsolatedExecutionClient.js";
 import { getAsyncCommandRunOutput, getAsyncCommandRunStatus, stopAsyncCommandRun } from "../Infrastructure/Process/AsyncCommandRun.js";
 import { buildRepositoryExecutionFingerprint } from "../Infrastructure/Process/RepositoryExecutionFingerprint.js";
 import { startRepositoryWorkerCommand } from "../Infrastructure/Process/RepositoryWorkerHost.js";
@@ -65,7 +65,7 @@ export function registerRunCheckTool(server: McpServer, policy: ConsolePolicy, b
       }).strict(),
       ...registration,
     },
-    async (input) => { const w=assertAllowedRoot(input.workspacePath, policy.allowedRoots); return textResult(useIsolatedExecution(w) ? await isolatedLifecycle("output",w,"gate-check",input.runId) : await getAsyncCommandRunOutput({...input,workspacePath:w})); }
+    async (input) => { const w=assertAllowedRoot(input.workspacePath, policy.allowedRoots); if(useIsolatedExecution(w)){assertIsolatedOutputRange(input);return textResult(await isolatedLifecycle("output",w,"gate-check",input.runId));}return textResult(await getAsyncCommandRunOutput({...input,workspacePath:w})); }
   );
 
   server.registerTool(

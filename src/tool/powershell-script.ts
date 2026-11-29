@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, realpathSync, statSync } from "node:fs";
+import { constants, existsSync, realpathSync, statSync, lstatSync } from "node:fs";
+import { atomicRunWrite, ensureRunDirectory, openRunFile, assertRunFile, syncRunDirectory, readRunFile, readRunOutput } from "../Infrastructure/Process/AsyncRunPersistence.js";
 import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -8,7 +9,7 @@ import { z } from "zod";
 import { runSupervisedCommand, normalizeRepoPath, truncateOutput } from "../Infrastructure/Process/SupervisedCommand.js";
 import { buildSafeEnv, resolveCommandExecutable, sanitizeText } from "../Infrastructure/Process/ProcessRuntime.js";
 import { assertManagedExecutionAdmission } from "../Infrastructure/Process/ManagedExecutionAdmission.js";
-import { useIsolatedExecution, startIsolatedExecution, isolatedLifecycle } from "../Infrastructure/Process/IsolatedExecutionClient.js";
+import { useIsolatedExecution, startIsolatedExecution, isolatedLifecycle, assertIsolatedOutputRange } from "../Infrastructure/Process/IsolatedExecutionClient.js";
 import { assertAllowedRoot, isWithinRoot } from "../Policy/PathGuard.js";
 import type { ConsolePolicy } from "../Policy/ConsolePolicy.js";
 import type { ConsoleAuthConfig } from "../Security/Auth/ConsoleAuth.js";
@@ -23,7 +24,8 @@ const retentionMs = 24 * 60 * 60 * 1000;
 const activeRuns = new Map<string, ChildProcess>();
 const timeoutHandles = new Map<string, NodeJS.Timeout>();
 // Tracks the local process that owns a stop/timeout operation; empty after a restart.
-const terminatingRuns = new Set<string>();
+const localBindings=new Map<string,{workspace:string;pid:number}>();
+const terminationIntents=new Map<string,{status:"stopped"|"timed_out";reason:string}>();
 
 type Executable = (typeof allowedExecutables)[number];
 type TerminalStatus = (typeof terminalStatuses)[number];
@@ -34,6 +36,9 @@ type PowerShellRunState = {
   runId: string;
   status: RunStatus;
   pid: number;
+  dispatchPhase?: "prepared"|"spawned"|"recovery_required";
+  processExitObserved?: boolean;
+  outputPersistenceVerified?: boolean;
   executable: Executable;
   workspacePath: string;
   scriptPath: string;
@@ -100,7 +105,7 @@ export function registerPowerShellScriptTool(server: McpServer, policy: ConsoleP
     "write.repo.powershell.script.stop",
     {
       ...mutationRegistration,
-      description: "Idempotently stop a bounded PowerShell run and its Windows process tree.",
+      description: "Request stop of a locally owned PowerShell run; recovered or unverified process trees require reconciliation.",
       inputSchema: z.object({ workspacePath: z.string().min(1), runId: z.string().uuid(), confirmStop: z.boolean().optional() }).shape
     },
     async ({ workspacePath, runId, confirmStop }) => textResult(await stopPowerShellScript(policy, workspacePath, runId, confirmStop))
@@ -116,83 +121,79 @@ async function startPowerShellScript(policy: ConsolePolicy, input: { workspacePa
     return startIsolatedExecution(w,"powershell",p,input.timeoutMs??120000,input.approvalId);
   }
   const resolved = resolveScript(policy, input.workspacePath, input.scriptPath, input.arguments, input.executable, input.timeoutMs);
-  await pruneExpiredRuns(resolved.workspaceRealPath);
-  await recoverStoppingRuns(resolved.workspaceRealPath);
+  // No automatic orphan termination or pruning of unverified recovery records.
   const runningCount = (await readAllRunStates(resolved.workspaceRealPath)).filter((state) => state.status === "running" || state.status === "stopping").length;
   if (runningCount >= maxConcurrentRuns) throw new Error(`PowerShell runner concurrency limit reached (${maxConcurrentRuns}).`);
 
   const runId = randomUUID();
   const runDir = getRunDir(resolved.workspaceRealPath, runId);
-  await mkdir(runDir, { recursive: true });
+  await ensureRunDirectory(runDir);
   const stdoutPath = path.join(runDir, "stdout.log");
   const stderrPath = path.join(runDir, "stderr.log");
-  await Promise.all([writeFile(stdoutPath, "", "utf8"), writeFile(stderrPath, "", "utf8")]);
+  for(const file of [stdoutPath,stderrPath]){
+    const fd=await openRunFile(file,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL);
+    try{await fd.sync();}finally{await fd.close();}
+  }
+  await syncRunDirectory(runDir);
   const startedAt = new Date();
-  const state: PowerShellRunState = { schemaVersion: 1, runId, status: "running", pid: 0, executable: resolved.executable, workspacePath: resolved.workspaceRealPath, scriptPath: resolved.resolvedScriptPath, scriptRelativePath: resolved.scriptPath, arguments: resolved.scriptArguments, startedAt: startedAt.toISOString(), deadlineAt: new Date(startedAt.getTime() + resolved.timeoutMs).toISOString(), finishedAt: null, exitCode: null, stopReason: null, stdoutPath, stderrPath, stdoutBytes: 0, stderrBytes: 0, stdoutTruncated: false, stderrTruncated: false };
+  const state: PowerShellRunState = { schemaVersion: 1, runId, status: "running", pid: 0, dispatchPhase:"prepared", executable: resolved.executable, workspacePath: resolved.workspaceRealPath, scriptPath: resolved.resolvedScriptPath, scriptRelativePath: resolved.scriptPath, arguments: resolved.scriptArguments, startedAt: startedAt.toISOString(), deadlineAt: new Date(startedAt.getTime() + resolved.timeoutMs).toISOString(), finishedAt: null, exitCode: null, stopReason: null, stdoutPath, stderrPath, stdoutBytes: 0, stderrBytes: 0, stdoutTruncated: false, stderrTruncated: false };
 
   const executablePath = resolvePowerShellExecutable(resolved.executable);
-  const child = spawn(executablePath, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", resolved.resolvedScriptPath, ...resolved.scriptArguments], { cwd: resolved.workspaceRealPath, windowsHide: true, detached: process.platform !== "win32", env: buildSafeEnv(), stdio: ["ignore", "pipe", "pipe"] }); // nosemgrep: javascript.lang.security.detect-child-process.detect-child-process -- executable is restricted to pwsh/powershell native .exe; script realpath is confined to tool/bin under workspace; arguments are passed as an argv vector without shell interpolation.
-  await waitForSpawn(child);
-  state.pid = child.pid ?? 0;
-  await writeRunState(resolved.workspaceRealPath, state);
-  activeRuns.set(runId, child);
-  captureBoundedOutput(child.stdout, stdoutPath, state, "stdout");
-  captureBoundedOutput(child.stderr, stderrPath, state, "stderr");
-  child.once("error", async (error) => finalizeRun(state, "failed", null, sanitizeText(error.message)));
-  child.once("close", async (code) => {
-    const current = await readRunState(resolved.workspaceRealPath, runId);
-    if (!current || isTerminal(current.status) || current.status === "stopping") return;
-    await finalizeRun(current, code === 0 ? "succeeded" : "failed", code, code === 0 ? null : "process_exit");
-  });
-
-  const timer = setTimeout(async () => {
-    const current = await readRunState(resolved.workspaceRealPath, runId);
-    if (!current || isTerminal(current.status) || current.status === "stopping") return;
-    terminatingRuns.add(runId);
-    try {
-      current.status = "stopping";
-      current.stopReason = "runtime_limit_exceeded";
-      await writeRunState(current.workspacePath, current);
-      await terminateProcessTree(current);
-      await finalizeRun(current, "timed_out", null, "runtime_limit_exceeded");
-    } finally {
-      terminatingRuns.delete(runId);
-    }
-  }, resolved.timeoutMs);
-  timer.unref();
-  timeoutHandles.set(runId, timer);
+  await writeRunState(resolved.workspaceRealPath,state);
+  let child:ChildProcess|undefined,closed:Promise<number|null>|undefined,output:Promise<boolean>|undefined,transportError=false;
+  try{
+    child=spawn(executablePath,["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File",resolved.resolvedScriptPath,...resolved.scriptArguments],{
+      cwd:resolved.workspaceRealPath,windowsHide:true,env:buildSafeEnv(),stdio:["ignore","pipe","pipe"],shell:false
+    });
+    closed=new Promise(resolve=>child!.once("close",code=>resolve(code)));
+    child.on("error",()=>{transportError=true;});
+    output=Promise.all([captureBoundedOutput(child.stdout,stdoutPath,state,"stdout"),captureBoundedOutput(child.stderr,stderrPath,state,"stderr")]).then(x=>x.every(Boolean));
+    await waitForSpawn(child);
+    state.pid=child.pid??0;state.dispatchPhase="spawned";
+    activeRuns.set(runId,child);localBindings.set(runId,{workspace:state.workspacePath,pid:state.pid});
+    await writeRunState(state.workspacePath,state);
+  }catch(error){
+    state.pid=child?.pid??0;state.dispatchPhase="recovery_required";
+    await writeRunState(state.workspacePath,state).catch(()=>undefined);
+    throw new Error("POWERSHELL_START_OUTCOME_UNKNOWN");
+  }
+  void(async()=>{
+    const code=await closed!,persisted=await output!;
+    const current=await readRunState(state.workspacePath,runId);
+    if(!current||isTerminal(current.status))return;
+    current.processExitObserved=true;current.outputPersistenceVerified=persisted;
+    current.stdoutTruncated=state.stdoutTruncated;current.stderrTruncated=state.stderrTruncated;
+    const intent=terminationIntents.get(runId);
+    if(transportError||!persisted)current.dispatchPhase="recovery_required";
+    await finalizeRun(current,transportError||!persisted?"failed":intent?.status??(code===0?"succeeded":"failed"),code,
+      transportError||!persisted?"process_outcome_unverified":intent?.reason??(code===0?null:"process_exit"));
+  })().catch(()=>{/* preserve nonterminal recovery record */});
+  const timer=setTimeout(()=>{
+    void(async()=>{
+      const current=await readRunState(state.workspacePath,runId);
+      if(current&&!isTerminal(current.status))requestLocalTermination(current,"timed_out","runtime_limit_exceeded");
+    })().catch(()=>{/* no unverified signal */});
+  },resolved.timeoutMs);
+  timer.unref();timeoutHandles.set(runId,timer);
   return summarizeState(state);
 }
 
 async function getPowerShellScriptStatus(policy: ConsolePolicy, workspacePath: string, runId: string): Promise<Record<string, unknown>> {
   const workspace = realWorkspace(policy, workspacePath);
   if(useIsolatedExecution(workspace))return isolatedLifecycle("status",workspace,"powershell",runId);
-  let state = await requireRunState(workspace, runId);
-  if (state.status === "stopping" && !terminatingRuns.has(runId)) {
-    state = await recoverStoppingRun(state);
-  }
-  if (!isTerminal(state.status) && state.status !== "stopping" && Date.now() >= Date.parse(state.deadlineAt)) {
-    terminatingRuns.add(runId);
-    try {
-      state.status = "stopping";
-      state.stopReason = "runtime_limit_exceeded";
-      await writeRunState(workspace, state);
-      await terminateProcessTree(state);
-      await finalizeRun(state, "timed_out", null, "runtime_limit_exceeded");
-    } finally {
-      terminatingRuns.delete(runId);
-    }
-    state = await requireRunState(workspace, runId);
-  } else if (state.status === "running" && !activeRuns.has(runId) && !(await isProcessRunning(state.pid))) {
-    await finalizeRun(state, "failed", state.exitCode, "process_not_running");
-    state = await requireRunState(workspace, runId);
+  const state=await requireRunState(workspace,runId);
+  if(!isTerminal(state.status)){
+    if(!localChild(state))return recoverySummary(state);
+    if(Date.now()>=Date.parse(state.deadlineAt))requestLocalTermination(state,"timed_out","runtime_limit_exceeded");
+    const intent=terminationIntents.get(runId);
+    if(intent)return {...summarizeState(state),ok:false,status:"stopping",stop_reason:intent.reason,termination_confirmed:false};
   }
   return summarizeState(state);
 }
 
 async function getPowerShellScriptOutput(policy: ConsolePolicy, input: { workspacePath: string; runId: string; stdoutOffset?: number; stderrOffset?: number; limitBytes?: number }): Promise<Record<string, unknown>> {
   const workspace = realWorkspace(policy, input.workspacePath);
-  if(useIsolatedExecution(workspace))return isolatedLifecycle("output",workspace,"powershell",input.runId);
+  if(useIsolatedExecution(workspace)){assertIsolatedOutputRange(input);return isolatedLifecycle("output",workspace,"powershell",input.runId);}
   const state = await requireRunState(workspace, input.runId);
   const limit = input.limitBytes ?? 65536;
   const stdout = await readOutputChunk(state.stdoutPath, input.stdoutOffset ?? 0, limit);
@@ -204,19 +205,16 @@ async function stopPowerShellScript(policy: ConsolePolicy, workspacePath: string
   if (confirmStop !== true) throw new Error("PowerShell script stop requires confirmStop=true.");
   const workspace = realWorkspace(policy, workspacePath);
   if(useIsolatedExecution(workspace))return isolatedLifecycle("cancel",workspace,"powershell",runId);
-  const state = await requireRunState(workspace, runId);
-  if (isTerminal(state.status)) return { ...summarizeState(state), already_terminal: true };
-  terminatingRuns.add(runId);
-  try {
-    state.status = "stopping";
-    state.stopReason = "requested";
-    await writeRunState(workspace, state);
-    await terminateProcessTree(state);
-    await finalizeRun(state, "stopped", null, "requested");
-  } finally {
-    terminatingRuns.delete(runId);
+  const state=await requireRunState(workspace,runId);
+  if(isTerminal(state.status))return {...summarizeState(state),already_terminal:true,termination_confirmed:false};
+  if(!localChild(state))return {...recoverySummary(state),already_terminal:false};
+  requestLocalTermination(state,"stopped","requested");
+  for(let i=0;i<60;i++){
+    const current=await requireRunState(workspace,runId);
+    if(isTerminal(current.status))return {...summarizeState(current),already_terminal:false,termination_confirmed:false};
+    await new Promise(resolve=>setTimeout(resolve,25));
   }
-  return { ...summarizeState(await requireRunState(workspace, runId)), already_terminal: false };
+  return {...summarizeState(state),ok:false,status:"stopping",termination_confirmed:false,recovery_required:true,already_terminal:false};
 }
 
 async function runPowerShellScript(policy: ConsolePolicy, workspacePath: string, scriptPathInput: string, scriptArgumentsInput: string[] | undefined, executableInput: Executable | undefined, timeoutMsInput: number | undefined, confirmRun: boolean | undefined): Promise<Record<string, unknown>> {
@@ -247,20 +245,33 @@ function resolveScript(policy: ConsolePolicy, workspacePath: string, scriptPathI
 
 function realWorkspace(policy: ConsolePolicy, workspacePath: string): string { return realpathSync(assertAllowedRoot(workspacePath, policy.allowedRoots)); }
 function getRunsRoot(workspace: string): string { return path.join(workspace, ".console-mcp", "powershell-script-run"); }
-function getRunDir(workspace: string, runId: string): string { return path.join(getRunsRoot(workspace), runId); }
+function getRunDir(workspace: string, runId: string): string { if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(runId))throw new Error("POWERSHELL_RUN_ID_INVALID");return path.join(getRunsRoot(workspace),runId); }
 function getStatePath(workspace: string, runId: string): string { return path.join(getRunDir(workspace, runId), "state.json"); }
 
 async function writeRunState(workspace: string, state: PowerShellRunState): Promise<void> {
   const statePath = getStatePath(workspace, state.runId);
-  await mkdir(path.dirname(statePath), { recursive: true });
-  await writeFile(statePath, `${JSON.stringify(state, null, 2)}\n`, "utf8");
+  await ensureRunDirectory(path.dirname(statePath));
+  await atomicRunWrite(statePath,JSON.stringify(state,null,2)+"\n");
 }
 
-async function readRunState(workspace: string, runId: string): Promise<PowerShellRunState | null> {
-  const statePath = getStatePath(workspace, runId);
-  if (!existsSync(statePath)) return null;
-  const parsed = JSON.parse(await readFile(statePath, "utf8")) as PowerShellRunState;
-  return parsed.schemaVersion === 1 && parsed.runId === runId ? parsed : null;
+async function readRunState(workspace:string,runId:string):Promise<PowerShellRunState|null>{
+  const file=getStatePath(workspace,runId),dir=getRunDir(workspace,runId);
+  for(let attempt=0;attempt<5;attempt++){
+    try{
+      const state=JSON.parse((await readRunFile(file,4194304)).toString("utf8")) as PowerShellRunState;
+      if(!state||state.schemaVersion!==1||state.runId!==runId||state.workspacePath!==workspace||
+        state.stdoutPath!==path.join(dir,"stdout.log")||state.stderrPath!==path.join(dir,"stderr.log")||
+        !["running","stopping",...terminalStatuses].includes(state.status))throw new Error("POWERSHELL_RUN_STATE_IDENTITY_MISMATCH");
+      return state;
+    }catch(error){
+      const missing=(error as NodeJS.ErrnoException).code==="ENOENT";
+      const drift=error instanceof Error&&["ASYNC_FILE_CUSTODY","ASYNC_RECORD_DRIFT"].includes(error.message);
+      if(!missing&&!drift)throw error;
+      if(attempt===4){if(missing&&!existsSync(file))return null;throw error;}
+      await new Promise(resolve=>setTimeout(resolve,10));
+    }
+  }
+  throw new Error("POWERSHELL_RUN_STATE_UNAVAILABLE");
 }
 
 async function requireRunState(workspace: string, runId: string): Promise<PowerShellRunState> {
@@ -277,49 +288,33 @@ async function readAllRunStates(workspace: string): Promise<PowerShellRunState[]
   return states.filter((state): state is PowerShellRunState => state !== null);
 }
 
-async function recoverStoppingRuns(workspace: string): Promise<void> {
-  for (const state of await readAllRunStates(workspace)) {
-    if (state.status === "stopping" && !terminatingRuns.has(state.runId)) {
-      await recoverStoppingRun(state);
+async function captureBoundedOutput(stream:NodeJS.ReadableStream|null,outputPath:string,state:PowerShellRunState,channel:"stdout"|"stderr"):Promise<boolean>{
+  const byteKey=channel==="stdout"?"stdoutBytes":"stderrBytes";
+  const truncatedKey=channel==="stdout"?"stdoutTruncated":"stderrTruncated";
+  let verified=true,fd:Awaited<ReturnType<typeof openRunFile>>|undefined;
+  try{fd=await openRunFile(outputPath,constants.O_WRONLY|constants.O_APPEND);}
+  catch{verified=false;}
+  try{
+    if(stream)for await(const chunk of stream){
+      const buffer=Buffer.isBuffer(chunk)?chunk:Buffer.from(chunk);
+      const remaining=Math.max(0,maxOutputBytes-state[byteKey]);
+      if(buffer.length>remaining)state[truncatedKey]=true;
+      if(verified&&fd&&remaining>0){
+        const accepted=buffer.subarray(0,remaining);
+        try{
+          const {bytesWritten}=await fd.write(accepted,0,accepted.length,null);
+          if(bytesWritten!==accepted.length)throw new Error("ASYNC_OUTPUT_SHORT_WRITE");
+          state[byteKey]+=bytesWritten;
+        }catch{verified=false;}
+      }
     }
-  }
-}
-
-// Persisted stopping runs have no live owner after a connector restart.
-// Reclaim the process group, finalize the old operation and release its slot.
-async function recoverStoppingRun(state: PowerShellRunState): Promise<PowerShellRunState> {
-  if (terminatingRuns.has(state.runId)) return state;
-  terminatingRuns.add(state.runId);
-  try {
-    const current = await requireRunState(state.workspacePath, state.runId);
-    if (current.status !== "stopping") return current;
-    const reason = current.stopReason === "requested" ? "requested" : "runtime_limit_exceeded";
-    await terminateProcessTree(current);
-    await finalizeRun(current, reason === "requested" ? "stopped" : "timed_out", null, reason);
-    return requireRunState(state.workspacePath, state.runId);
-  } finally {
-    terminatingRuns.delete(state.runId);
-  }
-}
-
-async function pruneExpiredRuns(workspace: string): Promise<void> {
-  const now = Date.now();
-  for (const state of await readAllRunStates(workspace)) if (isTerminal(state.status) && state.finishedAt && now - Date.parse(state.finishedAt) > retentionMs) await rm(getRunDir(workspace, state.runId), { recursive: true, force: true });
-}
-
-function captureBoundedOutput(stream: NodeJS.ReadableStream, outputPath: string, state: PowerShellRunState, channel: "stdout" | "stderr"): void {
-  stream.on("data", async (chunk: Buffer | string) => {
-    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    const byteKey = channel === "stdout" ? "stdoutBytes" : "stderrBytes";
-    const truncatedKey = channel === "stdout" ? "stdoutTruncated" : "stderrTruncated";
-    const remaining = Math.max(0, maxOutputBytes - state[byteKey]);
-    if (remaining > 0) {
-      const accepted = buffer.subarray(0, remaining);
-      await writeFile(outputPath, accepted, { flag: "a" });
-      state[byteKey] += accepted.length;
+    if(fd&&verified){
+      await fd.sync();await assertRunFile(fd,outputPath);
+      if((await fd.stat()).size!==state[byteKey])verified=false;
     }
-    if (buffer.length > remaining) state[truncatedKey] = true;
-  });
+  }catch{verified=false;}
+  finally{if(fd)try{await fd.close();}catch{verified=false;}}
+  return verified&&!!fd;
 }
 
 async function finalizeRun(state: PowerShellRunState, status: TerminalStatus, exitCode: number | null, stopReason: string | null): Promise<void> {
@@ -330,56 +325,38 @@ async function finalizeRun(state: PowerShellRunState, status: TerminalStatus, ex
   state.stopReason = stopReason;
   state.finishedAt = new Date().toISOString();
   await writeRunState(state.workspacePath, state);
-  activeRuns.delete(state.runId);
+  activeRuns.delete(state.runId);localBindings.delete(state.runId);terminationIntents.delete(state.runId);
   const timer = timeoutHandles.get(state.runId);
   if (timer) clearTimeout(timer);
   timeoutHandles.delete(state.runId);
 }
 
-function refreshOutputMetadata(state: PowerShellRunState): void {
-  state.stdoutBytes = existsSync(state.stdoutPath) ? statSync(state.stdoutPath).size : 0;
-  state.stderrBytes = existsSync(state.stderrPath) ? statSync(state.stderrPath).size : 0;
-}
-
-async function terminateProcessTree(state: PowerShellRunState): Promise<void> {
-  if (state.pid <= 0) return;
-  if (process.platform === "win32") {
-    await runSupervisedCommand(state.workspacePath, "taskkill", ["/PID", String(state.pid), "/T", "/F"], 30000, 1024 * 1024);
-  } else {
-    // Spawned detached: the negative PID targets only this script's process group.
-    try { process.kill(-state.pid, "SIGTERM"); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
-    // A script can ignore SIGTERM. Enforce the stop/timeout bound after a grace period.
-    await new Promise<void>((resolve) => setTimeout(resolve, 1000));
-    try { process.kill(-state.pid, "SIGKILL"); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
+function refreshOutputMetadata(state:PowerShellRunState):void{
+  for(const [file,key] of [[state.stdoutPath,"stdoutBytes"],[state.stderrPath,"stderrBytes"]] as const){
+    const st=lstatSync(file);if(!st.isFile()||st.nlink!==1||st.size>maxOutputBytes)throw new Error("POWERSHELL_OUTPUT_CUSTODY");
+    state[key]=st.size;
   }
-  activeRuns.delete(state.runId);
 }
-
-async function isProcessRunning(pid: number): Promise<boolean> {
-  if (pid <= 0) return false;
-  if (process.platform !== "win32") {
-    try { process.kill(pid, 0); return true; }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
-      if ((error as NodeJS.ErrnoException).code === "EPERM") return true;
-      throw error;
-    }
-  }
-  const result = await runSupervisedCommand(process.cwd(), "tasklist", ["/FI", `PID eq ${pid}`, "/FO", "CSV", "/NH"], 30000, 1024 * 1024);
-  return result.ok && result.stdout.includes(`"${pid}"`);
+function localChild(state:PowerShellRunState):ChildProcess|undefined{
+  const binding=localBindings.get(state.runId),child=activeRuns.get(state.runId);
+  return binding&&child&&binding.workspace===state.workspacePath&&binding.pid===state.pid&&child.pid===state.pid?child:undefined;
 }
-
-async function readOutputChunk(filePath: string, offset: number, limit: number): Promise<{ text: string; offset: number; nextOffset: number; totalBytes: number }> {
-  const content = existsSync(filePath) ? await readFile(filePath) : Buffer.alloc(0);
-  const safeOffset = Math.min(offset, content.length);
-  const chunk = content.subarray(safeOffset, Math.min(content.length, safeOffset + limit));
-  return { text: sanitizeText(chunk.toString("utf8")), offset: safeOffset, nextOffset: safeOffset + chunk.length, totalBytes: content.length };
+function requestLocalTermination(state:PowerShellRunState,status:"stopped"|"timed_out",reason:string):void{
+  const child=localChild(state);
+  if(!child||terminationIntents.has(state.runId)||child.exitCode!==null||child.signalCode!==null)return;
+  terminationIntents.set(state.runId,{status,reason});
+  try{child.kill("SIGTERM");}catch{/* no terminal claim without close */}
+}
+function recoverySummary(state:PowerShellRunState):Record<string,unknown>{
+  return {...summarizeState(state),ok:false,recovery_required:true,retry_safe:false,termination_confirmed:false,stop_reason:"process_recovery_required"};
+}
+async function readOutputChunk(filePath:string,offset:number,limit:number):Promise<{text:string;offset:number;nextOffset:number;totalBytes:number}>{
+  const out=await readRunOutput(filePath,offset,limit);
+  return {text:sanitizeText(out.bytes.toString("utf8")),offset:out.offset,nextOffset:out.nextOffset,totalBytes:out.totalBytes};
 }
 
 function summarizeState(state: PowerShellRunState): Record<string, unknown> {
-  return { ok: state.status === "running" || state.status === "succeeded", run_id: state.runId, status: state.status, pid: state.pid, workspace_path: state.workspacePath, script_relative_path: state.scriptRelativePath, started_at: state.startedAt, deadline_at: state.deadlineAt, finished_at: state.finishedAt, duration_ms: (state.finishedAt ? Date.parse(state.finishedAt) : Date.now()) - Date.parse(state.startedAt), exit_code: state.exitCode, stop_reason: state.stopReason, stdout_bytes: state.stdoutBytes, stderr_bytes: state.stderrBytes, stdout_truncated: state.stdoutTruncated, stderr_truncated: state.stderrTruncated, max_output_bytes_per_stream: maxOutputBytes, max_concurrent_runs: maxConcurrentRuns, retention_ms: retentionMs };
+  return { ok: state.status === "running" || (state.status === "succeeded" && state.processExitObserved===true && state.outputPersistenceVerified===true), process_exit_observed:state.processExitObserved===true, output_persistence_verified:state.outputPersistenceVerified===true, descendant_tree_termination_verified:false, termination_confirmed:false, dispatch_phase:state.dispatchPhase??null, run_id: state.runId, status: state.status, pid: state.pid, workspace_path: state.workspacePath, script_relative_path: state.scriptRelativePath, started_at: state.startedAt, deadline_at: state.deadlineAt, finished_at: state.finishedAt, duration_ms: (state.finishedAt ? Date.parse(state.finishedAt) : Date.now()) - Date.parse(state.startedAt), exit_code: state.exitCode, stop_reason: state.stopReason, stdout_bytes: state.stdoutBytes, stderr_bytes: state.stderrBytes, stdout_truncated: state.stdoutTruncated, stderr_truncated: state.stderrTruncated, max_output_bytes_per_stream: maxOutputBytes, max_concurrent_runs: maxConcurrentRuns, retention_ms: retentionMs };
 }
 
 function isTerminal(status: RunStatus): status is TerminalStatus { return terminalStatuses.includes(status as TerminalStatus); }
