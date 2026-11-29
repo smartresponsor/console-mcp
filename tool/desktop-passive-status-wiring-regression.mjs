@@ -20,5 +20,11 @@ if(process.platform==="linux"){
  }
  const old=await inspectDesktopPassiveTarget(target,500,async r=>({requestId:r.requestId,ok:false,status:"DESKTOP_SESSION_UNAVAILABLE"}));assert.equal(old.ok,false);
  const started=performance.now();const stalled=await inspectDesktopPassiveTarget(target,200,()=>new Promise(()=>{}));assert.equal(stalled.ok,false);assert.ok(performance.now()-started<1000);
+}else{
+ const denied=await inspectDesktopPassiveTarget(target,500,good);
+ assert.equal(denied.ok,false);assert.equal(denied.reason,"PLATFORM_UNSUPPORTED");
+ assert.equal(denied.execution_authorized,false);assert.equal(denied.visibility_verified,false);
+ assert.equal(denied.user_interaction_ready,false);assert.equal(calls,0);
+ console.log("DESKTOP_PASSIVE_STATUS_WIRING_PLATFORM_DENIAL_VERIFIED",process.platform);
 }
 console.log("DESKTOP_PASSIVE_STATUS_WIRING_PASS exact port/target gate, remaining budget, correlation, old protocol denial, no interaction authority");

@@ -1,0 +1,23 @@
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+const root=fileURLToPath(new URL("../",import.meta.url));
+const suites=[
+ ["native-passive-protocol","/usr/bin/python3",["-I","-B","tool/desktop-passive-protocol-regression.py"],"linux"],
+ ["passive-status-wiring",process.execPath,["tool/desktop-passive-status-wiring-regression.mjs"]],
+ ["browser-status-deadline",process.execPath,["tool/browser-status-deadline-regression.mjs"]],
+ ["repository-worker-ipc",process.execPath,["tool/repository-worker-ipc-regression.mjs"]],
+ ["durable-process-identity",process.execPath,["tool/durable-process-identity-regression.mjs"]],
+ ["async-supervision-startup",process.execPath,["tool/async-supervision-startup-regression.mjs"]],
+];
+let passed=0,skipped=0;
+for(const [name,program,args,platform] of suites){
+ if(platform&&process.platform!==platform){console.log("M3_SUITE_SKIP",name,"requires",platform);skipped++;continue;}
+ console.log("M3_SUITE_START",name);
+ const result=spawnSync(program,args,{cwd:root,stdio:"inherit",timeout:120000,windowsHide:true});
+ if(result.error||result.status!==0||result.signal){
+  console.error("M3_SUITE_FAIL",name,result.error?.message??result.status,result.signal??"");
+  process.exit(1);
+ }
+ console.log("M3_SUITE_PASS",name);passed++;
+}
+console.log("M3_REGRESSION_PASS",JSON.stringify({passed,skipped,platform:process.platform}));
