@@ -155,38 +155,138 @@ def queue_pid_snapshot(pid):
  except (OSError,ValueError) as error:
   return {'pidPresentAtScan':proc.exists(),'pidStartTicks':None,'pidState':None,'pidSnapshotError':type(error).__name__}
 
+def queue_stamp(s):
+ return (s.st_dev,s.st_ino,s.st_mode,s.st_uid,s.st_gid,s.st_nlink,s.st_size,s.st_mtime_ns,s.st_ctime_ns)
+
+def queue_open_dir(parent,name):
+ # Directory descriptors anchor subsequent reads. Never follow a metadata symlink.
+ before=os.stat(name,dir_fd=parent,follow_symlinks=False)
+ if not stat.S_ISDIR(before.st_mode):raise RuntimeError('QUEUE_DIRECTORY_UNTRUSTED')
+ fd=os.open(name,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC,dir_fd=parent)
+ try:
+  if queue_stamp(os.fstat(fd))!=queue_stamp(before):raise RuntimeError('QUEUE_DIRECTORY_DRIFT')
+  return fd
+ except BaseException:
+  os.close(fd);raise
+
+def queue_read_record(parent,name):
+ before=os.stat(name,dir_fd=parent,follow_symlinks=False)
+ if not stat.S_ISREG(before.st_mode) or before.st_nlink!=1 or not 0<before.st_size<=1048576:
+  raise RuntimeError('QUEUE_RECORD_UNTRUSTED')
+ fd=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC,dir_fd=parent)
+ with os.fdopen(fd,'rb') as stream:
+  if queue_stamp(os.fstat(fd))!=queue_stamp(before):raise RuntimeError('QUEUE_RECORD_DRIFT')
+  raw=stream.read(1048577)
+  if len(raw)!=before.st_size or queue_stamp(os.fstat(fd))!=queue_stamp(before) or queue_stamp(os.stat(name,dir_fd=parent,follow_symlinks=False))!=queue_stamp(before):
+   raise RuntimeError('QUEUE_RECORD_DRIFT')
+ def unique(pairs):
+  result={}
+  for k,v in pairs:
+   if k in result:raise ValueError('QUEUE_DUPLICATE_KEY')
+   result[k]=v
+  return result
+ def invalid(_):raise ValueError('QUEUE_NONFINITE_JSON')
+ data=json.loads(raw,object_pairs_hook=unique,parse_constant=invalid)
+ if type(data) is not dict or not isinstance(data.get('status'),str) or not data['status']:
+  raise RuntimeError('QUEUE_RECORD_SCHEMA')
+ return data
+
+def queue_snapshot(engine_root,source_root,*,max_entries=200000,deadline_seconds=90):
+ # This is a bounded observation, not a producer-admission lock.
+ report={'checked':0,'active':[],'activeDetails':[],'staleDeadProcessRecords':[],
+         'managedServerRecords':[],'unverifiedTerminalRecords':[],
+         'coverage':'engine task and enumerated workspace command/powershell/managed runtime records only',
+         'producerExclusionVerified':False}
+ end=time.monotonic()+deadline_seconds
+ visited=0
+ excluded={'.git','node_modules','tmp','var','browser','profiles','.cache','.config','.console-mcp'}
+ def entries(fd):
+  nonlocal visited
+  # scandir on an opened directory, bounded before allocating an unbounded list.
+  names=[]
+  with os.scandir(fd) as scan:
+   for item in scan:
+    visited+=1
+    if visited>max_entries or time.monotonic()>end:raise RuntimeError('QUEUE_INVENTORY_BUDGET_EXCEEDED')
+    names.append((item.name,item.is_dir(follow_symlinks=False)))
+  return sorted(names)
+ def subdir(fd,name,callback):
+  child=queue_open_dir(fd,name)
+  try:
+   first=queue_stamp(os.fstat(child))
+   callback(child)
+   if queue_stamp(os.fstat(child))!=first or queue_stamp(os.stat(name,dir_fd=fd,follow_symlinks=False))!=first:
+    raise RuntimeError('QUEUE_DIRECTORY_DRIFT')
+  finally:os.close(child)
+ def record(fd,name,label,kind):
+  data=queue_read_record(fd,name);report['checked']+=1
+  status=data['status'];pid=data.get('pid')
+  if pid is not None and (type(pid) is not int or pid<0):raise RuntimeError('QUEUE_PID_INVALID')
+  terminal=status in {'succeeded','failed','stopped','timed_out','completed','cancelled','canceled','done'}
+  if terminal:
+   # A label alone cannot establish that a detached command exited.
+   if kind!='engine' and (data.get('processExitObserved') is not True or data.get('outputPersistenceVerified') is not True or data.get('dispatchPhase')=='recovery_required'):
+    report['unverifiedTerminalRecords'].append(label)
+   return
+  snapshot=queue_pid_snapshot(pid)
+  snapshot['pidIdentity']='UNVERIFIABLE'
+  if snapshot['pidSnapshotError'] is None:
+   try:
+    started=calendar.timegm(time.strptime(data['startedAt'][:19],'%Y-%m-%dT%H:%M:%S'))
+    uptime=float(pathlib.Path('/proc/uptime').read_text().split()[0])
+    delta=time.time()-uptime+int(snapshot['pidStartTicks'])/os.sysconf('SC_CLK_TCK')-started
+    snapshot['pidStartDeltaSeconds']=round(delta,3)
+    snapshot['pidIdentity']='PLAUSIBLE' if -2<=delta<=60 else 'MISMATCH_OR_AMBIGUOUS'
+   except (KeyError,TypeError,ValueError,OSError,OverflowError):pass
+  if snapshot['pidSnapshotError']=='PID_DISAPPEARED':report['staleDeadProcessRecords'].append(label)
+  report['active'].append(label)
+  report['activeDetails'].append({'path':label,'status':status,'pid':pid,**snapshot})
+ def managed(fd,name,label):
+  # Even pending/malformed markers prevent release; no content or PID needed.
+  os.stat(name,dir_fd=fd,follow_symlinks=False)
+  report['managedServerRecords'].append(label)
+ def runs(fd,label,kind):
+  for name,isdir in entries(fd):
+   if not isdir:raise RuntimeError('QUEUE_RUN_DIRECTORY_UNTRUSTED')
+   subdir(fd,name,lambda d:record(d,'state.json',label+'/'+name+'/state.json',kind))
+ def metadata(fd,label):
+  for name,_ in entries(fd):
+   if name in ('command-run','powershell-script-run'):
+    subdir(fd,name,lambda d,n=name:runs(d,label+'/'+n,n))
+   elif name=='mobile-edge-server.json' or (name.startswith('local-php-server-') and name.endswith('.json')):
+    managed(fd,name,label+'/'+name)
+ def gallery(fd,label):
+  for name,_ in entries(fd):
+   if name=='server.json':managed(fd,name,label+'/'+name)
+ def source(fd,label,depth=0):
+  if depth>128:raise RuntimeError('QUEUE_INVENTORY_DEPTH_EXCEEDED')
+  for name,isdir in entries(fd):
+   if name=='.console-mcp':subdir(fd,name,lambda d:metadata(d,label+'/'+name))
+   elif name=='var':
+    def scan_var(d):
+     for n,_ in entries(d):
+      if n=='.visual-gallery':subdir(d,n,lambda gd:gallery(gd,label+'/var/'+n))
+    subdir(fd,name,scan_var)
+   elif isdir and name not in excluded:subdir(fd,name,lambda d,n=name:source(d,label+'/'+n,depth+1))
+ def engine(fd):
+  for name,_ in entries(fd):
+   if name.endswith('.json'):record(fd,name,str(engine_root)+'/'+name,'engine')
+ for root,callback in [(engine_root,engine),(source_root,lambda d:source(d,str(source_root)))]:
+  fd=queue_open_dir(None,root)
+  try:
+   first=queue_stamp(os.fstat(fd));callback(fd)
+   if queue_stamp(os.fstat(fd))!=first or queue_stamp(os.stat(root,follow_symlinks=False))!=first:
+    raise RuntimeError('QUEUE_ROOT_DRIFT')
+  finally:os.close(fd)
+ report['at']=time.time()
+ return report
+
 def queue():
- active=[];stale=[];checked=0;active_details=[]
- paths=list(pathlib.Path('/var/lib/console-mcp/run/engine/task').glob('*.json'))
- for root,dirs,files in os.walk('/home/alex/smartresponse'):
-  if '.console-mcp' in dirs:
-   paths.extend((pathlib.Path(root)/'.console-mcp/command-run').glob('*/state.json'))
-  dirs[:]=[d for d in dirs if d not in ('.git','node_modules','tmp','var','browser','profiles','.cache','.config','.console-mcp')]
- for p in paths:
-  try:d=json.loads(p.read_text())
-  except (ValueError,OSError):continue
-  checked+=1
-  if not isinstance(d,dict):continue
-  if d.get('status') in ('queued','running','executing','dispatch_ready','planned','stopping'):
-   pid=d.get('pid')
-   snapshot=queue_pid_snapshot(pid)
-   if snapshot['pidSnapshotError'] is None:
-    try:
-     started=calendar.timegm(time.strptime(d['startedAt'][:19],'%Y-%m-%dT%H:%M:%S'))
-     uptime=float(pathlib.Path('/proc/uptime').read_text().split()[0])
-     proc_started=time.time()-uptime+int(snapshot['pidStartTicks'])/os.sysconf('SC_CLK_TCK')
-     delta=proc_started-started
-     snapshot['pidStartDeltaSeconds']=round(delta,3)
-     snapshot['pidIdentity']='PLAUSIBLE' if -2<=delta<=60 else 'MISMATCH_OR_AMBIGUOUS'
-    except (KeyError,TypeError,ValueError,OSError,OverflowError):
-     snapshot['pidIdentity']='UNVERIFIABLE'
-   else:snapshot['pidIdentity']='UNVERIFIABLE'
-   if snapshot['pidSnapshotError']=='PID_DISAPPEARED':stale.append(str(p))
-   else:
-    active.append(str(p))
-    active_details.append({'path':str(p),'status':d.get('status'),'pid':pid,**snapshot})
- (B/'queue-last.json').write_text(json.dumps({'checked':checked,'active':active,'activeDetails':active_details,'staleDeadProcessRecords':stale,'at':time.time()},indent=2))
- if active:raise RuntimeError('task queue not empty: '+str(len(active))+'; evidence: '+str(B/'queue-last.json'))
+ report=queue_snapshot(pathlib.Path('/var/lib/console-mcp/run/engine/task'),pathlib.Path('/home/alex/smartresponse'))
+ (B/'queue-last.json').write_text(json.dumps(report,indent=2))
+ if report['active'] or report['managedServerRecords'] or report['unverifiedTerminalRecords']:
+  raise RuntimeError('task queue not empty or ownership unresolved; evidence: '+str(B/'queue-last.json'))
+
 
 def verify_browser_snapshot(reg):
  identities=browser_processes();assert identities==json.loads((B/'browser-processes.json').read_text()),'CDP process identity drift'

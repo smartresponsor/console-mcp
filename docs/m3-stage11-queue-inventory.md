@@ -1,0 +1,9 @@
+# Stage11 queue inventory recovery
+
+The current legacy release gate silently ignored malformed records and treated an active task with a disappeared PID as safe. It also omitted PowerShell journals and detached managed server markers. Restore conservative queue observation in the existing pinned gates.py, without changing the installed operator or bootstrapping an unadmitted admission.lock.
+
+Directory descriptors, no-follow record opens, single-link bounded regular file reads, before/after identity, strict JSON, bounded inventory and surfaced traversal errors are required. Unknown, waiting-user, active/dead and unresolved terminal command records hold release. Terminal engine status is an observation, not execution proof. Command/PowerShell terminal records lacking explicit exit and output-persistence evidence require reconciliation; legacy records may therefore hold cutover. Any managed runtime marker holds regardless of its contents. No automatic record deletion or stale PID signal.
+
+Scope is the configured engine task root and the enumerated source tree's command-run, powershell-script-run and managed runtime state paths. Other roots, lease inventories, active direct subprocesses, hidden or omitted producers and concurrent mutations still require independent coverage. The scanner uses sampled identity, not a snapshot or producer fence. Current cold TCP/Unix maintenance fences and broker serialization must not be confused with universal producer exclusion. Historical Stage11 root-owned shared/exclusive admission lock, durable marker handshake, direct producer integration and actual mixed-UID acceptance remain open. No installation, service mutation, publication or activation.
+
+The existing queue regression's historical dead-PID and waiting-user green expectations are deliberately replaced with fail-closed tests, not skipped. Native Windows process-tree ownership is unchanged and remains blocked.
