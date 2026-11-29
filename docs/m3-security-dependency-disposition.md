@@ -9,3 +9,11 @@ Reusable workflow uses environment-bound event metadata, validates exact commit 
 Local scan evidence, if any, is restricted to the exact staged source snapshot, without installed dependencies or live workspaces. Secret findings are summarized without disclosure. Full-history and live advisory verification are separate gates.
 
 Owner-only CMCP regression batch is separately delivered for the predecessor f83dc747 bundle; no owner result is claimed by this successor. No root operation, signing, canonical publication or production change.
+
+## Historical security closure e659769e
+
+The historical package scripts and two allowed checks are unchanged; the scan, tool-status and rollout capabilities are preserved with existing scope and no additional publication. The temporary 1tasker audio script is absent in both the historical and current trees. Modern auth, subprocess and patch protections supersede historical versions; no old suppression comments are restored. Both CI scanners now check out complete history with no persisted credentials because exact baseline validation must not fail merely due to the default shallow checkout.
+
+The initial absolute-root Gitleaks invocation reported one curl-auth-header finding at the known fixture location. A byte comparison against the exact previously ignored historical fixture proves the same line; relative-root rescan uses the unchanged existing narrow fingerprint and reports zero. No suppression expansion, no secret value in evidence. This is tracked-source directory scan, not full-history or remote CI acceptance.
+
+Reconcile e659769e ancestry with the current tested tree, not a historical file rollback. Dependency ancestry tips remain open; no remote Actions account status or actual workflow run asserted.

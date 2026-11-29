@@ -16,6 +16,14 @@ class TestRange(unittest.TestCase):
  def plan(self,**kw):
   env={**self.env,"SCAN_EVENT":"pull_request","SCAN_BASE_PR":self.base,"SCAN_HEAD":self.head,"SCAN_FULL_HISTORY":"false",**kw}
   return subprocess.run(["bash",str(SCRIPT),"plan"],env=env,cwd=self.root,text=True,capture_output=True,timeout=20)
+ def test_workflow_checkout_contract(self):
+  text=(SCRIPT.parent.parent/".github/workflows/security-reusable.yml").read_text()
+  self.assertEqual(text.count("actions/checkout@v4"),2)
+  self.assertEqual(text.count("fetch-depth: 0"),2)
+  self.assertEqual(text.count("persist-credentials: false"),2)
+  self.assertNotIn("cache: pip",text)
+  self.assertIn("bash tool/security-scan-range.sh gitleaks",text)
+  self.assertIn("bash tool/security-scan-range.sh semgrep",text)
  def test_pr(self):
   q=self.plan();self.assertEqual(q.returncode,0,q.stderr);self.assertIn("BASE="+self.base,q.stdout)
  def test_initial_push(self):
