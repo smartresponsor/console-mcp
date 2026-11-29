@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import {mkdtemp,writeFile,readFile,rm,stat} from "node:fs/promises";
+import {mkdtemp,writeFile,readFile,rm,stat,symlink} from "node:fs/promises";
 import {execFileSync} from "node:child_process";
 import path from "node:path";
 import os from "node:os";
-import {executeRcDiagnose} from "../dist/tool/rc.js";
+import {executeRcDiagnose,classifyValidationCommand} from "../dist/tool/rc.js";
+import {inspectRcManifest} from "../dist/tool/rc-static-manifest.js";
 import {planRcValidation} from "../dist/tool/rc-validation-admission.js";
 const root=await mkdtemp(path.join(os.tmpdir(),"m3-rc-denial-"));
 try{
@@ -15,6 +16,8 @@ try{
  for(const mode of ["validate","full","repair"]){
   const r=await executeRcDiagnose(policy,root,null,null,mode,100,30,env,false,5000);
   assert.equal(r.ok,false,JSON.stringify(r));assert.ok(r.readiness?.blockers.includes("rc_execution_review_required"),JSON.stringify(r));
+  assert.equal(r.validation.manifest_checks.find(x=>x.family==="npm").status,"valid");
+  if(mode==="full")assert.equal(r.full_execution.proposed_patch_plan.enabled,false);
   assert.ok(r.validation_results.commands.length>=3);assert.ok(r.validation_results.commands.every(c=>c.label.startsWith("npm:")&&!c.process_ok&&c.exit_code===null));
   if(mode==="repair"){assert.equal(r.repair_execution.controlled_loop.enabled,false);assert.equal(r.repair_execution.controlled_loop.apply_result.skipped,true);}
  }
@@ -22,5 +25,15 @@ try{
  assert.equal(await readFile(path.join(root,"package.json"),"utf8"),packageJson);
  assert.deepEqual(planRcValidation("symfony_host",{composer_json:true,package_json:true,composer_scripts:["test"],package_scripts:["build"]}).map(x=>x.label),["composer_validate","composer:test"]);
  assert.deepEqual(planRcValidation("node_package",{composer_json:false,package_json:true,composer_scripts:[],package_scripts:[]}),[]);
- console.log("M3_PROTECTED_RC_DENIAL_PASS no execution, no implicit repair, profile isolation");
+ assert.equal(classifyValidationCommand("npm:build",true,0,"","Error: synthetic false green").status,"false_green_suspected");
+ const packageFile=path.join(root,"package.json");
+ for(const [value,expected] of [["{","invalid_json"],[JSON.stringify({scripts:[]}),"invalid_scripts"],[" ".repeat(1048577),"oversized"]]){
+  await writeFile(packageFile,value);
+  assert.equal((await inspectRcManifest(root,policy,"npm")).check.status,expected);
+ }
+ if(process.platform!=="win32"){
+  await rm(packageFile);await symlink(path.join(root,"composer.json"),packageFile);
+  assert.equal((await inspectRcManifest(root,policy,"npm")).check.status,"unsafe_or_unreadable");
+ }
+ console.log("M3_PROTECTED_RC_DENIAL_PASS static manifest, bounded reads, no execution, no implicit repair, profile isolation");
 }finally{await rm(root,{recursive:true,force:true});}

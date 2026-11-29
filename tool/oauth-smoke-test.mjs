@@ -174,6 +174,28 @@ try {
     const clean=sanitizeDiagnosticText(raw);assert(!/STATE_TEST|CHALLENGE_TEST|VERIFIER_TEST/.test(clean),"PKCE redaction");
   }
   console.log("OAUTH_EXACT_TOOL_SCOPE_AND_BATCH_DENIAL_PASS");
+  const both=await new SignJWT({scope:"console:read console:write"}).setProtectedHeader({alg:"RS256",kid:publicJwk.kid})
+    .setIssuer(issuerOrigin).setAudience(consoleOrigin).setIssuedAt().setExpirationTime("5m").sign(issuerKeys.privateKey);
+  const request=async(route,body)=>fetch(consoleOrigin+route,{method:"POST",headers:{Authorization:"Bearer "+both,"content-type":"application/json",accept:"application/json, text/event-stream"},body:JSON.stringify(body),signal:AbortSignal.timeout(10000)});
+  const decode=async(response)=>{const raw=await response.text();return JSON.parse(raw.split("\n").find(l=>l.startsWith("data: "))?.slice(6)??raw);};
+  const groups=["browser","repo"];
+  const admission=JSON.parse(await readFile(path.join(rootDir,"policy/console-tool-admission.json"),"utf8"));
+  const lists=await Promise.all(groups.map(async(group,i)=>{
+    const response=await request("/mcp/"+group,{jsonrpc:"2.0",id:9300+i,method:"tools/list",params:{}});
+    assert(response.status===200,"facade listing "+group);const result=await decode(response);
+    const names=result.result.tools.map(t=>t.name).sort();
+    const expected=admission.declarations.filter(d=>d.consumers.includes("chatgpt")&&d.lifecycle!=="retired"&&d.name.split(".")[1]===group).map(d=>d.name).sort();
+    assert(JSON.stringify(names)===JSON.stringify(expected),"exact projection "+group);return names;
+  }));
+  assert(lists[0].length>0&&lists[1].length>0&&!lists[0].some(x=>lists[1].includes(x)),"facade disjointness");
+  const rejected=await Promise.all(groups.map((group,i)=>request("/mcp/"+group,call(9310+i,lists[1-i].find(n=>n.startsWith("read_."))))));
+  for(const response of rejected){assert(response.status===403,"cross facade denial");await response.text();}
+  for(let i=0;i<100;i++){
+    blocked=(await readNdjson(requestTrace)).filter(r=>r.auth_failure_class==="oauth_tool_scope_validation");
+    if(blocked.length===6)break;await delay(30);
+  }
+  assert(blocked.length===6&&blocked.every(r=>r.mcp_dispatch_reached===false),"cross facade requests never dispatched");
+  console.log("OAUTH_CONCURRENT_BROWSER_REPO_ISOLATION_PASS");
 
   await transport.close();
   await client.close?.();

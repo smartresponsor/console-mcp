@@ -16,7 +16,7 @@ try {
   if ($OverlayRegression) {
     $regression = Join-Path $temp 'tool/console-mcp-regression.ps1'
     $source = Get-Content -LiteralPath $regression -Raw
-    $needle = '    if ($summary.rc_false_green.validation_results.suspicious_count -lt 1) {'
+    $needle = '    if (-not (@($summary.rc_false_green.readiness.blockers) -contains ''rc_execution_review_required'')) {'
     $probe = '    Write-Output ("RC_FALSE_GREEN_DEBUG " + ($summary.rc_false_green | Select-Object ok, status, validation_results, readiness | ConvertTo-Json -Depth 12 -Compress))' + "`r`n" + $needle
     if (-not $source.Contains($needle)) { throw 'False-green assertion location changed' }
     [System.IO.File]::WriteAllText($regression, $source.Replace($needle, $probe))

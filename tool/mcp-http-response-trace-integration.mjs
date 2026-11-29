@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn,execFileSync } from "node:child_process";
 import { createServer } from "node:http";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
@@ -93,6 +93,11 @@ try {
   assert.equal(observed.good.response_aborted, false);
   assert.equal(observed.good.response_finish_fired, true);
   console.log("PASS isolated MCP POST request trace (401 + authenticated tools/list + body bytes)");
+  if(process.platform==="linux"){
+    const result=execFileSync("python3",["-I","-B","-c","import pathlib,runpy,sys,os\nroot=pathlib.Path(sys.argv[1]);pid=int(sys.argv[2]);port=int(sys.argv[3])\ng=runpy.run_path(str(root/'ops/ubuntu/deployment/gates.py'))\ng['rpc'].__globals__['env']=lambda _: {'CONSOLE_MCP_BEARER_TOKEN':os.environ['FIXTURE_MCP_TOKEN']}\nhealth=g['rpc'](pid,port,'read_.system.console.health')\nassert health['ok'] is True and health['pid']==pid\nnames=g['rpc'](pid,port,None)\nwitness=g['catalog_witness'](names,g['expected_catalog'](root))\nassert witness['authenticatedMcpSmoke'] is True\nprint('M3_REAL_AUTHENTICATED_CATALOG_PASS',witness['advertisedToolCount'])",root,String(child.pid),String(port)],{
+       env:{PATH:process.env.PATH,FIXTURE_MCP_TOKEN:token},encoding:"utf8",timeout:30000,maxBuffer:65536});
+    console.log(result.trim());
+  }
 
   // Separate deterministic real HTTP socket-abort path: exact measurement
   // semantics are validated without risking a production MCP client or session.

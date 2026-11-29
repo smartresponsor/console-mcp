@@ -4,6 +4,7 @@
   "type": "module",
   "version": "1.0.0",
   "scripts": {
+    "test:m3-protected-rc": "npm run build && node tool/m3-protected-rc-regression.mjs && python3 -I -B tool/m3-admin-sandbox-proof-regression.py && node tool/oauth-smoke-test.mjs && node tool/mcp-http-response-trace-integration.mjs",
     "test:m3-infrastructure": "npm run build && node tool/json-transport-regression.mjs && node tool/response-body-measurement-regression.mjs && node tool/mcp-efficiency-baseline-regression.mjs && node tool/oauth-smoke-test.mjs && node tool/mcp-http-response-trace-integration.mjs",
     "test:m3-regression": "node tool/m3-regression-runner.mjs",
     "test:browser-status-deadline": "npm run build && node tool/browser-status-deadline-regression.mjs",

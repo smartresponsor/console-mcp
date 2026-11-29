@@ -15,6 +15,7 @@ import { startRepositoryWorkerCommand } from "../Infrastructure/Process/Reposito
 import { resolveRepositoryScopeWithBinding } from "../service/repository-binding.js";
 import { buildRepositoryExecutionFingerprint } from "../Infrastructure/Process/RepositoryExecutionFingerprint.js";
 import { planRcValidation } from "./rc-validation-admission.js";
+import { inspectRcManifest,readRcBoundedFile,type RcManifestCheck } from "./rc-static-manifest.js";
 import { applyUnifiedDiffPatch } from "../Infrastructure/Patch/UnifiedDiffPatch.js";
 import { buildConsoleMutationToolRegistration, buildConsoleToolRegistration, textResult } from "./common.js";
 
@@ -108,6 +109,7 @@ function buildRcDiagnosticSnapshot(
 }
 
 function buildFullExecutionContract(runEnvelope: RcRunEnvelope, readiness: Record<string, unknown>): Record<string, unknown> {
+  const requiresAdmission=Array.isArray(readiness.blockers)&&readiness.blockers.some(b=>b==="rc_execution_review_required"||b==="rc_validation_evidence_missing");
   return {
     enabled: false,
     executed: false,
@@ -116,11 +118,11 @@ function buildFullExecutionContract(runEnvelope: RcRunEnvelope, readiness: Recor
     repair_limit: runEnvelope.repair_limit,
     blockers: Array.isArray(readiness.blockers) ? readiness.blockers.map(String) : [],
     proposed_patch_plan: {
-      enabled: true,
+      enabled: !requiresAdmission,
       generated_from: "readiness",
       write_policy: "no_file_writes",
       candidate_actions: buildPlanCandidateActions(readiness),
-      required_approvals: ["explicit_user_approval", "apply_patch_dry_run_green"],
+      required_approvals: ["explicit_user_approval", "apply_patch_dry_run_green",...(requiresAdmission?["independent_exact_execution_admission"]:[])],
       next_step: buildReadinessPlan(readiness)[0] ?? "confirm_validation_evidence",
     },
     note: "Full mode is contract-only in this RC layer and does not modify files.",
@@ -175,6 +177,7 @@ type ValidationInventory = {
   composer_scripts: string[];
   package_scripts: string[];
   suggested_checks: string[];
+  manifest_checks: RcManifestCheck[];
 };
 
 type ValidationCommandStatus =
@@ -550,7 +553,7 @@ export async function executeRcDiagnose(
     const status = await getWorkspaceStatus(policy, workspace);
     const governance = await readGovernance(workspace, policy);
     const inventory = await buildInventory(workspace, policy, maxFiles);
-    const validation = await detectValidation(workspace);
+    const validation = await detectValidation(workspace,policy);
     const canon = await scanCanon(workspace, policy, inventory.files, maxIssues);
     const boundary = buildBoundaryReport(component, target, inventory.files);
     const validationResults = shouldRunValidationProfile(mode)
@@ -616,8 +619,14 @@ async function readGovernance(workspace: string, policy: ConsolePolicy): Promise
       continue;
     }
 
-    const info = await stat(absolutePath);
-    const text = await readSmallTextFile(absolutePath, 24000);
+    let text:string,info;
+    try{
+      text=(await readRcBoundedFile(workspace,absolutePath,policy,24000,false)).toString("utf8");
+      info=await stat(absolutePath);
+    }catch{
+      files.push({path:relativePath,exists:false,bytes:null,summary:null});
+      continue;
+    }
     files.push({
       path: relativePath,
       exists: true,
@@ -685,34 +694,15 @@ async function buildInventory(workspace: string, policy: ConsolePolicy, maxFiles
   }
 }
 
-async function detectValidation(workspace: string): Promise<ValidationInventory> {
-  const composer = await readJsonObject(path.join(workspace, "composer.json"));
-  const packageJson = await readJsonObject(path.join(workspace, "package.json"));
-  const composerScripts = objectKeys(composer?.scripts);
-  const packageScripts = objectKeys(packageJson?.scripts);
-  const suggestedChecks = new Set<string>();
-
-  if (composer) {
-    suggestedChecks.add("composer validate");
-  }
-  for (const script of composerScripts) {
-    if (isValidationScript(script)) {
-      suggestedChecks.add(`composer run-script ${script}`);
-    }
-  }
-  for (const script of packageScripts) {
-    if (isValidationScript(script)) {
-      suggestedChecks.add(`npm run ${script}`);
-    }
-  }
-
-  return {
-    composer_json: composer !== null,
-    package_json: packageJson !== null,
-    composer_scripts: composerScripts,
-    package_scripts: packageScripts,
-    suggested_checks: Array.from(suggestedChecks),
-  };
+async function detectValidation(workspace: string,policy:ConsolePolicy): Promise<ValidationInventory> {
+  const [composer,npm]=await Promise.all([inspectRcManifest(workspace,policy,"composer"),inspectRcManifest(workspace,policy,"npm")]);
+  const suggestedChecks=new Set<string>();
+  if(composer.check.status==="valid")suggestedChecks.add("composer validate");
+  for(const name of composer.scripts)if(isValidationScript(name))suggestedChecks.add("composer run-script "+JSON.stringify(name));
+  for(const name of npm.scripts)if(isValidationScript(name))suggestedChecks.add("npm run "+JSON.stringify(name));
+  return {composer_json:composer.check.status==="valid",package_json:npm.check.status==="valid",
+    composer_scripts:composer.scripts,package_scripts:npm.scripts,suggested_checks:[...suggestedChecks],
+    manifest_checks:[composer.check,npm.check]};
 }
 
 async function runValidationProfile(workspace: string, validation: ValidationInventory, timeoutMs: number, commandLimit: number, profile:RcValidationProfile): Promise<ValidationProfileResult> {
@@ -720,6 +710,8 @@ async function runValidationProfile(workspace: string, validation: ValidationInv
   // A manifest string is not authority over its transitive scripts, hooks,
   // plugins, dependencies or mutable source. Generic RC is diagnostic only.
   const plan=planRcValidation(profile,validation);
+  const selected=validation.manifest_checks.filter(c=>profile==="auto"||profile==="mixed"||(profile==="node_package"&&c.family==="npm")||(profile==="symfony_host"&&c.family==="composer"));
+  const invalid=selected.some(c=>c.status!=="valid"&&c.status!=="not_present");
   const commands: ValidationCommandResult[]=plan.map(item=>({
     ok:false,process_ok:false,status:"unsafe_or_not_callable",classification:"unsafe_or_not_callable",
     severity:"error",diagnostic:"Independent exact source and execution admission required; command was not started.",
@@ -728,7 +720,7 @@ async function runValidationProfile(workspace: string, validation: ValidationInv
   }));
   return {ok:false,command_count:commands.length,commands,
     classifications:{"unsafe_or_not_callable":commands.length} as Record<ValidationCommandStatus,number>,
-    blockers:[commands.length?"rc_execution_review_required":"rc_validation_evidence_missing"],
+    blockers:[commands.length?"rc_execution_review_required":"rc_validation_evidence_missing",...(invalid?["rc_manifest_static_invalid"]:[])],
     suspicious_count:0,evidence_required_count:commands.length,failed_count:commands.length};
 }
 
@@ -752,8 +744,10 @@ async function scanCanon(workspace: string, policy: ConsolePolicy, files: FileSa
       continue;
     }
 
-    const text = await readSmallTextFile(absolutePath, 262144);
-    scanContent(file.path, text, issues, maxIssues);
+    try{
+      const text=(await readRcBoundedFile(workspace,absolutePath,policy,262144,true)).toString("utf8");
+      scanContent(file.path,text,issues,maxIssues);
+    }catch{issues.push({rule:"rc_file_observation_unavailable",severity:"error",path:file.path,detail:"Bounded regular-file observation failed."});}
   }
 
   return {
@@ -975,7 +969,7 @@ function toRepoPath(workspace: string, absolutePath: string): string {
   return path.relative(workspace, absolutePath).replaceAll("\\", "/");
 }
 
-function classifyValidationCommand(
+export function classifyValidationCommand(
   label: string,
   processOk: boolean,
   exitCode: number | null,
