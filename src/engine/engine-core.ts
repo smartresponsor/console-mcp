@@ -1,3 +1,4 @@
+import { assertDeploymentProducerSupported } from "../Infrastructure/Process/DeploymentAdmission.js";
 import { maintenanceReplayHeld, maintenanceReplayDenied, maintenanceReplayNewTaskSuffix } from "./maintenance-replay-hold.js";
 import { mkdir, open, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
 import crypto from "node:crypto";
@@ -231,6 +232,7 @@ export async function enqueueTask(
   options: { reuseActiveComponentWorkspace?: boolean; executionSpecificationHash?: string } = {},
 ): Promise<Record<string, unknown>> {
   const replaySuffix = maintenanceReplayNewTaskSuffix();
+  assertDeploymentProducerSupported("engine_enqueue");
   if (replaySuffix === null) return maintenanceReplayDenied();
   await ensureWriteRuntime(paths);
   const component = componentInput.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "");
@@ -628,6 +630,7 @@ export async function listEngineTask(paths: EnginePaths): Promise<Record<string,
 }
 
 export async function workerTick(paths: EnginePaths, taskId?: string): Promise<Record<string, unknown>> {
+  assertDeploymentProducerSupported("engine_tick");
   if (maintenanceReplayHeld(taskId)) return maintenanceReplayDenied(taskId);
   await ensureWriteRuntime(paths);
   const task = taskId ? await readTask(paths, taskId) : (await readTaskSummary(paths)).find((item) => (item.status === "queued" || item.status === "planned" || item.status === "running") && !["paused", "stopped", "cancelled"].includes(item.management_state ?? "active"));

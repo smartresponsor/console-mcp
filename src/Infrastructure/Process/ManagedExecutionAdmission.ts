@@ -1,3 +1,4 @@
+import { assertDeploymentProducerSupported } from "./DeploymentAdmission.js";
 import path from "node:path";
 import { realpathSync } from "node:fs";
 import { isOwnerManagedGitPath } from "./GitOwnershipContract.js";
@@ -9,6 +10,7 @@ export function managedExecutionRouting(cwd: string): boolean {
 }
 
 export function assertManagedExecutionAdmission(cwd: string, command: string, asynchronous = false): void {
+  assertDeploymentProducerSupported("managed_execution");
   if (!managedExecutionRouting(cwd)) return;
   // Async workers also create logs, leases and run metadata inside the checkout.
   // Until a separate output/worker namespace is available, even async Git is held.

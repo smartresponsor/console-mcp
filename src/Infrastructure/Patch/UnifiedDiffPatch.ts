@@ -1,3 +1,4 @@
+import { assertDeploymentProducerSupported } from "../Process/DeploymentAdmission.js";
 import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -95,6 +96,7 @@ export async function applyUnifiedDiffPatch(
   input: ApplyPatchInput,
 ): Promise<ApplyPatchResult> {
   const dryRun = input.dryRun ?? false;
+  assertDeploymentProducerSupported("patch_transaction");
   const patchBytes = Buffer.byteLength(input.patch, "utf8");
   const patchSha256 = crypto.createHash("sha256").update(input.patch, "utf8").digest("hex");
   const workspaceRoot = assertAllowedRoot(input.workspacePath, policy.allowedRoots);

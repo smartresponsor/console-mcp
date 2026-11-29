@@ -1,3 +1,4 @@
+import { assertDeploymentProducerSupported } from "../Infrastructure/Process/DeploymentAdmission.js";
 /**
  * Canonical Console MCP SSH adapter. No user-supplied host, credentials or CLI.
  * Python Scrapli worker is separate protocol engine, not another MCP runtime.
@@ -48,6 +49,7 @@ export async function inspectSshCapability(): Promise<{
 export async function inspectSshDevice(
   targetId: string, observation: Observation,
 ): Promise<Result> {
+  assertDeploymentProducerSupported("scrapli");
   if (!/^[a-z][a-z0-9_-]{0,47}$/.test(targetId) ||
       !["version", "interfaces", "neighbors"].includes(observation)) {
     return { ok: false, status: "SSH_REQUEST_INVALID" };

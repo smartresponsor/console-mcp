@@ -1,3 +1,4 @@
+import { assertDeploymentProducerSupported } from "./DeploymentAdmission.js";
 import { createConnection } from "node:net";
 import { lstatSync, realpathSync } from "node:fs";
 import { managedExecutionRouting } from "./ManagedExecutionAdmission.js";
@@ -46,6 +47,7 @@ export function exchange(endpoint:string,request:Record<string,unknown>,deadline
   });
 }
 export async function startIsolatedExecution(workspacePath:string,kind:IsolatedKind,operation:string,timeoutMs:number,approvalId?:string){
+  assertDeploymentProducerSupported("isolated_start");
   if(!approvalId)throw new Error("ISOLATED_EXECUTION_APPROVAL_REQUIRED");
   if(!Number.isInteger(timeoutMs)||timeoutMs<1000||timeoutMs>120000)throw new Error("ISOLATED_EXECUTION_TIMEOUT_UNADMITTED");
   return requestIsolatedExecution({op:"start",runId:approvalId,workspacePath,kind,operation,timeoutMs});

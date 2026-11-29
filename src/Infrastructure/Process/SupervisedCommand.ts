@@ -1,3 +1,4 @@
+import { assertDeploymentProducerSupported } from "./DeploymentAdmission.js";
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { promisify } from "node:util";
@@ -67,6 +68,7 @@ export async function runSupervisedCommand(cwd: string, commandName: string, arg
   }
 }
 export async function runValidatedGradleWrapper(cwd: string, wrapperName: string, args: string[], timeoutMs = 300000, maxBuffer = 4 * 1024 * 1024): Promise<SupervisedCommandResult> {
+  assertDeploymentProducerSupported("gradle_wrapper");
   const allowedArgs = new Set(["tasks\u0000--all\u0000--console=plain", "build\u0000--console=plain", "test\u0000--console=plain"]);
   if (!allowedArgs.has(args.join("\u0000"))) throw new Error("GRADLE_ARGUMENTS_NOT_ALLOWED");
   if (process.platform !== "win32") throw new Error("GRADLE_WINDOWS_WRAPPER_HOST_MISMATCH");
