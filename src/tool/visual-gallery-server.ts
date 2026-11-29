@@ -1,6 +1,8 @@
+import { assertManagedExecutionAdmission } from "../Infrastructure/Process/ManagedExecutionAdmission.js";
+import { runtimeStartHold, reserveManagedRuntimeStart, recordManagedRuntimeObservation, stopWithoutNativeOwnership } from "../Infrastructure/Process/ManagedRuntimeRecovery.js";
 import { spawn } from "node:child_process";
 import { closeSync, existsSync, openSync } from "node:fs";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import path from "node:path";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -9,7 +11,7 @@ import type { ConsoleAuthConfig } from "../Security/Auth/ConsoleAuth.js";
 import { runSupervisedCommand, truncateOutput } from "../Infrastructure/Process/SupervisedCommand.js";
 import { assertAllowedRoot, isWithinRoot } from "../Policy/PathGuard.js";
 import type { ConsolePolicy } from "../Policy/ConsolePolicy.js";
-import { sanitizeText } from "../Infrastructure/Process/ProcessRuntime.js";
+import { buildSafeEnv, sanitizeText } from "../Infrastructure/Process/ProcessRuntime.js";
 import { buildConsoleMutationToolRegistration, buildConsoleToolRegistration, textResult } from "./common.js";
 
 const DEFAULT_PORT = 9477;
@@ -88,6 +90,7 @@ async function runGalleryServer(
   }
 
   const stopped = await stopManagedServer(statePath);
+  if (stopped.ok !== true) return { ok: false, action: "restart", status: "MANAGED_RESTART_STOP_UNVERIFIED", stopped };
   const started = await startManagedServer(runtimeDir, statePath, host, port, artifactRoot, scriptPath, waitMs);
   return { ok: Boolean(started.ok), action, stopped, started };
 }
@@ -145,19 +148,14 @@ async function startManagedServer(
   scriptPath: string,
   waitMs: number,
 ): Promise<Record<string, unknown>> {
+  assertManagedExecutionAdmission(artifactRoot, "node", true);
   if (!existsSync(scriptPath)) {
     throw new Error(`Visual gallery server script is missing: ${scriptPath}`);
   }
 
   await mkdir(runtimeDir, { recursive: true });
-  const existing = await readState(statePath);
-  if (existing && await isProcessRunning(existing.pid)) {
-    const existingProbe = await probeHttp(existing.healthUrl, 3000);
-    if (existingProbe.ok && existing.host === host && existing.port === port && existing.artifactRoot === artifactRoot) {
-      return { ok: true, action: "start", alreadyRunning: true, probe: existingProbe, state: existing };
-    }
-  }
-
+  const hold = await runtimeStartHold(statePath, host, port);
+  if (hold) return hold;
   const logDir = path.join(runtimeDir, "log");
   await mkdir(logDir, { recursive: true });
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
@@ -167,13 +165,17 @@ async function startManagedServer(
   const errFd = openSync(stderrLog, "a");
   const startedAt = new Date().toISOString();
 
+  let reservation: Awaited<ReturnType<typeof reserveManagedRuntimeStart>> | undefined;
   try {
+    reservation = await reserveManagedRuntimeStart(statePath);
     const child = spawn(process.execPath, [scriptPath, "--root", artifactRoot, "--host", host, "--port", String(port)], {
       cwd: process.cwd(),
       detached: true,
       windowsHide: true,
+      env: buildSafeEnv(),
       stdio: ["ignore", outFd, errFd],
     });
+    child.on("error", () => { /* retained marker requires reconciliation */ });
     child.unref();
 
     const state: GalleryState = {
@@ -189,30 +191,18 @@ async function startManagedServer(
       stdoutLog,
       stderrLog,
     };
-    await writeFile(statePath, `${JSON.stringify(state, null, 2)}\n`, "utf8");
+    await recordManagedRuntimeObservation(reservation, state);
     const probe = await waitForHttp(state.healthUrl, waitMs);
     return { ok: probe.ok && await isProcessRunning(state.pid), action: "start", alreadyRunning: false, probe, state };
   } finally {
+    await reservation?.close();
     closeSync(outFd);
     closeSync(errFd);
   }
 }
 
 async function stopManagedServer(statePath: string): Promise<Record<string, unknown>> {
-  const state = await readState(statePath);
-  if (!state || state.pid <= 0 || !await isProcessRunning(state.pid)) {
-    return { ok: true, stopped: false, reason: state ? "managed_process_not_running" : "managed_state_not_found", state };
-  }
-
-  const result = await runSupervisedCommand(process.cwd(), "taskkill", ["/PID", String(state.pid), "/T", "/F"], 30000, 1024 * 1024);
-  await rm(statePath, { force: true });
-  return {
-    ok: result.ok,
-    stopped: result.ok,
-    pid: state.pid,
-    stdout: truncateOutput(result.stdout, 2000).text,
-    stderr: truncateOutput(result.stderr, 2000).text,
-  };
+  return { ...await stopWithoutNativeOwnership(statePath), action: "stop" };
 }
 
 async function readState(statePath: string): Promise<GalleryState | null> {

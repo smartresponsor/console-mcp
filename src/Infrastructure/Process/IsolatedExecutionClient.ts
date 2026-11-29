@@ -17,14 +17,17 @@ export async function requestIsolatedExecution(request:Record<string,unknown>):P
   return exchange(socketPath,request);
 }
 /** Testable wire protocol; production path is fixed and checked above. */
-export function exchange(endpoint:string,request:Record<string,unknown>):Promise<Record<string,unknown>> {
+export function exchange(endpoint:string,request:Record<string,unknown>,deadlineMs=60000):Promise<Record<string,unknown>> {
+  if(!Number.isInteger(deadlineMs)||deadlineMs<1||deadlineMs>60000)return Promise.reject(new Error("ISOLATED_BROKER_DEADLINE_INVALID"));
   return new Promise((resolve,reject)=>{
     const socket=createConnection(endpoint);
     let buffer=Buffer.alloc(0),settled=false;
+    // Absolute deadline: a slow trickle cannot extend uncertain dispatch forever.
+    const timer=setTimeout(()=>finish(new Error("ISOLATED_BROKER_AMBIGUOUS_RECONCILE")),deadlineMs);
     function finish(error?:Error,value?:Record<string,unknown>){
-      if(settled)return;settled=true;socket.destroy();if(error)reject(error);else resolve(value!);
+      if(settled)return;settled=true;clearTimeout(timer);socket.destroy();if(error)reject(error);else resolve(value!);
     }
-    socket.setTimeout(60000,()=>finish(new Error("ISOLATED_BROKER_AMBIGUOUS_RECONCILE")));
+
     socket.on("error",()=>finish(new Error("ISOLATED_BROKER_UNAVAILABLE_OR_AMBIGUOUS")));
     socket.on("connect",()=>socket.write(JSON.stringify(request)+"\n"));
     socket.on("data",chunk=>{
@@ -39,6 +42,7 @@ export function exchange(endpoint:string,request:Record<string,unknown>):Promise
       }catch{finish(new Error("ISOLATED_BROKER_RESPONSE_INVALID"));}
     });
     socket.on("end",()=>finish(new Error("ISOLATED_BROKER_AMBIGUOUS_RECONCILE")));
+    socket.on("close",()=>finish(new Error("ISOLATED_BROKER_AMBIGUOUS_RECONCILE")));
   });
 }
 export async function startIsolatedExecution(workspacePath:string,kind:IsolatedKind,operation:string,timeoutMs:number,approvalId?:string){
