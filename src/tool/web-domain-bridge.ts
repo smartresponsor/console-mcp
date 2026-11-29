@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { classifyWebConsumerOutcome } from "../Consumer/Web/WebOutcomePolicy.js";
 import { lstatSync, realpathSync } from "node:fs";
 import { inspectVisibleProcessLeaseRoot } from "../service/visible-browser-process-lock.js";
 import { resolveMcpSiblingRepository } from "../service/mcp-sibling-repository.js";
@@ -337,7 +338,9 @@ async function callWebDomainWorker(definition: WebDomainDefinition, payload: unk
         return { ...parsed, http_status: parsed.status, status: parsed.ok === true ? "WEB_BROWSER_WORKER_RESPONSE" : "WEB_BROWSER_WORKER_ERROR", ...(actionEvidenceId?{actionEvidenceId,browserSession}:{}) };
       }
       // Provider owns time-bounded rate limits. Never rotate or restart Edge on quota denial.
-      return {...parsed,...(actionEvidenceId?{actionEvidenceId,browserSession}: {})};
+      const expected=isRecord(payload) ? (typeof payload.expectedTargetId==="string"?payload.expectedTargetId:typeof payload.targetId==="string"?payload.targetId:undefined) : undefined;
+      return {...parsed,...(actionEvidenceId?{actionEvidenceId,browserSession}: {}),
+        console_outcome:classifyWebConsumerOutcome(parsed,expected)};
     }
 
     if(actionEvidenceId && definition.access === "write") {

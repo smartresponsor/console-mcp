@@ -113,6 +113,7 @@ const uncertain=await call('write.web.page.click',{},'post-change');
 assert.equal(uncertain.ok,false);
 assert.equal(uncertain.outcome_unknown,true);
 assert.equal(uncertain.automatic_retry_allowed,false);
+assert.equal(uncertain.console_outcome.disposition,'terminal_uncertain');
 assert.equal(uncertain.visible_session.reason,'VISIBLE_TARGET_IDENTITY_CHANGED');
 assert.equal(uncertain.visible_session.evidence.verifiedAt,null);
 assert.equal(uncertain.visible_session.states.includes('USER_INTERACTION_READY'),false);
@@ -149,3 +150,11 @@ if (process.platform !== 'win32') {
  assert.equal(duplicate.outcome_unknown,true);
 }
 console.log('Visible binding continuity regression PASS');
+
+const {assessBrowserAuthContinuity}=await import('../dist/service/browser-auth-continuity.js');
+for(const [observation,status] of [['LOGIN_UI_PRESENT','WEB_AUTH_LOGIN_REQUIRED'],['MFA_UI_PRESENT','WEB_AUTH_MFA_REQUIRED'],['CAPTCHA_UI_PRESENT','WEB_AUTH_CAPTCHA_REQUIRED'],['NOT_DETECTED','WEB_AUTH_CONTINUITY_UNKNOWN']]){
+ const a=proof(),b={...proof(),page_authentication_observation:observation};
+ const result=assessBrowserAuthContinuity(a,b);
+ assert.equal(result.status,status);assert.equal(result.authenticated,false);
+}
+assert.equal(assessBrowserAuthContinuity(proof(),proof({targetId:B})).status,'WEB_AUTH_SESSION_IDENTITY_CHANGED');

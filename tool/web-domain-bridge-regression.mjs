@@ -53,6 +53,9 @@ const worker = createServer(async (req, res) => {
       ok: false, status: 'WEB_RATE_LIMITED', automatic_retry_allowed: false,
       evidence: { kind: 'form-fill', limit: 20, used: 20, windowSeconds: 60, retryAfterSeconds: 12, requestedWrites: 1 },
     }));
+  } else if (input.selector === '#boundary-fixture') {
+    const id='A'.repeat(32);
+    res.end(JSON.stringify({ok:false,status:'WEB_CAPTCHA_ACTION_REQUIRED',targetId:id,evidence:{targetId:id,boundary:{targetId:id,type:'captcha',targetUrl:'https://example.invalid/',source:'playwright-visible-dom',observedAt:new Date().toISOString(),visibleChallengeWidget:true}}}));
   } else if (input.selector === '#timeout-fixture') {
     // Stay pending beyond the bridge's default deadline; cancel when it aborts.
     const timer = setTimeout(() => res.end(JSON.stringify({ ok: true, status: 'WEB_FIXTURE_OBSERVED' })), 120000);
@@ -169,6 +172,9 @@ try {
   assert.deepEqual(calls.slice(callStart).map(c => c.route), ['/fill-after-approval'],
     'Quota denial must NOT restart/reconnect the worker, replay the fill, or submit.');
   assert.equal(classifyWebConsumerOutcome(quota).automaticRetryAllowed, false);
+  const boundary=JSON.parse((await click.handler({selector:'#boundary-fixture'})).content[0].text);
+  assert.equal(boundary.console_outcome.disposition,'waiting_human');
+  assert.equal(boundary.console_outcome.automaticRetryAllowed,false);
 
   for (const [status, disposition] of [['WEB_APPROVAL_REQUIRED', 'approval_required'], ['WEB_TARGET_STALE', 'reinspect'], ['WEB_SUBMIT_VERIFIED', 'terminal_success'], ['WEB_SUBMIT_POSTCONDITION_UNVERIFIED', 'terminal_uncertain']]) {
     const outcome = classifyWebConsumerOutcome(status === 'WEB_SUBMIT_VERIFIED'

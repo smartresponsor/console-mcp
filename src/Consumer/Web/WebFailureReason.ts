@@ -40,6 +40,32 @@ const REASONS: Readonly<Record<string, { code: string; actor: WebRecoveryActor; 
 const record = (value: unknown): Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {};
 
+const boundaryTypes: Readonly<Record<string,string>> = Object.freeze({
+  captcha:"WEB_CAPTCHA_ACTION_REQUIRED",login_required:"WEB_AUTH_ACTION_REQUIRED",
+  two_factor:"WEB_MFA_ACTION_REQUIRED",consent_required:"WEB_COOKIE_ACTION_REQUIRED",
+});
+export function isHumanBoundaryStatus(status: unknown): boolean {
+  return typeof status==="string" && (status==="WEB_HUMAN_ACTION_REQUIRED" || Object.values(boundaryTypes).includes(status));
+}
+export function verifiedHumanBoundary(value: unknown, expectedTargetId?: string): string | null {
+  const result=record(value), evidence=record(result.evidence);
+  if(!isHumanBoundaryStatus(result.status)||result.ok!==false)return null;
+  const b=record(evidence.boundary);
+  const id=evidence.targetId;
+  if(typeof id!=="string"||! /^[a-fA-F0-9]{32}$/.test(id)||b.targetId!==id
+      ||(result.targetId!==undefined&&result.targetId!==id)||(expectedTargetId!==undefined&&id!==expectedTargetId))return null;
+  const type=b.type;
+  if(typeof type!=="string"||!Object.hasOwn(boundaryTypes,type)
+      ||(result.status!=="WEB_HUMAN_ACTION_REQUIRED"&&result.status!==boundaryTypes[type]))return null;
+  if(b.source!=="playwright-visible-dom"||typeof b.targetUrl!=="string"||b.targetUrl.length>8192
+      ||(result.targetUrl!==undefined&&result.targetUrl!==b.targetUrl))return null;
+  try{const u=new URL(b.targetUrl);if(!["https:","http:"].includes(u.protocol)||u.username||u.password)return null;}catch{return null;}
+  if(typeof b.observedAt!=="string")return null;
+  const age=Date.now()-Date.parse(b.observedAt);
+  if(!Number.isFinite(age)||age<0||age>120000)return null;
+  if(type==="captcha"&&b.visibleChallengeWidget!==true&&b.interactiveChallengeWidget!==true)return null;
+  return type==="two_factor"?"mfa_required":type==="captcha"?"captcha_required":type;
+}
 /** Never infer auth/MFA from URL alone or upgrade missing evidence to a human-action claim. */
 export function resolveWebFailureReason(value: unknown): WebFailureReason {
   const result = record(value);
@@ -50,7 +76,11 @@ export function resolveWebFailureReason(value: unknown): WebFailureReason {
   const legacyReason = typeof result.reason === "string" ? result.reason : "";
   const status = typeof result.status === "string" ? result.status : "";
   let reason = legacyReason;
-  if (status === "WEB_HUMAN_ACTION_REQUIRED" && typeof boundary.type === "string") reason = boundary.type;
+  if (isHumanBoundaryStatus(status)) {
+    const verified=verifiedHumanBoundary(result);
+    if(!verified)return {reasonCode:"WEB_CAUSE_UNDETERMINED",resolution:{actor:"engineering",action:"COLLECT_EVIDENCE_AND_REINSPECT"},automatic_retry_allowed:false};
+    reason=verified;
+  }
   if ((status === "WEB_VISIBLE_SESSION_REQUIRED" || status === "WEB_VISIBILITY_PROOF_UNDETERMINED" || status === "WEB_WINDOW_IDENTITY_UNVERIFIED")
       && (legacyReason === "VISIBILITY_UNKNOWN" || legacyReason === "WINDOW_NOT_VERIFIED")) {
     // Typed diagnostics refine a denial only, never grant admission or retry.

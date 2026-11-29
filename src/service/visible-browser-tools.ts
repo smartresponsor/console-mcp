@@ -1,6 +1,8 @@
 import { acquireVisibleProcessLease, runWithHeldVisibleProcessLease, type ProcessLease } from "./visible-browser-process-lock.js";
 import { consoleWebDomainToolNames } from "../tool/web-domain-bridge.js";
 import { resolveWebFailureReason } from "../Consumer/Web/WebFailureReason.js";
+import { classifyWebConsumerOutcome } from "../Consumer/Web/WebOutcomePolicy.js";
+import { assessBrowserAuthContinuity } from "./browser-auth-continuity.js";
 import { lstatSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -366,7 +368,8 @@ export function enforceVisibleBrowserTools(server: McpServer, probes = { select:
               const failureDetail = body.ok === false && typeof body.status === "string" && body.status.startsWith("WEB_")
                 ? resolveWebFailureReason(body) : {};
               const postGateDetail = !after.ok ? resolveWebFailureReason(after) : {};
-              item.text = JSON.stringify({ ...body, ...failureDetail, ...(after.ok ? {} : { ok: false, status: resolveWebFailureReason(after).reasonCode, ...postGateDetail, upstream_status: typeof body.status==="string" && /^[A-Z][A-Z0-9_]{0,127}$/.test(body.status) ? body.status : null, upstream_error_present: body.ok===false && typeof body.error==="string", outcome_unknown: true, automatic_retry_allowed: false }), visible_session: after, browser_telemetry: { correlation_id: correlationId, cdp_success: after.states.includes("CDP_CONNECTED"), operation_success: body.ok === true, navigation_success: /\.(open|navigate)$/.test(name) ? body.navigation_success ?? null : null, target_binding_success: after.ok, visibility_verification_success: after.visibility_verified, user_interaction_ready: after.user_interaction_ready } });
+              const finalBody = { ...body, ...failureDetail, ...(after.ok ? {} : { ok: false, status: resolveWebFailureReason(after).reasonCode, ...postGateDetail, upstream_status: typeof body.status==="string" && /^[A-Z][A-Z0-9_]{0,127}$/.test(body.status) ? body.status : null, upstream_error_present: body.ok===false && typeof body.error==="string", outcome_unknown: true, automatic_retry_allowed: false }), visible_session: after, browser_telemetry: { correlation_id: correlationId, cdp_success: after.states.includes("CDP_CONNECTED"), operation_success: body.ok === true, navigation_success: /\.(open|navigate)$/.test(name) ? body.navigation_success ?? null : null, target_binding_success: after.ok, visibility_verification_success: after.visibility_verified, user_interaction_ready: after.user_interaction_ready }, auth_continuity:assessBrowserAuthContinuity(before,after) };
+              item.text=JSON.stringify({...finalBody,console_outcome:classifyWebConsumerOutcome(finalBody,after.evidence.targetId??undefined)});
               if (!after.ok) response.isError = true;
               // Only a successful explicit bind establishes/replaces an identity pin.
               if (name === "write.web.browser.bind" && body.ok === true && after.ok)

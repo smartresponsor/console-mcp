@@ -1,4 +1,4 @@
-import { resolveWebFailureReason, type WebFailureReason } from "./WebFailureReason.js";
+import { resolveWebFailureReason, verifiedHumanBoundary, type WebFailureReason } from "./WebFailureReason.js";
 export type WebOutcomeDisposition =
   | "continue"
   | "waiting_human"
@@ -44,7 +44,7 @@ const GRANULAR_SESSION_FAILURES = new Set([
   "WEB_VISIBLE_BINDING_CAPACITY",
 ]);
 
-export function classifyWebConsumerOutcome(value: unknown): WebOutcomeClassification {
+export function classifyWebConsumerOutcome(value: unknown, expectedTargetId?: string): WebOutcomeClassification {
   const result = isRecord(value) ? value : {};
   const status = typeof result.status === "string" ? result.status : null;
 
@@ -98,10 +98,10 @@ export function classifyWebConsumerOutcome(value: unknown): WebOutcomeClassifica
       || status === "WEB_AUTH_ACTION_REQUIRED"
       || status === "WEB_MFA_ACTION_REQUIRED") {
     const detail = resolveWebFailureReason(result);
-    if (detail.reasonCode === "WEB_CAUSE_UNDETERMINED"
-        && (status === "WEB_HUMAN_ACTION_REQUIRED" || status === "WEB_AUTH_ACTION_REQUIRED")) {
+    if (!verifiedHumanBoundary(result,expectedTargetId)) {
       return classification(status, "reinspect", false, true, false,
-        "The human-action category lacks a verified cause. Collect boundary evidence before assigning a human step.", detail);
+        "Human action lacks fresh exact target-bound evidence. Re-inspect without replay.",
+        {reasonCode:"WEB_CAUSE_UNDETERMINED",resolution:{actor:"engineering",action:"COLLECT_EVIDENCE_AND_REINSPECT"},automatic_retry_allowed:false});
     }
     return classification(status, "waiting_human", false, true, false,
       "Pause Console orchestration, let the user complete the verified human action, then re-inspect before resuming.", detail);
@@ -110,6 +110,10 @@ export function classifyWebConsumerOutcome(value: unknown): WebOutcomeClassifica
   if (status === "WEB_SESSION_ROTATED_REINSPECT_REQUIRED" || status === "WEB_SESSION_ROTATION_UNVERIFIED") {
     return classification(status, "reinspect", false, true, false,
       "The rejected fill was not replayed. Re-bind the exact target, inspect the form and obtain a new approval receipt.");
+  }
+
+  if (status === "WEB_BOUNDARY_REINSPECTION_REQUIRED") {
+    return classification(status,"reinspect",false,true,false,"Re-inspect the exact target without replaying mutations.");
   }
 
   if (status === "WEB_TARGET_STALE"
