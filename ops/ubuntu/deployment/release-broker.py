@@ -83,10 +83,12 @@ def _policy_snapshot_at(path, trusted_uid):
     fd = os.open("/", flags)
     try:
         trusted_dir(fd)
+        no_acl(fd)
         for name in path.parent.parts[1:]:
             child = os.open(name, flags, dir_fd=fd)
             try:
                 trusted_dir(child)
+                no_acl(child)
             except BaseException:
                 os.close(child)
                 raise

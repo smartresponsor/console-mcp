@@ -135,5 +135,53 @@ class PolicySnapshotRegression(unittest.TestCase):
             with patch.object(broker.os,"getxattr",return_value=b"acl"):
                 with self.assertRaisesRegex(RuntimeError,"EXTENDED_ACL"):broker._policy_snapshot_at(p,os.geteuid())
 
+    def test_intermediate_ancestor_acl_and_unknown_acl_fail_closed(self):
+        import errno
+        with tempfile.TemporaryDirectory() as folder:
+            ancestor=Path(folder)/"outer"
+            base=ancestor/"inner"
+            ancestor.mkdir(mode=0o700)
+            base.mkdir(mode=0o700)
+            p=base/"policy";p.write_text('{"schemaVersion":1}');p.chmod(0o600)
+            st=ancestor.stat()
+            identity=(st.st_dev,st.st_ino)
+            actual=broker.os.getxattr
+            visited=[]
+            def inspect_acl(fd,name):
+                meta=os.fstat(fd)
+                ident=(meta.st_dev,meta.st_ino)
+                visited.append(ident)
+                if ident==identity:return b"fixture-acl"
+                return actual(fd,name)
+            # Actual filesystem no-ACL path is the positive control.
+            self.assertEqual(broker._policy_snapshot_at(p,os.geteuid())["schemaVersion"],1)
+            with patch.object(broker.os,"getxattr",side_effect=inspect_acl):
+                with self.assertRaisesRegex(RuntimeError,"EXTENDED_ACL"):
+                    broker._policy_snapshot_at(p,os.geteuid())
+            self.assertIn(identity,visited)
+            def denied_acl(fd,name):
+                meta=os.fstat(fd)
+                if (meta.st_dev,meta.st_ino)==identity:raise OSError(errno.EACCES,"fixture ACL unavailable")
+                return actual(fd,name)
+            with patch.object(broker.os,"getxattr",side_effect=denied_acl):
+                with self.assertRaisesRegex(RuntimeError,"ACL_UNVERIFIED"):
+                    broker._policy_snapshot_at(p,os.geteuid())
+
+    def test_policy_replaced_after_member_open_is_denied(self):
+        with tempfile.TemporaryDirectory() as folder:
+            base=Path(folder);p=base/"policy";p.write_text('{"schemaVersion":1}');p.chmod(0o600)
+            replacement=base/"next";replacement.write_text('{"schemaVersion":1,"changed":true}');replacement.chmod(0o600)
+            actual=broker.os.open
+            swapped=[]
+            def swap(name,flags,*args,**kwargs):
+                fd=actual(name,flags,*args,**kwargs)
+                if name==p.name and kwargs.get("dir_fd") is not None and not swapped:
+                    os.replace(replacement,p);swapped.append(True)
+                return fd
+            with patch.object(broker.os,"open",side_effect=swap):
+                with self.assertRaisesRegex(RuntimeError,"UNTRUSTED|READ_DRIFT"):
+                    broker._policy_snapshot_at(p,os.geteuid())
+            self.assertEqual(swapped,[True])
+
 if __name__ == "__main__":
     unittest.main()
