@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { chmod, open, readFile, realpath, unlink } from "node:fs/promises";
+import { lstat, open, realpath, unlink } from "node:fs/promises";
 import path from "node:path";
 
 export type JsonDestination = { inboxPath: string; fileMode?: number };
@@ -10,6 +10,30 @@ export type JsonTransportInput = { destination: string; artifact: unknown; expec
 const idPattern = /^[a-z0-9][a-z0-9_-]{0,49}\/[a-z0-9][a-z0-9_-]{0,49}$/;
 const batchPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 const maxBytes = 1024 * 1024;
+
+async function existingArtifactHash(target:string,expectedSize:number):Promise<string>{
+  const observed=await lstat(target);
+  if(!observed.isFile()||observed.isSymbolicLink()||observed.nlink!==1)throw new Error("TRANSPORT_EXISTING_FILE_UNSAFE");
+  if(observed.size!==expectedSize)throw new Error("TRANSPORT_BATCH_COLLISION");
+  const handle=await open(target,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+  try{
+    const before=await handle.stat();
+    if(!before.isFile()||before.nlink!==1||before.dev!==observed.dev||before.ino!==observed.ino||before.size!==expectedSize)
+      throw new Error("TRANSPORT_EXISTING_FILE_UNSAFE");
+    const data=Buffer.alloc(expectedSize+1);
+    let length=0;
+    while(length<data.length){
+      const {bytesRead}=await handle.read(data,length,data.length-length,length);
+      if(!bytesRead)break;
+      length+=bytesRead;
+    }
+    const after=await handle.stat(),entry=await lstat(target);
+    if(length!==expectedSize||after.size!==expectedSize||before.mtimeMs!==after.mtimeMs||before.ctimeMs!==after.ctimeMs||
+       entry.isSymbolicLink()||entry.dev!==after.dev||entry.ino!==after.ino||entry.nlink!==1||after.nlink!==1)
+      throw new Error("TRANSPORT_EXISTING_FILE_UNSAFE");
+    return createHash("sha256").update(data.subarray(0,length)).digest("hex");
+  }finally{await handle.close();}
+}
 
 export async function deliverJsonArtifact(input: JsonTransportInput, registry: JsonDestinationRegistry) {
   if (!idPattern.test(input.destination) || !Object.hasOwn(registry, input.destination)) {
@@ -31,8 +55,7 @@ export async function deliverJsonArtifact(input: JsonTransportInput, registry: J
   if (root !== path.resolve(configured)) throw new Error("TRANSPORT_INBOX_SYMLINK");
   const target = path.join(root, artifact.batchId + ".json");
   try {
-    const existing = await readFile(target);
-    const current = createHash("sha256").update(existing).digest("hex");
+    const current = await existingArtifactHash(target,bytes.length);
     if (current === sha256) return { ok: true, status: "TRANSPORT_ALREADY_DELIVERED", destination: input.destination, batchId: artifact.batchId, sha256, bytes: bytes.length };
     throw new Error("TRANSPORT_BATCH_COLLISION");
   } catch (error) {
@@ -45,8 +68,8 @@ export async function deliverJsonArtifact(input: JsonTransportInput, registry: J
   try {
     try {
       await handle.writeFile(bytes);
+      await handle.chmod(fileMode);
       await handle.sync();
-      await chmod(temporary, fileMode);
     } finally {
       await handle.close();
     }
@@ -56,7 +79,7 @@ export async function deliverJsonArtifact(input: JsonTransportInput, registry: J
       await link(temporary, target);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "EEXIST") {
-        const current = createHash("sha256").update(await readFile(target)).digest("hex");
+        const current = await existingArtifactHash(target,bytes.length);
         if (current === sha256) return { ok: true, status: "TRANSPORT_ALREADY_DELIVERED", destination: input.destination, batchId: artifact.batchId, sha256, bytes: bytes.length };
         throw new Error("TRANSPORT_BATCH_COLLISION");
       }

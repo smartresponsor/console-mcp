@@ -12,6 +12,8 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { loadConsolePolicy } from "./Policy/ConsolePolicy.js";
 import { authorizeRequest, buildProtectedResourceMetadata, buildUnauthorizedChallenge, isOAuthProtectedResourceMetadataRequest, loadConsoleAuthConfigForMode, type ConsoleAuthConfig } from "./Security/Auth/ConsoleAuth.js";
 import { buildHttpTraceRecord, isTraceEnabled, recordHttpTrace, recordMcpMethodTrace, recordMcpRequestTrace, sanitizeDiagnosticError, type McpRequestTraceRecord } from "./Infrastructure/Diagnostics/RuntimeDiagnostics.js";
+import { oauthToolCallsAllowed } from "./Security/Auth/OAuthToolScope.js";
+import { measureResponseBodyBytes } from "./Infrastructure/Diagnostics/ResponseBodyMeasurement.js";
 import { buildDirectoryFingerprint } from "./Infrastructure/Build/BuildFingerprint.js";
 import { getMcpRequestContext, runWithMcpRequestContext } from "./Infrastructure/Diagnostics/RequestContext.js";
 import { installRuntimeProcessEventLogging, recordRuntimeProcessEventSync } from "./Infrastructure/Diagnostics/RuntimeProcessEvents.js";
@@ -404,6 +406,7 @@ function createProfileServer(profile: RuntimeProfile) {
         (transportFacadeEnabled && tracePath === transportFacadePath) ||
         (releaseFacadeEnabled && tracePath === releaseFacadePath) ||
         (repoFacadeEnabled && tracePath === repoFacadePath))));
+    const responseByteMeasurement=shouldTraceMcpPost&&isTraceEnabled()&&process.env.CONSOLE_MCP_RESPONSE_BYTES_TRACE==="1" ? measureResponseBodyBytes(res):null;
     let traceWritten = false;
     let mcpTraceScheduled = false;
     const finalizeTrace = () => {
@@ -433,6 +436,7 @@ function createProfileServer(profile: RuntimeProfile) {
         mcpTrace.http_status = res.statusCode || null;
         mcpTrace.response_completed_at = new Date().toISOString();
         mcpTrace.elapsed_ms = Date.now() - requestStartedAt;
+        if(responseByteMeasurement)mcpTrace.response_body_attempted_bytes=responseByteMeasurement.attemptedBytes;
         mcpTrace.timings.trace_finalize_delay_ms = mcpTrace.elapsed_ms - (mcpTrace.timings.transport_ms ?? 0);
         void recordMcpRequestTrace(policy.transcriptDir, mcpTrace);
       }, 10);
@@ -565,6 +569,18 @@ function createProfileServer(profile: RuntimeProfile) {
       const bodyStarted = Date.now();
       const body = await readJsonBody(req);
       mcpTrace.timings.body_read_ms = Date.now() - bodyStarted;
+      const selectedProjection=facadeProjection ?? (transportFacadeRequest ? transportFacadeProjection :
+          releaseFacadeRequest ? releaseFacadeProjection : repoFacadeRequest ? repoFacadeProjection : consumerProjections[consumer]);
+      // Protected UNIX socket profiles have their own local authority; TCP
+      // OAuth requests must satisfy both route admission and exact tool scope.
+      if(authConfig.mode==="oauth"&&!trustedNetworkSocket&&!trustedLoopingSocket&&!trustedRepoSocket &&
+          !oauthToolCallsAllowed(body,"scopes" in decision ? decision.scopes ?? [] : [],authConfig,consumer,selectedProjection.toolNames)){
+        mcpTrace.auth_failure_class="oauth_tool_scope_validation";
+        res.writeHead(403,{"Content-Type":"application/json; charset=utf-8",
+          "WWW-Authenticate":`Bearer error="insufficient_scope", scope="${authConfig.writeScope}"`});
+        res.end(JSON.stringify({jsonrpc:"2.0",error:{code:-32003,message:"Insufficient OAuth scope or tool admission."},id:firstJsonRpcRequest(body).id}));
+        return;
+      }
       const firstRequest = firstJsonRpcRequest(body);
       mcpTrace.jsonrpc_id = firstRequest.id;
       mcpTrace.jsonrpc_method = firstRequest.method;

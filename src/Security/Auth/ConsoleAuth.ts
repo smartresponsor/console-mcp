@@ -23,7 +23,7 @@ export type OAuthAuthConfig = {
 };
 
 export type AuthDecision =
-  | { authorized: true }
+  | { authorized: true; scopes?: readonly string[] }
   | { authorized: false; statusCode: number; challenge: string; message: string; failureClass: string };
 
 type OAuthJwksDiscovery = {
@@ -99,8 +99,8 @@ export async function authorizeRequest(req: IncomingMessage, authConfig: Console
   }
 
   try {
-    await verifyOAuthToken(authConfig, token, transcriptDir);
-    return { authorized: true };
+    const scopes=await verifyOAuthToken(authConfig, token, transcriptDir);
+    return { authorized: true, scopes };
   } catch (error) {
     const failureClass = error instanceof Error && error.message === "Missing required scope."
       ? "oauth_scope_validation"
@@ -235,8 +235,7 @@ function safeCompare(left: string, right: string): boolean {
   return crypto.timingSafeEqual(leftBuffer, rightBuffer);
 }
 
-async function verifyOAuthToken(authConfig: OAuthAuthConfig, token: string, transcriptDir: string): Promise<void> {
-  const snapshot = decodeOAuthTokenSnapshot(token);
+async function verifyOAuthToken(authConfig: OAuthAuthConfig, token: string, transcriptDir: string): Promise<string[]> {
   try {
     const jwks = await getRemoteJwks(authConfig);
     const { payload } = await jwtVerify(token, jwks, {
@@ -247,19 +246,21 @@ async function verifyOAuthToken(authConfig: OAuthAuthConfig, token: string, tran
 
     const scopes = extractScopes(payload as Record<string, unknown>);
     if (!scopes.includes(authConfig.requiredScope)) {
-      await recordOAuthDebug(transcriptDir, buildOAuthDebugRecord(snapshot, "failure", "scope_validation", "Missing required scope."));
+      await recordOAuthDebug(transcriptDir, buildOAuthDebugRecord(null, "failure", "scope_validation", "Missing required scope."));
       throw new Error("Missing required scope.");
     }
 
-    await recordOAuthDebug(transcriptDir, buildOAuthDebugRecord(snapshot, "success", "none", null));
+    await recordOAuthDebug(transcriptDir, buildOAuthDebugRecord(decodeOAuthTokenSnapshot(token), "success", "none", null));
+    return scopes;
   } catch (error) {
     if (error instanceof Error && error.message === "Missing required scope.") {
       throw error;
     }
 
     const failureStage = classifyOAuthFailureStage(error);
-    const message = sanitizeDiagnosticErrorMessage(error);
-    await recordOAuthDebug(transcriptDir, buildOAuthDebugRecord(snapshot, "failure", failureStage, message));
+    const record=buildOAuthDebugRecord(null,"failure",failureStage,null);
+    record.error_code=classifyOAuthErrorCode(error);
+    await recordOAuthDebug(transcriptDir,record);
     throw error;
   }
 }
@@ -336,10 +337,19 @@ function classifyOAuthFailureStage(error: unknown): string {
   return "jwt_verify";
 }
 
-function sanitizeDiagnosticErrorMessage(error: unknown): string {
-  const raw = error instanceof Error ? error.message : String(error);
-  return raw
-    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [redacted]")
-    .replace(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9._-]+\.[A-Za-z0-9._-]+/g, "[redacted-jwt]");
+function classifyOAuthErrorCode(error: unknown): string {
+  const allowed = new Set([
+    "ERR_JWT_EXPIRED",
+    "ERR_JWT_CLAIM_VALIDATION_FAILED",
+    "ERR_JWS_SIGNATURE_VERIFICATION_FAILED",
+    "ERR_JWS_INVALID",
+    "ERR_JWT_INVALID",
+    "ERR_JWKS_NO_MATCHING_KEY",
+    "ERR_JWKS_MULTIPLE_MATCHING_KEYS",
+    "ERR_JWKS_INVALID",
+    "ERR_JOSE_ALG_NOT_ALLOWED",
+    "ERR_JOSE_NOT_SUPPORTED",
+  ]);
+  const code = error && typeof error === "object" && "code" in error ? error.code : null;
+  return typeof code === "string" && allowed.has(code) ? code : "OTHER";
 }
-
