@@ -1055,6 +1055,7 @@ export async function recordEngineBrowserTargetClosure(paths: EnginePaths, taskI
  * immutable; the task file is the publication point for the new content-addressed revision.
  */
 export async function recoverEnginePreSubmitBaseline(paths: EnginePaths, taskId: string): Promise<Record<string, unknown>> {
+  if (maintenanceReplayHeld(taskId)) return maintenanceReplayDenied(taskId);
   await ensureWriteRuntime(paths);
   if (!/^engine-[a-zA-Z0-9-]+$/.test(taskId)) return { ok: false, status: "ENGINE_TASK_ID_INVALID" };
   const lockPath = path.join(paths.lockDir, taskId + ".management.lock");
@@ -1081,6 +1082,7 @@ export async function recoverEnginePreSubmitBaseline(paths: EnginePaths, taskId:
     if (!task.run_spec_path || !task.run_spec_hash || !task.execution_specification_hash) return reject("ENGINE_BASELINE_RECOVERY_SPEC_REQUIRED");
     if (path.resolve(task.run_spec_path) !== path.resolve(paths.sessionDir, "run-spec-" + taskId + ".json")) return reject("ENGINE_BASELINE_RECOVERY_SPEC_PATH_INVALID");
     const previousText = await readFile(task.run_spec_path, "utf8");
+    if (maintenanceReplayHeld(taskId)) return maintenanceReplayDenied(taskId);
     if (sha256(previousText) !== task.run_spec_hash) return reject("ENGINE_BASELINE_RECOVERY_SPEC_HASH_MISMATCH");
     const previous = JSON.parse(previousText) as Record<string, unknown>;
     if (previous.task_id !== taskId || previous.workspace_path !== task.workspace_path
@@ -1097,6 +1099,7 @@ export async function recoverEnginePreSubmitBaseline(paths: EnginePaths, taskId:
     if (JSON.stringify(baseline) !== JSON.stringify(repeated)) return reject("ENGINE_BASELINE_RECOVERY_UNSTABLE");
     const current = await readTask(paths, taskId);
     if (JSON.stringify(current) !== before || existsSync(path.join(paths.lockDir, taskId + ".lock")) || existsSync(path.join(paths.lockDir, taskId + ".cycle.lock"))) return reject("ENGINE_TASK_BUSY");
+    if (maintenanceReplayHeld(taskId)) return maintenanceReplayDenied(taskId);
     const recoveredAt = new Date().toISOString();
     const revision = {
       ...previous,
@@ -1123,6 +1126,7 @@ export async function recoverEnginePreSubmitBaseline(paths: EnginePaths, taskId:
     task.updated_at = recoveredAt;
     task.last_event_id = event.event_id;
     task.next_action = "authorize execution with explicit iteration budget";
+    if (maintenanceReplayHeld(taskId)) return maintenanceReplayDenied(taskId);
     await writeTaskFile(paths, task);
     return { ok: true, status: "ENGINE_PRE_SUBMIT_BASELINE_RECOVERED", task_id: taskId, run_spec_hash: revisionHash, run_spec_path: revisionPath, event_id: event.event_id, execution_authorized: false };
   } finally {

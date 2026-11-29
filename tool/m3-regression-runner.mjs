@@ -8,6 +8,8 @@ const suites=[
  ["repository-worker-ipc",process.execPath,["tool/repository-worker-ipc-regression.mjs"]],
  ["durable-process-identity",process.execPath,["tool/durable-process-identity-regression.mjs"]],
  ["async-supervision-startup",process.execPath,["tool/async-supervision-startup-regression.mjs"]],
+ ["runtime-tool-ingress",process.execPath,["tool/runtime-tool-ingress-regression.mjs"]],
+ ["baseline-replay-hold",process.execPath,["tool/engine-baseline-replay-hold-regression.mjs"],"linux"],
 ];
 let passed=0,skipped=0;
 for(const [name,program,args,platform] of suites){
