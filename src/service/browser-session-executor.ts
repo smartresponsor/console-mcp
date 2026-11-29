@@ -1,4 +1,5 @@
 import { request } from "node:http";
+import { buildChatGptMessageCaptureExpression } from "../Consumer/ChatGpt/Message/ChatGptMessageCapture.js";
 import { createHash } from "node:crypto";
 import { copyFile, mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -1370,8 +1371,8 @@ export async function captureMessages(input: BrowserSessionOptions & { maxMessag
   const raw = await safeEvaluateInTarget(target.web_socket_debugger_url, buildCaptureMessagesExpression(input.maxMessages ?? 50), Math.min(normalizeTimeout(input.timeoutMs), 2000), "MESSAGE_CAPTURE_EVALUATION_FAILED");
   const record = asRecord(raw);
   return {
-    ok: record.ok === true,
-    status: record.ok === true ? "MESSAGES_CAPTURED" : String(record.status ?? "MESSAGE_CAPTURE_FAILED"),
+    ok: record.ok === true && !(target.chat_id !== null && numberOrZero(record.message_count)===0),
+    status: record.ok===true ? (target.chat_id!==null&&numberOrZero(record.message_count)===0?"CAPTURE_LAYOUT_UNSUPPORTED_OR_EMPTY":"MESSAGES_CAPTURED") : String(record.status ?? "MESSAGE_CAPTURE_FAILED"),
     selected: compactChatGptTarget(target),
     messages: Array.isArray(record.messages) ? record.messages : [],
     message_count: numberOrZero(record.message_count),
@@ -2656,8 +2657,8 @@ function buildRuntimeChatIdProbeExpression(): string {
   return `(() => { const parts = location.pathname.split('/').filter(Boolean); const index = parts.findIndex((part) => part === 'c' || part === 'chat'); const currentChatId = index >= 0 && parts[index + 1] ? parts[index + 1] : ''; return { ok: Boolean(currentChatId), status: currentChatId ? 'RUNTIME_CHAT_ID_READY' : 'RUNTIME_CHAT_ID_WAITING', current_chat_id: currentChatId || null, href: location.href, readyState: document.readyState, title: document.title }; })()`;
 }
 
-function buildCaptureMessagesExpression(maxMessages: number): string {
-  return `(() => { const maxMessages = ${JSON.stringify(maxMessages)}; const visible = (node) => { if (!node || !(node instanceof Element)) return false; const rect = node.getBoundingClientRect(); const style = getComputedStyle(node); return rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none' && style.opacity !== '0'; }; const nodes = Array.from(document.querySelectorAll('[data-message-author-role]')).filter(visible).slice(-maxMessages); const messages = nodes.map((node, index) => ({ role: node.getAttribute('data-message-author-role') || 'unknown', text: String(node.innerText || node.textContent || '').trim().slice(0, 12000), index })); const user = messages.filter((message) => message.role === 'user'); const assistant = messages.filter((message) => message.role === 'assistant'); return { ok: true, status: 'MESSAGES_CAPTURED', messages, message_count: messages.length, user_message_count: user.length, assistant_message_count: assistant.length, href: location.href, title: document.title, readyState: document.readyState }; })()`;
+export function buildCaptureMessagesExpression(maxMessages: number): string {
+  return `(() => { const messages = ${buildChatGptMessageCaptureExpression(maxMessages)}; return { ok: true, status: 'MESSAGES_CAPTURED', messages, message_count: messages.length, user_message_count: messages.filter(m=>m.role==='user').length, assistant_message_count: messages.filter(m=>m.role==='assistant').length, href: location.href, title: document.title, readyState: document.readyState }; })()`;
 }
 
 function redactInputSnapshot(snapshot: unknown, draftHash: string | null): Record<string, unknown> {

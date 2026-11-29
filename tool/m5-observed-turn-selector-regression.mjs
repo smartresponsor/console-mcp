@@ -1,13 +1,9 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 const source=readFileSync(new URL('../src/tool/chatgpt-message-capture.ts',import.meta.url),'utf8');
-for(const name of ['buildMessageDomExpression','buildConversationStateExpression']){
- const start=source.indexOf('function '+name+'('),end=source.indexOf('\nasync function ',start+12);
- const body=source.slice(start,end<0?start+5500:end);
- assert(body.includes("legacy.length ? legacy : Array.from(document.querySelectorAll('main [data-user-message-bubble], main [data-response-body]'))"));
- assert(body.includes("node.hasAttribute('data-user-message-bubble') ? 'user'"));
- assert(body.includes("node.hasAttribute('data-response-body') ? 'assistant'"));
-}
+const shared=readFileSync(new URL('../src/Consumer/ChatGpt/Message/ChatGptMessageCapture.ts',import.meta.url),'utf8');
+assert(source.includes('buildChatGptMessageCaptureExpression(maxMessages)'));
+for(const marker of ['data-message-author-role','data-user-message-bubble','data-response-body','data-markdown-text-style','parentElement?.closest(selector)'])assert(shared.includes(marker));
 const diagnostic=readFileSync(new URL('./m5-dom-selector-readonly.mjs',import.meta.url),'utf8');
 const wrapper=readFileSync(new URL('./m5-dom-selector-readonly.ps1',import.meta.url),'utf8');
 assert(diagnostic.includes('process.argv.slice(2)'));

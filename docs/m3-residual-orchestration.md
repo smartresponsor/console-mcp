@@ -1,0 +1,7 @@
+# Residual orchestration
+
+- 6e10a6fd: Shared structural parser now used by direct capture, settle and browser-session executor. Bound empty capture rejected. Preserve exact short-name catalog admission and mandatory worker source fixture. Heading-only fallback intentionally rejected because heading text is user-controllable; no arbitrary page scope.
+
+The shared parser is read-only structural observation, not authenticity/settlement proof. It limits count and text size, excludes nested role promotion and hidden roots, rejects ambiguous regions. It does not support heading-only layouts or infer assistant role from arbitrary text. No live user session used. UID 993 local Git fingerprint fixture requires denial without independent owner baseline; positive local fingerprint remains tested on other eligible UIDs. Full CMCP completion stability and auto-dispatch regressions remain blocked by the UID 993 positive adoption baseline requirement; original suite is retained unchanged. Historical 6ef56e9 remains open; fresh target and narrowed plugin settings scope retained, child-only process environment implemented. Native launcher fixture mocks the actual managed-process function; requires PowerShell Start-Process Environment support. No supervisor mutation or service restart.
+
+Other dependency, isolated-runner, native Windows and architecture tips remain open; no claim of functional equivalence to unreviewed history.
