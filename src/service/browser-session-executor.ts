@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { copyFile, mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { resolveBrowserUploadPath } from "./browser-upload-path.js";
-import { extractChatGptChatId, hashChatGptArtifactText } from "./chatgpt-artifact-guard.js";
+import { extractChatGptChatId, hashChatGptArtifactText } from "../Consumer/ChatGpt/ArtifactGuard/ChatGptArtifactGuard.js";
 import { createChatGptPromptDraft } from "../Consumer/ChatGpt/Draft/ChatGptPromptDraft.js";
 import { verifyDraft } from "../Consumer/ChatGpt/Draft/ChatGptDraftVerifier.js";
 import { createChatGptPromptSubmit } from "../Consumer/ChatGpt/Submit/ChatGptPromptSubmit.js";

@@ -6,7 +6,7 @@ import { z } from "zod";
 import type { ConsoleAuthConfig } from "../Security/Auth/ConsoleAuth.js";
 import type { ConsolePolicy } from "../Policy/ConsolePolicy.js";
 import { assertAllowedRoot } from "../Policy/PathGuard.js";
-import { assertNotWorkspaceUmbrellaRoot } from "../service/code-memory-scope.js";
+import { assertNotWorkspaceUmbrellaRoot } from "../Application/CodeMemory/CodeMemoryScope.js";
 import { runSupervisedCommand } from "../Infrastructure/Process/SupervisedCommand.js";
 import { admitNewOwnerRepository, assertPrivateGitDirectory, isOwnerManagedGitPath } from "../Infrastructure/Process/GitOwnershipContract.js";
 import { assertOwnerRepositoryMutationRoot } from "../Infrastructure/Process/RepositoryMutationContract.js";

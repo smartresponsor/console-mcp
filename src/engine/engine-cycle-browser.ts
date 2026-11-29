@@ -1209,7 +1209,10 @@ async function executeComposerPreflightStage(options: EngineBrowserCycleExecutor
     const reopened = await openEngineChatPage(options, stringField(context.task, "chat_id"));
     if (reopened.ok === true) {
       const rebound = await bindEngineChatSession(context.paths, context.taskId, reopened);
-      targetId = stringField(rebound, "target_id") ?? targetId;
+      const reboundTargetId = stringField(rebound, "target_id");
+      if (rebound.ok !== true || !reboundTargetId) return { ok: false, stage: "composer_preflight",
+        status: "ENGINE_CYCLE_STAGE_BLOCKED", reopened, rebound, next_action: "resolve rejected binding before continuing" };
+      targetId = reboundTargetId;
       experience = await assertChatGptNormalChatExperience({ ports: options.ports, targetId, timeoutMs: options.timeoutMs });
       if (experience.ok !== true) return { ok: false, stage: "composer_preflight", status: "ENGINE_CYCLE_STAGE_BLOCKED", experience, reopened, rebound, next_action: "rebind only to a verified normal Chat target; do not continue through Work or unknown experience" };
       readiness = await waitForComposerReady({ ports: options.ports, targetId, mode: "draft", timeoutMs: options.timeoutMs, maxWaitMs: options.maxWaitMs ?? 15000, pollMs: options.pollMs ?? 400, minStableSamples: 2 });
@@ -1291,6 +1294,8 @@ async function executePromptDraftStage(options: EngineBrowserCycleExecutorOption
       if (reopened.ok === true) {
         const rebound = await bindEngineChatSession(context.paths, context.taskId, reopened);
         const reboundTargetId = stringField(rebound, "target_id");
+        if (rebound.ok !== true || !reboundTargetId) return { ok: false, stage: "prompt_draft",
+          status: "ENGINE_CYCLE_STAGE_BLOCKED", reopened, rebound, next_action: "resolve rejected binding before attaching or drafting" };
         if (reboundTargetId) {
           targetId = reboundTargetId;
           experience = await assertChatGptNormalChatExperience({ ports: options.ports, targetId, timeoutMs: options.timeoutMs });
@@ -1701,7 +1706,14 @@ async function openEngineChatPage(options: EngineBrowserCycleExecutorOptions, pr
     { ports: options.ports, url: preferredUrl, activate: options.activate, confirmOpen: true, timeoutMs: options.timeoutMs },
     { forceNewTarget: preferredChatId === null },
   );
-  const firstCheck = classifyEngineChatTarget(first);
+  const firstCheck = classifyEngineChatTarget(first, preferredChatId);
+  // A durable conversation cannot be replaced by a fresh root merely because
+  // its navigation or target observation was rejected.
+  if (preferredChatId !== null && firstCheck.ok !== true) {
+    return { ok: false, status: "ENGINE_CHAT_EXACT_REBIND_REJECTED", expected_chat_id: preferredChatId,
+      current_url: firstCheck.current_url, opened: first, automatic_retry_allowed: false,
+      next_action: "inspect and rebind the exact durable conversation; never substitute a new root" };
+  }
   if (firstCheck.ok === true) {
     const firstSelected = objectField(first, "selected") ?? {};
     const firstTargetId = stringField(firstSelected, "id");
@@ -1856,12 +1868,30 @@ function extractRateLimitRecovery(result: Record<string, unknown>): { detected: 
   };
 }
 
-function classifyEngineChatTarget(opened: Record<string, unknown>): { ok: true; current_url: string } | { ok: false; current_url: string | null } {
+export function classifyEngineChatTarget(opened: Record<string, unknown>, preferredChatId: string | null = null): { ok: true; current_url: string } | { ok: false; current_url: string | null } {
   if (opened.ok !== true) return { ok: false, current_url: null };
   const currentUrl = typeof opened.current_url === "string" ? opened.current_url : "";
   const selected = typeof opened.selected === "object" && opened.selected !== null ? opened.selected as Record<string, unknown> : {};
   const selectedUrl = typeof selected.url === "string" ? selected.url : currentUrl;
-  return isEngineChatTargetUrl(selectedUrl) ? { ok: true, current_url: selectedUrl } : { ok: false, current_url: selectedUrl || null };
+  const reject = { ok: false as const, current_url: selectedUrl || null };
+  if (!isEngineChatTargetUrl(selectedUrl)) return reject;
+  if (preferredChatId !== null) {
+    const exactUrl = (value: unknown): boolean => {
+      if (typeof value !== "string" || !isEngineChatTargetUrl(value)) return false;
+      try {
+        const u = new URL(value);
+        if (u.origin !== "https://chatgpt.com" || u.username || u.password || u.search || u.hash) return false;
+        const m = /^\/c\/([^/]+)\/?$/.exec(u.pathname);
+        return m !== null && decodeURIComponent(m[1]) === preferredChatId;
+      } catch { return false; }
+    };
+    if (typeof selected.id !== "string" || !selected.id || selected.chat_id !== preferredChatId ||
+        (opened.chat_id !== undefined && opened.chat_id !== preferredChatId) ||
+        !exactUrl(selected.url) || !exactUrl(opened.current_url) ||
+        (selected.runtime_href != null && !exactUrl(selected.runtime_href)) ||
+        (selected.runtime_chat_id != null && selected.runtime_chat_id !== preferredChatId)) return reject;
+  }
+  return { ok: true, current_url: selectedUrl };
 }
 
 function isEngineChatTargetUrl(value: string): boolean {

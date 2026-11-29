@@ -11,7 +11,7 @@ import { z } from "zod";
 import type { ConsoleAuthConfig } from "../Security/Auth/ConsoleAuth.js";
 import type { ConsolePolicy } from "../Policy/ConsolePolicy.js";
 import { assertAllowedRoot } from "../Policy/PathGuard.js";
-import { buildWorkspaceUmbrellaWarning, assertNotWorkspaceUmbrellaRoot, isWorkspaceUmbrellaRoot } from "../service/code-memory-scope.js";
+import { buildWorkspaceUmbrellaWarning, assertNotWorkspaceUmbrellaRoot, isWorkspaceUmbrellaRoot } from "../Application/CodeMemory/CodeMemoryScope.js";
 import { normalizeRepoPath, runSupervisedCommand, truncateOutput } from "../Infrastructure/Process/SupervisedCommand.js";
 import { admitNewOwnerRepository, prepareNewPrivateGitDirectory, assertPrivateGitDirectory, isOwnerManagedGitPath, nativeGitArguments } from "../Infrastructure/Process/GitOwnershipContract.js";
 import { requireRepositoryOwnerActor } from "../Infrastructure/Process/RepositoryMutationContract.js";

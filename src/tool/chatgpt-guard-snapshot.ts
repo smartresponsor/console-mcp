@@ -1,7 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { ConsoleAuthConfig } from "../Security/Auth/ConsoleAuth.js";
-import { buildChatGptArtifactCorrectionComment, findChatGptDeterministicCanonRisks, verifyChatGptInjectionTarget, type ChatGptSessionBinding } from "../service/chatgpt-artifact-guard.js";
+import { buildChatGptArtifactCorrectionComment, findChatGptDeterministicCanonRisks, verifyChatGptInjectionTarget, type ChatGptSessionBinding } from "../Consumer/ChatGpt/ArtifactGuard/ChatGptArtifactGuard.js";
 import { buildConsoleToolRegistration, textResult } from "./common.js";
 import { runChatGptMessageCapture } from "./chatgpt-message-capture.js";
 

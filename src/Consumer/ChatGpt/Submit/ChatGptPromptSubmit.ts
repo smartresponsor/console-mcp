@@ -1,4 +1,4 @@
-import { extractChatGptChatId } from "../../../service/chatgpt-artifact-guard.js";
+import { extractChatGptChatId } from "../ArtifactGuard/ChatGptArtifactGuard.js";
 import type { BrowserSessionOptions, ChatGptTarget } from "../../../service/browser-session-executor.js";
 
 type PromptSubmitDependencies = {

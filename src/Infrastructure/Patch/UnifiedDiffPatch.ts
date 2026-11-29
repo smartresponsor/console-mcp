@@ -5,7 +5,7 @@ import path from "node:path";
 import type { ConsolePolicy } from "../../Policy/ConsolePolicy.js";
 import { normalizePath } from "../../Policy/ConsolePolicy.js";
 import { assertAllowedRoot, assertReadablePath, isWithinRoot } from "../../Policy/PathGuard.js";
-import { assertNotWorkspaceUmbrellaRoot } from "../../service/code-memory-scope.js";
+import { assertNotWorkspaceUmbrellaRoot } from "../../Application/CodeMemory/CodeMemoryScope.js";
 import { buildSafeEnv, resolveCommandExecutable, sanitizeText } from "../Process/ProcessRuntime.js";
 import { assertOwnerRepositoryMutationRoot, assertOwnerMutationTarget } from "../Process/RepositoryMutationContract.js";
 import { nativeGitArguments } from "../Process/GitOwnershipContract.js";

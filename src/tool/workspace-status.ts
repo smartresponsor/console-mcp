@@ -6,7 +6,7 @@ import { runSupervisedCommand } from "../Infrastructure/Process/SupervisedComman
 import { observeOwnerGitEvidence } from "../Infrastructure/Process/OwnerGitEvidence.js";
 import { assertAllowedRoot } from "../Policy/PathGuard.js";
 import type { ConsolePolicy } from "../Policy/ConsolePolicy.js";
-import { buildWorkspaceUmbrellaWarning, isWorkspaceUmbrellaRoot } from "../service/code-memory-scope.js";
+import { buildWorkspaceUmbrellaWarning, isWorkspaceUmbrellaRoot } from "../Application/CodeMemory/CodeMemoryScope.js";
 
 import { buildConsoleToolRegistration, textResult } from "./common.js";
 
