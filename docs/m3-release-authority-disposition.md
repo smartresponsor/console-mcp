@@ -7,3 +7,19 @@ Post-dispatch authorization evidence is sampled separately from controller and p
 Historical PR294 root-only runner, service and provisioning utility remain preserved in their historical commits; they are not current M3 installation or admission instructions. Before privileged acceptance, require independently authorized disposable environment, exact signed source identity, verified root custody of every imported executable and dependency, ACL and ownership verification on actual filesystem, bounded isolated execution, zero skipped required tests, no production paths, and independently verified receipts. No root receipt is claimed by unprivileged fixtures.
 
 Crash recovery fixture uses real journal publication and SIGKILL in a disposable child, checks idempotent recovery, preserves terminal paired evidence, and proves phase mismatch blocks replay of a recovered transaction. This does not establish host power-loss durability, controller descendant termination or actual service restart recovery.
+
+## PR294 historical file disposition
+
+- `docs/pr294-offline-root-acceptance.md`: Superseded by M3 disposition; old checkpoint instructions are archival only.
+- `ops/ubuntu/deployment/pr294-offline-root-acceptance.py`: Not restored: outdated checkpoint scope and incomplete imported dependency custody. Root admission remains open.
+- `ops/ubuntu/deployment/pr294-offline-root-acceptance.service`: Not restored: no privileged unit installation or activation authorized.
+- `ops/ubuntu/deployment/pr294-offline-root-security-regression.py`: Archived with historical runner; not evidence of a current root gate.
+- `ops/ubuntu/deployment/release-broker.py`: Retain newer paired deployment, exact predispatch snapshot, ACL/inode checks, sampled postdispatch evidence and terminal outcome preservation. Historical transaction-wide generation and failure overwrite rejected.
+- `ops/ubuntu/deployment/release-policy-cas-regression.py`: Retain enhanced CAS tests covering original multiprocess, crash, inode, lease and numeric semantics.
+- `ops/ubuntu/deployment/release-policy-cas.py`: Retain newer bounded read, hardlink, nonfinite and lock-time validation; no new privileged CLI.
+- `ops/ubuntu/deployment/release-policy-provision.py`: Not restored: arbitrary-path historical root CLI and renewal contract not admitted to current M3 owner authority. CAS primitive retained; provisioning remains explicit independent owner gate.
+- `ops/ubuntu/deployment/release-policy-snapshot-regression.py`: Retain current ACL, drift, actual journal SIGKILL and replay tests; add real same-owner CAS renewal observation fixture.
+- `tool/pr294-isolated-acceptance.ps1`: Obsolete fixed branch/checkpoint runner; current exact bundle-bound isolated receipts replace its evidence role.
+- `tool/release-policy-cas-acceptance.ps1`: Superseded by current isolated seven-suite acceptance; do not restore older runner.
+
+The four historical tips are independent ancestry positions, including two identical trees. Reconciliation preserves all historical objects without reintroducing obsolete privileged entrypoints. It is not root acceptance, policy provisioning authority or canonical publication. A fresh explicitly accepted policy snapshot is required after renewal; observed renewal does not confer execution authority.

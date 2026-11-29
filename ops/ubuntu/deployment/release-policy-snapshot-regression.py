@@ -238,5 +238,34 @@ class PolicySnapshotRegression(unittest.TestCase):
                 self.assertEqual((transactions/("c"*32+".json")).read_bytes(),before_recovered)
                 self.assertEqual(terminal.read_bytes(),before)
 
+    def test_real_cas_same_owner_renewal_observation_not_reauthorization(self):
+        import time
+        spec = importlib.util.spec_from_file_location("m3_fixture_cas", SOURCE.with_name("release-policy-cas.py"))
+        cas = importlib.util.module_from_spec(spec);spec.loader.exec_module(cas)
+        with tempfile.TemporaryDirectory(prefix="m3-renewal-") as folder:
+            path=Path(folder)/"policy";lock=Path(folder)/"lock"
+            sha="a"*40;now=time.time()
+            desired={"schemaVersion":1,"authorizedSha":sha,"enabledOperations":["prepare"]}
+            initial=dict(desired,authorizationLease={"owner":"fixture","expiresAt":now+120})
+            path.write_text(json.dumps(initial));path.chmod(0o600)
+            uid=os.geteuid()
+            reader=lambda:broker._policy_snapshot_at(path,uid)
+            accepted=reader()
+            with patch.object(broker,"policy",side_effect=reader):
+                self.assertIsNone(broker.dispatch_policy_failure(accepted,"prepare",sha))
+                result=cas._replace_if_generation_for_test(path,lock,accepted.generation,"fixture",300,desired,now=now+1,trusted_uid=uid)
+                latest=reader()
+                self.assertEqual(result["generation"],latest.generation)
+                self.assertNotEqual(accepted.generation,latest.generation)
+                self.assertEqual(broker.dispatch_policy_failure(accepted,"prepare",sha),"RELEASE_DISPATCH_POLICY_SUPERSEDED")
+                observed=broker.observe_post_dispatch_authorization(accepted,"prepare",sha)
+                self.assertEqual(observed["status"],"same_owner_renewal_observed")
+                self.assertFalse(observed["continuousAuthorizationVerified"])
+                self.assertFalse(observed["automaticRetryAllowed"])
+                self.assertIsNone(broker.dispatch_policy_failure(latest,"prepare",sha))
+                with self.assertRaises(cas.PolicyConflict):
+                    cas._replace_if_generation_for_test(path,lock,accepted.generation,"fixture",300,desired,now=now+2,trusted_uid=uid)
+                self.assertEqual(reader().generation,latest.generation)
+
 if __name__ == "__main__":
     unittest.main()
