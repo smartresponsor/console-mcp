@@ -681,6 +681,57 @@ def dispatch_policy_failure(config, operation, sha):
     return authorization_lease_failure(fresh)
 
 
+def observe_post_dispatch_authorization(config, operation, sha):
+    """Sample policy after effects; never infer continuous authorization or undo effects."""
+    accepted = getattr(config, "generation", None)
+    evidence = {"acceptedPolicyGeneration": accepted,
+                "observedPolicyGeneration": None,
+                "status": "unverified",
+                "continuousAuthorizationVerified": False,
+                "automaticRetryAllowed": False}
+    try:
+        latest = policy()
+        observed = getattr(latest, "generation", None)
+        if not isinstance(accepted, str) or not re.fullmatch(r"[a-f0-9]{64}", accepted) or not isinstance(observed, str) or not re.fullmatch(r"[a-f0-9]{64}", observed):
+            return evidence
+        evidence["observedPolicyGeneration"] = observed
+        failure = authorization_lease_failure(latest)
+        if failure:
+            evidence["status"] = "lease_expired" if failure == "RELEASE_POLICY_LEASE_EXPIRED" else "lease_invalid"
+        elif latest.get("authorizedSha") != sha or operation not in latest.get("enabledOperations", []):
+            evidence["status"] = "policy_changed"
+        elif observed == accepted and dict(latest) == dict(config):
+            evidence["status"] = "unchanged"
+        else:
+            # Renewal is observable only if every other policy field is unchanged.
+            # A later expiry does not prove renewal happened before the old expiry.
+            old_lease = config.get("authorizationLease")
+            new_lease = latest.get("authorizationLease")
+            old_rest = {k: val for k, val in config.items() if k != "authorizationLease"}
+            new_rest = {k: val for k, val in latest.items() if k != "authorizationLease"}
+            if (isinstance(old_lease, dict) and isinstance(new_lease, dict)
+                    and old_rest == new_rest
+                    and {k: val for k, val in old_lease.items() if k != "expiresAt"} == {k: val for k, val in new_lease.items() if k != "expiresAt"}
+                    and type(old_lease.get("expiresAt")) in (int, float)
+                    and math.isfinite(old_lease["expiresAt"])
+                    and new_lease["expiresAt"] > old_lease["expiresAt"]):
+                evidence["status"] = "same_owner_renewal_observed"
+            else:
+                evidence["status"] = "policy_changed"
+    except (OSError, ValueError, RuntimeError, TypeError, KeyError, OverflowError):
+        evidence["status"] = "unverified"
+    return evidence
+
+
+def attach_post_dispatch_authorization(result, config, operation, sha):
+    """Keep result and paired terminal classification independent of policy observation."""
+    observation = observe_post_dispatch_authorization(config, operation, sha)
+    result = dict(result, dispatchAttempted=True, authorizationAfterDispatch=observation,
+                  automaticRetryAllowed=False,
+                  authorizationReviewRequired=observation["status"] != "unchanged")
+    return result
+
+
 def transaction_worker(transaction_id, operation, sha, config):
     try:
         with LOCK.open("a+") as lock:
@@ -720,11 +771,19 @@ def transaction_worker(transaction_id, operation, sha, config):
             expected=transaction.get('deploymentBinding',{})
             if attempted and operation=='activate' and 'pairedJournalBinding' in expected and result.get('status')!='RELEASE_TRANSACTION_SUPERSEDED':
                 result=classify_paired_result(expected,sha,result)
+            if attempted:
+                result = attach_post_dispatch_authorization(result, config, operation, sha)
             evidence = dict(transaction.get("evidence") or {})
             evidence[operation] = result
             success_states = {"prepare": "prepared", "validate": "validated", "activate": "activated", "rollback": "rolled_back"}
+            outcome_state = result.get("pairedDisposition") or (success_states[operation] if result.get("ok") else operation + "_failed")
+            # Do not erase a terminal paired journal/runtime witness. For all other
+            # attempted operations with drift, prohibit progression from this journal.
+            paired_terminal = result.get("pairedDisposition") in ("activated", "rolled_back") and result.get("journalPhase") in ("committed", "rolled_back")
+            if result.get("authorizationReviewRequired") and not paired_terminal:
+                outcome_state = "review_required"
             transaction.update({
-                "state": result.get("pairedDisposition") or (success_states[operation] if result.get("ok") else operation + "_failed"),
+                "state": outcome_state,
                 "operation": operation,
                 "updatedAt": time.time(),
                 "evidence": evidence,
@@ -811,17 +870,23 @@ def worker(run_id, operation, sha, config):
             admission_run='m7-'+run_id[:8] if operation==PREMERGE_OPERATION else None
             record(run_id, {"runId": run_id, "operation": operation, "sha": sha,
                             "state": "running", "startedAt": time.time(), **({'admissionRunId':admission_run} if admission_run else {})})
+            attempted = False
             try:
                 denied = dispatch_policy_failure(config, operation, sha)
                 if denied:
                     result = {"ok": False, "status": denied, "dispatchAttempted": False}
                 else:
+                    attempted = True
                     result = execute_operation(operation, sha, config, admission_run, lock.fileno()) if admission_run else execute_operation(operation, sha, config)
             except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
                 result = {"ok": False, "status": "RELEASE_CONTROLLER_EXCEPTION",
                           "errorType": type(error).__name__}
+            # Premerge has its own exact post-execution authorization and cleanup proof.
+            if attempted and operation != PREMERGE_OPERATION:
+                result = attach_post_dispatch_authorization(result, config, operation, sha)
+            state = "review_required" if result.get("authorizationReviewRequired") else ("succeeded" if result.get("ok") else "failed")
             record(run_id, {"runId": run_id, "operation": operation, "sha": sha,
-                            "state": "succeeded" if result.get("ok") else "failed",
+                            "state": state,
                             "finishedAt": time.time(), "result": result})
     except (OSError, RuntimeError, BlockingIOError) as error:
         try:
