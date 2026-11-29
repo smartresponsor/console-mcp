@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, realpathSync, statSync } from "node:fs";
+import { constants, existsSync, realpathSync, lstatSync } from "node:fs";
+import { atomicRunWrite, ensureRunDirectory, openRunFile, assertRunFile, syncRunDirectory, readRunFile, readRunOutput } from "./AsyncRunPersistence.js";
 import { mkdir, open, readFile, readdir, rename, rm, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -186,10 +187,14 @@ export async function startAsyncCommandRun(input: AsyncCommandRunStartInput): Pr
 
   const runId = randomUUID();
   const runDir = getRunDir(workspace, runId);
-  await mkdir(runDir, { recursive: true });
+  await ensureRunDirectory(runDir);
   const stdoutPath = path.join(runDir, "stdout.log");
   const stderrPath = path.join(runDir, "stderr.log");
-  await Promise.all([writeFile(stdoutPath, "", "utf8"), writeFile(stderrPath, "", "utf8")]);
+  for(const file of [stdoutPath,stderrPath]){
+    const fd=await openRunFile(file,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL);
+    try{await fd.sync();}finally{await fd.close();}
+  }
+  await syncRunDirectory(runDir);
 
   const startedAt = new Date();
   const timeoutMs = clampTimeout(input.timeoutMs);
@@ -351,20 +356,20 @@ export async function stopAsyncCommandRun(workspacePath: string, runId: string, 
   // Only the original ChildProcess close handler may finalize a local stop.
   for(let attempt=0;attempt<40;attempt++){
     const current=await requireRunState(workspace,runId);
-    if(isTerminal(current.status))return {...summarizeState(current),already_terminal:false,termination_confirmed:current.processExitObserved===true};
+    if(isTerminal(current.status))return {...summarizeState(current),already_terminal:false,termination_confirmed:false, direct_child_exit_observed:current.processExitObserved===true};
     await delay(25);
   }
   return {...await getAsyncCommandRunStatus(workspace,runId),already_terminal:false};
 }
 
 function getRunsRoot(workspace: string): string { return path.join(workspace, ".console-mcp", "command-run"); }
-function getRunDir(workspace: string, runId: string): string { return path.join(getRunsRoot(workspace), runId); }
+function getRunDir(workspace: string, runId: string): string { if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(runId))throw new Error("ASYNC_RUN_ID_INVALID");return path.join(getRunsRoot(workspace), runId); }
 function getStatePath(workspace: string, runId: string): string { return path.join(getRunDir(workspace, runId), "state.json"); }
 function getLeaseRoot(workspace: string): string { return path.join(workspace, ".console-mcp", "command-run-lease"); }
 function getLeasePath(workspace: string, operationHash: string): string { return path.join(getLeaseRoot(workspace), `${operationHash}.json`); }
 
 async function writeRunState(workspace: string, state: AsyncCommandRunState): Promise<void> {
-  await mkdir(getRunDir(workspace, state.runId), { recursive: true });
+  await ensureRunDirectory(getRunDir(workspace,state.runId));
   await atomicWriteText(getStatePath(workspace, state.runId), `${JSON.stringify(state, null, 2)}\n`);
 }
 
@@ -372,7 +377,13 @@ async function readRunState(workspace: string, runId: string): Promise<AsyncComm
   const parsed = await readJsonWithRetry<AsyncCommandRunState>(getStatePath(workspace, runId));
 
 
-  return parsed?.schemaVersion === 1 && parsed.runId === runId ? parsed : null;
+  if(!parsed)return null;
+  const dir=getRunDir(workspace,runId);
+  if(parsed.schemaVersion!==1||parsed.runId!==runId||parsed.workspacePath!==workspace||
+     parsed.stdoutPath!==path.join(dir,"stdout.log")||parsed.stderrPath!==path.join(dir,"stderr.log")||
+     !["running","stopping",...terminalStatuses].includes(parsed.status))
+    throw new Error("ASYNC_RUN_STATE_IDENTITY_MISMATCH");
+  return parsed;
 }
 
 async function requireRunState(workspace: string, runId: string): Promise<AsyncCommandRunState> {
@@ -391,13 +402,10 @@ async function readAllRunStates(workspace: string): Promise<AsyncCommandRunState
   return states.filter((state): state is AsyncCommandRunState => state !== null);
 }
 
-async function pruneExpiredRuns(workspace: string): Promise<void> {
-  const now = Date.now();
-  for (const state of await readAllRunStates(workspace)) {
-    if (isTerminal(state.status) && state.finishedAt && now - Date.parse(state.finishedAt) > retentionMs) {
-      await rm(getRunDir(workspace, state.runId), { recursive: true, force: true });
-    }
-  }
+async function pruneExpiredRuns(_workspace:string):Promise<void>{
+  // No current terminal state proves descendant-tree termination. Preserve
+  // all recovery journals, including old successful records, until reviewed
+  // containment and retention policy are available.
 }
 
 type NormalizedDedupe = {
@@ -455,6 +463,7 @@ async function resolveDedupeLease(workspace: string, dedupe: NormalizedDedupe): 
     if(observed==="alive"&&Date.now()<Date.parse(state.deadlineAt))return {state,decision:"reused_running",leaseRecovered:false};
     throw new Error("ASYNC_COMMAND_RECOVERY_REQUIRED");
   }
+  if(state.processExitObserved!==true||state.outputPersistenceVerified!==true)throw new Error("ASYNC_COMMAND_RECOVERY_REQUIRED");
   if(state.status==="succeeded"&&state.exitCode===0&&dedupe.reuseSuccessful&&state.finishedAt&&Date.now()-Date.parse(state.finishedAt)<=dedupe.recentResultTtlMs)
     return {state,decision:"reused_recent_result",leaseRecovered:false};
   // Only a known ordinary exit can retain the historical re-request contract.
@@ -467,7 +476,7 @@ async function resolveDedupeLease(workspace: string, dedupe: NormalizedDedupe): 
 
 async function readDedupeLease(leasePath:string):Promise<DedupeLease|null>{
   let raw:string;
-  try{raw=await readFile(leasePath,"utf8");}
+  try{raw=(await readRunFile(leasePath,4194304)).toString("utf8");}
   catch(e){if((e as NodeJS.ErrnoException).code==="ENOENT")return null;throw e;}
   let parsed:DedupeLease;
   try{parsed=JSON.parse(raw);}
@@ -477,7 +486,7 @@ async function readDedupeLease(leasePath:string):Promise<DedupeLease|null>{
 }
 
 async function writeDedupeLease(dedupe: NormalizedDedupe, state: AsyncCommandRunState): Promise<void> {
-  await mkdir(path.dirname(dedupe.leasePath), { recursive: true });
+  await ensureRunDirectory(path.dirname(dedupe.leasePath));
   const now = new Date().toISOString();
   const lease: DedupeLease = {
     schemaVersion: 1,
@@ -494,7 +503,7 @@ async function writeDedupeLease(dedupe: NormalizedDedupe, state: AsyncCommandRun
 
 async function acquireDedupeStartLock(workspace: string, dedupe: NormalizedDedupe): Promise<{ release: () => Promise<void>; state?: never; decision?: never; leaseRecovered?: never } | { release?: never; state: AsyncCommandRunState; decision: DedupeDecision; leaseRecovered: boolean }> {
   const lockPath=dedupe.leasePath+".lock";
-  await mkdir(path.dirname(lockPath),{recursive:true});
+  await ensureRunDirectory(path.dirname(lockPath));
   for(let attempt=0;attempt<25;attempt++){
     const existing=await resolveDedupeLease(workspace,dedupe);
     if(existing.state)return {state:existing.state,decision:existing.decision??"reused_running",leaseRecovered:existing.leaseRecovered};
@@ -527,10 +536,7 @@ async function delay(ms: number): Promise<void> {
 }
 
 async function atomicWriteText(filePath:string,content:string):Promise<void>{
-  const tempPath=filePath+"."+process.pid+"."+randomUUID()+".tmp";
-  await writeFile(tempPath,content,{encoding:"utf8",flag:"wx",mode:0o600});
-  try{await rename(tempPath,filePath);}
-  catch(error){await unlink(tempPath).catch(()=>undefined);throw error;}
+  await atomicRunWrite(filePath,content);
 }
 
 async function readJsonWithRetry<T>(filePath: string): Promise<T | null> {
@@ -543,9 +549,14 @@ async function readJsonWithRetry<T>(filePath: string): Promise<T | null> {
       return null;
     }
     try {
-      return JSON.parse(await readFile(filePath, "utf8")) as T;
+      return JSON.parse((await readRunFile(filePath,4194304)).toString("utf8")) as T;
     } catch (error) {
-      if (!(error instanceof SyntaxError) || attempt === 4) {
+      // Atomic rename can replace a state inode between open and lstat.
+      // Retry only by opening and revalidating the complete record again.
+      const transient = error instanceof SyntaxError ||
+        (error instanceof Error && ["ASYNC_FILE_CUSTODY","ASYNC_RECORD_DRIFT"].includes(error.message)) ||
+        (error as NodeJS.ErrnoException).code === "ENOENT";
+      if (!transient || attempt === 4) {
         throw error;
       }
       await delay(10);
@@ -555,24 +566,32 @@ async function readJsonWithRetry<T>(filePath: string): Promise<T | null> {
 }
 
 async function captureBoundedOutput(stream:NodeJS.ReadableStream|null,outputPath:string,state:AsyncCommandRunState,channel:"stdout"|"stderr"):Promise<boolean>{
-  if(!stream)return true;
   const byteKey=channel==="stdout"?"stdoutBytes":"stderrBytes";
   const truncatedKey=channel==="stdout"?"stdoutTruncated":"stderrTruncated";
-  let verified=true;
+  let verified=true,fd:Awaited<ReturnType<typeof open>>|undefined;
+  try{fd=await openRunFile(outputPath,constants.O_WRONLY|constants.O_APPEND);}
+  catch{verified=false;}
   try{
-    for await(const chunk of stream){
+    if(stream)for await(const chunk of stream){
       const buffer=Buffer.isBuffer(chunk)?chunk:Buffer.from(chunk);
       const remaining=Math.max(0,maxOutputBytes-state[byteKey]);
       if(buffer.length>remaining)state[truncatedKey]=true;
-      if(verified&&remaining>0){
+      if(verified&&fd&&remaining>0){
         const accepted=buffer.subarray(0,remaining);
-        try{await writeFile(outputPath,accepted,{flag:"a"});state[byteKey]+=accepted.length;}
-        catch{verified=false;}
+        try{
+          const {bytesWritten}=await fd.write(accepted,0,accepted.length,null);
+          if(bytesWritten!==accepted.length)throw new Error("ASYNC_OUTPUT_SHORT_WRITE");
+          state[byteKey]+=bytesWritten;
+        }catch{verified=false;}
       }
-      // Continue draining after truncation or failed output persistence.
     }
-  }catch{return false;}
-  return verified;
+    if(fd&&verified){
+      await fd.sync();await assertRunFile(fd,outputPath);
+      if((await fd.stat()).size!==state[byteKey])verified=false;
+    }
+  }catch{verified=false;}
+  finally{if(fd)try{await fd.close();}catch{verified=false;}}
+  return verified&&!!fd;
 }
 
 async function finalizeRun(state: AsyncCommandRunState, status: TerminalStatus, exitCode: number | null, stopReason: string | null): Promise<void> {
@@ -592,9 +611,12 @@ async function finalizeRun(state: AsyncCommandRunState, status: TerminalStatus, 
   timeoutHandles.delete(state.runId);
 }
 
-function refreshOutputMetadata(state: AsyncCommandRunState): void {
-  state.stdoutBytes = existsSync(state.stdoutPath) ? statSync(state.stdoutPath).size : 0;
-  state.stderrBytes = existsSync(state.stderrPath) ? statSync(state.stderrPath).size : 0;
+function refreshOutputMetadata(state:AsyncCommandRunState):void{
+  for(const [file,key] of [[state.stdoutPath,"stdoutBytes"],[state.stderrPath,"stderrBytes"]] as const){
+    const st=lstatSync(file);
+    if(!st.isFile()||st.nlink!==1||st.size>maxOutputBytes)throw new Error("ASYNC_OUTPUT_CUSTODY");
+    state[key]=st.size;
+  }
 }
 
 function localChild(state:AsyncCommandRunState):ChildProcess|undefined{
@@ -615,11 +637,9 @@ async function recoveredSummary(state:AsyncCommandRunState,forceReview=false):Pr
   return {...summarizeState(state),ok:!review&&state.status==="running",process_identity_status:observation,recovery_required:review,retry_safe:false,termination_confirmed:false,...(review?{stop_reason:"process_recovery_required"}:{})};
 }
 
-async function readOutputChunk(filePath: string, offset: number, limit: number): Promise<{ text: string; offset: number; nextOffset: number; totalBytes: number }> {
-  const content = existsSync(filePath) ? await readFile(filePath) : Buffer.alloc(0);
-  const safeOffset = Math.min(Math.max(0, offset), content.length);
-  const chunk = content.subarray(safeOffset, Math.min(content.length, safeOffset + limit));
-  return { text: sanitizeText(chunk.toString("utf8")), offset: safeOffset, nextOffset: safeOffset + chunk.length, totalBytes: content.length };
+async function readOutputChunk(filePath:string,offset:number,limit:number):Promise<{text:string;offset:number;nextOffset:number;totalBytes:number}>{
+  const out=await readRunOutput(filePath,offset,limit);
+  return {text:sanitizeText(out.bytes.toString("utf8")),offset:out.offset,nextOffset:out.nextOffset,totalBytes:out.totalBytes};
 }
 
 function summarizeState(state: AsyncCommandRunState): Record<string, unknown> {

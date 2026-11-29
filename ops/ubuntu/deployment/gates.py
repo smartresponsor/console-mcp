@@ -214,7 +214,9 @@ def queue_snapshot(engine_root,source_root,*,max_entries=200000,deadline_seconds
   child=queue_open_dir(fd,name)
   try:
    first=queue_stamp(os.fstat(child))
+   membership=entries(child)
    callback(child)
+   if entries(child)!=membership:raise RuntimeError('QUEUE_DIRECTORY_MEMBERSHIP_DRIFT')
    if queue_stamp(os.fstat(child))!=first or queue_stamp(os.stat(name,dir_fd=fd,follow_symlinks=False))!=first:
     raise RuntimeError('QUEUE_DIRECTORY_DRIFT')
   finally:os.close(child)
@@ -274,7 +276,8 @@ def queue_snapshot(engine_root,source_root,*,max_entries=200000,deadline_seconds
  for root,callback in [(engine_root,engine),(source_root,lambda d:source(d,str(source_root)))]:
   fd=queue_open_dir(None,root)
   try:
-   first=queue_stamp(os.fstat(fd));callback(fd)
+   first=queue_stamp(os.fstat(fd));membership=entries(fd);callback(fd)
+   if entries(fd)!=membership:raise RuntimeError('QUEUE_ROOT_MEMBERSHIP_DRIFT')
    if queue_stamp(os.fstat(fd))!=first or queue_stamp(os.stat(root,follow_symlinks=False))!=first:
     raise RuntimeError('QUEUE_ROOT_DRIFT')
   finally:os.close(fd)
