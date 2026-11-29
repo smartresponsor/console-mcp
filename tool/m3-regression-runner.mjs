@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 const root=fileURLToPath(new URL("../",import.meta.url));
 const suites=[
+ ["admin-source-incumbent","/usr/bin/python3",["-I","-B","tool/m3-admin-source-incumbent-regression.py"],"linux"],
  ["release-descriptor-inventory","/usr/bin/python3",["-I","-B","tool/release-descriptor-inventory-regression.py"],"linux"],
  ["git-inspection-ownership",process.execPath,["tool/git-inspection-fail-closed-regression.mjs"]],
  ["git-operation-markers",process.execPath,["tool/git-operation-marker-regression.mjs"]],

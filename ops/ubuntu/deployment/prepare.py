@@ -346,6 +346,28 @@ def prepare(sha, source, deploy, gates):
     print(json.dumps(dict(prepared=True, sourceSHA=sha, rollback=old.name, checkpoint=generation, productionRestarted=False)))
 
 
+def attest_incumbent(reg,deploy,gates):
+    expected=deploy['release'](reg,'rollback')
+    unit='console-mcp.service'
+    pid=reg.get('oldPid')
+    if type(pid) is not int or pid<=0 or gates['show'](unit,'ActiveState')!='active':
+        raise RuntimeError('VALIDATE_INCUMBENT_INACTIVE')
+    if int(gates['show'](unit,'MainPID'))!=pid or current_release(gates)!=expected:
+        raise RuntimeError('VALIDATE_INCUMBENT_IDENTITY_DRIFT')
+    manifest=deploy['verify'](expected)
+    health=gates['rpc'](pid,3334,'read_.system.console.health')
+    if (type(health) is not dict or health.get('ok') is not True or health.get('pid')!=pid
+            or health.get('buildFingerprint')!=manifest.get('buildFingerprint')
+            or not manifest.get('buildFingerprint')
+            or not reg.get('rollbackRegistryFingerprint')
+            or health.get('canonicalRegistryFingerprint')!=reg['rollbackRegistryFingerprint']):
+        raise RuntimeError('VALIDATE_INCUMBENT_HEALTH_DRIFT')
+    if gates['show'](unit,'ActiveState')!='active' or int(gates['show'](unit,'MainPID'))!=pid or current_release(gates)!=expected:
+        raise RuntimeError('VALIDATE_INCUMBENT_OBSERVATION_DRIFT')
+    return {'pid':pid,'release':expected.name,'buildFingerprint':manifest['buildFingerprint'],
+            'registryFingerprint':reg['rollbackRegistryFingerprint']}
+
+
 def validate(sha, deploy, gates):
     check_pending()
     reg = load(B / 'registry.json')
@@ -356,6 +378,7 @@ def validate(sha, deploy, gates):
         if digest(B / name) != expected:
             raise RuntimeError('Administrative controller drift')
     pair=deploy['check_pair_generation'](deploy['release'](reg,'candidate'),reg)
+    incumbent=attest_incumbent(reg,deploy,gates)
     if pair is not None:
         checkpoint_module=runpy.run_path(str(B/'browsing-pair-checkpoint.py'),run_name='pair_checkpoint')
         checkpoint_module['verify_console_config'](B/'checkpoints'/reg['checkpoint'],reg['checkpoint'],reg['checkpointManifestSha256'],SYSTEM/'console-mcp.service',SYSTEM/'console-mcp.service.d',Path('/etc/console-mcp/console-mcp.env'))
@@ -383,7 +406,7 @@ def validate(sha, deploy, gates):
             if role == 'rollback' and health['canonicalRegistryFingerprint'] != reg['rollbackRegistryFingerprint']:
                 raise RuntimeError('Rollback registry differs from current production')
             gates['verify_browser_snapshot'](reg)
-            proof = dict(passed=True, at=time.time(), registryFingerprint=health['canonicalRegistryFingerprint'],
+            proof = dict(passed=True, at=time.time(), checkpoint=reg['checkpoint'], incumbent=incumbent, registryFingerprint=health['canonicalRegistryFingerprint'],
                          buildFingerprint=health['buildFingerprint'], pid=pid, sourceSHA=sha, **{role:reg[role]})
             if pair is not None:
                 proof['browsingPair']=pair
@@ -400,8 +423,8 @@ def validate(sha, deploy, gates):
     if guarded is not None:
         checked,selected=verify_guarded_inputs(reg,B,deploy,guarded[0])
         if checked!=reg or selected!=selected_rollback:raise RuntimeError('GUARDED_VALIDATE_POST_DRIFT')
-    if int(gates['show']('console-mcp.service', 'MainPID')) != reg['oldPid']:
-        raise RuntimeError('Production PID changed during isolated validation')
+    if attest_incumbent(reg,deploy,gates)!=incumbent:
+        raise RuntimeError('VALIDATE_INCUMBENT_POST_DRIFT')
     print(json.dumps(dict(validated=True, sourceSHA=sha, productionRestarted=False)))
 
 
