@@ -23,5 +23,13 @@ try {
  Write-Output 'M3_CHILD_ENVIRONMENT_MOCK_PASS'
 }finally{
  $env:CONSOLE_MCP_BEARER_TOKEN=$previous
- Remove-Item -LiteralPath $d -Recurse -Force
+ $item=Get-Item -LiteralPath $d -Force
+ if(-not $item.PSIsContainer -or ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)){throw 'FIXTURE_DIRECTORY_IDENTITY_UNSAFE'}
+ $allowed=@('pid','log','log.err')
+ $entries=@(Get-ChildItem -LiteralPath $d -Force)
+ foreach($entry in $entries){
+  if($entry.PSIsContainer -or ($entry.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -or $entry.Name -notin $allowed){throw 'FIXTURE_CLEANUP_UNEXPECTED_MEMBER'}
+ }
+ foreach($entry in $entries){[System.IO.File]::Delete((Join-Path $d $entry.Name))}
+ [System.IO.Directory]::Delete($d,$false)
 }
