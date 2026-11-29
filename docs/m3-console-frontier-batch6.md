@@ -1,0 +1,6 @@
+# M3 Console frontier batch 6
+
+- faf4c567: Explicitly archive the standalone legacy broad filesystem auditor, retaining its source in historical ancestry. Current configured-root preservation collector projects Git metadata privately, enumerates registered worktrees, preserves reflog object reachability and bounded fingerprints without restoring raw log/marker exports or unrestricted external traversal. This is a narrower superseding design, not full standalone discovery or byte-for-byte reflog export equivalence. Preserve independent owner admission.
+- f8f4a129 and fb2687d7: identical historical trees; current locked package versions exceed the historical remediation versions and npm audit capability and shell-free invocation remain present. Broader ancestry (19/22 outstanding commits) is not closed by dependency version comparison.
+
+Exact lock version parity (99 installed packages) and private preservation regressions (8 + 11 tests) passed. No actual owner repository discovery or production preservation broker invocation. A fresh public npm registry result is a separate security gate; current version parity is not a zero-CVE attestation. No dependency changes, root operations, production activation or persistent trust mutation.
