@@ -183,5 +183,60 @@ class PolicySnapshotRegression(unittest.TestCase):
                     broker._policy_snapshot_at(p,os.geteuid())
             self.assertEqual(swapped,[True])
 
+    def test_native_crash_recovery_preserves_terminal_outcome_and_denies_replay(self):
+        import multiprocessing
+        import signal
+        import stat
+        with tempfile.TemporaryDirectory(prefix="m3-broker-crash-") as folder:
+            root=Path(folder)
+            runs=root/"runs";transactions=root/"transactions"
+            runs.mkdir(mode=0o700);transactions.mkdir(mode=0o700)
+            sha="a"*40
+            def private_protected(path):
+                path=Path(path)
+                path.relative_to(root)
+                meta=path.lstat()
+                if stat.S_ISLNK(meta.st_mode) or meta.st_uid!=os.geteuid() or meta.st_mode&0o077:
+                    raise RuntimeError("FIXTURE_CUSTODY")
+            def persist_and_die():
+                broker.record("b"*32,{"runId":"b"*32,"operation":"prepare","sha":sha,"state":"running"})
+                broker.write_transaction("c"*32,{"schemaVersion":1,"transactionId":"c"*32,
+                    "operation":"activate","sha":sha,"state":"activate_running","evidence":{"validate":{"ok":True}}})
+                broker.write_transaction("d"*32,{"schemaVersion":1,"transactionId":"d"*32,
+                    "operation":"activate","sha":sha,"state":"activated","evidence":{"activate":{
+                        "ok":True,"pairedDisposition":"activated","journalPhase":"committed",
+                        "authorizationAfterDispatch":{"status":"lease_expired","automaticRetryAllowed":False}}}})
+                os.kill(os.getpid(),signal.SIGKILL)
+            with patch.object(broker,"RUNS",runs),patch.object(broker,"TRANSACTIONS",transactions),patch.object(broker,"protected",private_protected):
+                child=multiprocessing.get_context("fork").Process(target=persist_and_die)
+                child.start()
+                try:
+                    child.join(15)
+                    self.assertFalse(child.is_alive())
+                    self.assertEqual(child.exitcode,-signal.SIGKILL)
+                finally:
+                    if child.is_alive():
+                        child.kill();child.join(5)
+                terminal=transactions/("d"*32+".json");before=terminal.read_bytes()
+                broker.recover_interrupted()
+                run=broker.read_record("b"*32)["run"]
+                tx=broker.read_transaction("c"*32)["transaction"]
+                self.assertEqual(run["state"],"interrupted")
+                self.assertEqual(run["result"]["status"],"RELEASE_OPERATION_INTERRUPTED_REVIEW_REQUIRED")
+                self.assertEqual(tx["state"],"review_required")
+                self.assertEqual(tx["operation"],"activate")
+                self.assertEqual(tx["evidence"],{"validate":{"ok":True}})
+                self.assertEqual(terminal.read_bytes(),before)
+                config=broker.PolicySnapshot({"schemaVersion":1,"authorizedSha":sha,"enabledOperations":["activate","rollback"]},"f"*64)
+                with patch.object(broker,"policy",return_value=config),patch.object(broker,"execute_operation") as execute:
+                    for op in ("activate","rollback"):
+                        denial=broker.handle_transaction({"version":2,"operation":op,"transactionId":"c"*32,"confirmed":True})
+                        self.assertEqual(denial["status"],"RELEASE_TRANSACTION_PHASE_MISMATCH")
+                    execute.assert_not_called()
+                before_recovered=(transactions/("c"*32+".json")).read_bytes()
+                broker.recover_interrupted()
+                self.assertEqual((transactions/("c"*32+".json")).read_bytes(),before_recovered)
+                self.assertEqual(terminal.read_bytes(),before)
+
 if __name__ == "__main__":
     unittest.main()
