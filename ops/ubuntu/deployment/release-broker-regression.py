@@ -90,6 +90,11 @@ with tempfile.TemporaryDirectory(prefix="cmcp-release-broker-") as temporary:
             assert mod.deployment_binding(candidate)["deploymentGeneration"] == (
                 "20261108T050000Z-" + format(planned["generation"], "032x")
             )
+        if operation=="prepare":
+            binding=mod.deployment_binding(candidate)
+            receipt=dict(prepared=True,sourceSHA=candidate,rollback=binding['rollbackIdentity'],
+                         checkpoint=binding['deploymentGeneration'],productionRestarted=False)
+            return {"ok":True,"status":"RELEASE_CONTROLLER_COMPLETED","exitCode":0,"output":json.dumps(receipt)}
         return {"ok": True, "status": "FAKE_" + operation.upper()}
     def wait_for_state(transaction_id, expected):
         for _ in range(100):
@@ -110,6 +115,40 @@ with tempfile.TemporaryDirectory(prefix="cmcp-release-broker-") as temporary:
                        "confirmed": True})["status"] == "RELEASE_TRANSACTION_PHASE_MISMATCH"
     assert mod.handle({"version": 2, "operation": "validate", "transactionId": "f" * 32,
                        "confirmed": True})["status"] == "RELEASE_TRANSACTION_NOT_FOUND"
+    # Root ownership is fixture-substituted, not the receipt semantics.
+    import copy
+    original=copy.deepcopy(transaction["transaction"])
+    before=len(transaction_calls)
+    for change in ("wrong-sha","wrong-checkpoint","wrong-rollback","restarted","duplicate","nonfinite","bad-exit","bad-status","missing-output","bool-exit"):
+        changed=copy.deepcopy(original)
+        ev=changed["evidence"]["prepare"];payload=json.loads(ev["output"])
+        if change=="wrong-sha":payload["sourceSHA"]="b"*40
+        elif change=="wrong-checkpoint":payload["checkpoint"]="wrong"
+        elif change=="wrong-rollback":payload["rollback"]="wrong"
+        elif change=="restarted":payload["productionRestarted"]=True
+        ev["output"]=json.dumps(payload)
+        if change=="duplicate":ev["output"]='{"prepared":true,"prepared":true}'
+        elif change=="nonfinite":ev["output"]=ev["output"][:-1]+',"extra":NaN}'
+        elif change=="bad-exit":ev["exitCode"]=1
+        elif change=="bad-status":ev["status"]="FAKE"
+        elif change=="missing-output":del ev["output"]
+        elif change=="bool-exit":ev["exitCode"]=False
+        mod.write_transaction(transaction_id,changed)
+        denied=mod.handle({"version":2,"operation":"validate","transactionId":transaction_id,"confirmed":True})
+        assert denied["status"]=="RELEASE_TRANSACTION_PREPARE_RECEIPT_INVALID",(change,denied)
+        assert len(transaction_calls)==before
+    mod.write_transaction(transaction_id,original)
+    # Actual durable transaction read denies aliases, malformed and oversized JSON.
+    path=mod.TRANSACTIONS/(transaction_id+".json")
+    alias=root/"tx-alias"
+    mod.os.link(path,alias)
+    assert mod.read_transaction(transaction_id)["status"]=="RELEASE_TRANSACTION_EVIDENCE_INVALID"
+    alias.unlink()
+    path.write_text('{"schemaVersion":1,"schemaVersion":1}')
+    assert mod.read_transaction(transaction_id)["status"]=="RELEASE_TRANSACTION_EVIDENCE_INVALID"
+    path.write_bytes(b'x'*(1024*1024+1))
+    assert mod.read_transaction(transaction_id)["status"]=="RELEASE_TRANSACTION_EVIDENCE_INVALID"
+    mod.write_transaction(transaction_id,original)
     validated = mod.handle({"version": 2, "operation": "validate", "transactionId": transaction_id,
                             "confirmed": True})
     assert validated["status"] == "RELEASE_TRANSACTION_ACCEPTED", validated
@@ -117,6 +156,18 @@ with tempfile.TemporaryDirectory(prefix="cmcp-release-broker-") as temporary:
     assert transaction["transaction"]["evidence"]["validate"]["ok"] is True, transaction
     assert mod.handle({"version": 2, "operation": "activate", "transactionId": transaction_id})["status"] == "RELEASE_EXPLICIT_CONFIRMATION_REQUIRED"
 
+    # Validation admission already occurred, but a changed durable prepare
+    # receipt before the worker obtains its lock must not reach the controller.
+    changed=copy.deepcopy(original);changed.update(state="validate_running",operation="validate")
+    changed["evidence"]["prepare"]["output"]="{}"
+    mod.write_transaction(transaction_id,changed)
+    assert mod.BUSY.acquire(timeout=3)
+    before=len(transaction_calls)
+    mod.transaction_worker(transaction_id,"validate",sha,mod.policy())
+    denied=mod.read_transaction(transaction_id)["transaction"]
+    assert denied["state"]=="review_required" and denied["evidence"]["validate"]["dispatchAttempted"] is False
+    assert len(transaction_calls)==before
+    mod.write_transaction(transaction_id,transaction["transaction"])
     # A newer preparation for the same SHA supersedes the old deployment generation.
     set_deployment(sha, 2, "newer-rollback")
     calls_before_stale_activation = len(transaction_calls)

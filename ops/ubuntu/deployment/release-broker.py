@@ -497,13 +497,14 @@ def read_transaction(transaction_id):
         protected(TRANSACTIONS)
         target = TRANSACTIONS / (transaction_id + ".json")
         protected(target)
-        transaction = json.loads(target.read_text())
-        if transaction.get("schemaVersion") != 1 or transaction.get("transactionId") != transaction_id:
+        transaction = exact_json(stable_member(target, limit=1024*1024))
+        if (type(transaction) is not dict or type(transaction.get("schemaVersion")) is not int
+                or transaction["schemaVersion"] != 1 or transaction.get("transactionId") != transaction_id):
             raise RuntimeError("RELEASE_TRANSACTION_EVIDENCE_INVALID")
         return {"ok": True, "status": "RELEASE_TRANSACTION_STATUS", "transaction": transaction}
     except FileNotFoundError:
         return {"ok": False, "status": "RELEASE_TRANSACTION_NOT_FOUND"}
-    except (ValueError, RuntimeError):
+    except (OSError, ValueError, RuntimeError):
         return {"ok": False, "status": "RELEASE_TRANSACTION_EVIDENCE_INVALID"}
 
 
@@ -514,7 +515,8 @@ def exact_json(raw):
             if k in result:raise ValueError('RELEASE_DUPLICATE_JSON')
             result[k]=v
         return result
-    return json.loads(raw,object_pairs_hook=unique)
+    def reject_constant(_):raise ValueError('RELEASE_NONFINITE_JSON')
+    return json.loads(raw,object_pairs_hook=unique,parse_constant=reject_constant)
 
 def stable_member(path,limit=32*1024*1024):
     protected(path)
@@ -613,6 +615,36 @@ def deployment_binding(sha):
         if stable_member(registry_path)!=registry_raw:raise RuntimeError('RELEASE_GUARDED_REGISTRY_DRIFT')
     return binding
 
+
+def exact_prepare_receipt(evidence, binding, sha):
+    """Authenticate the controller's claimed prepare result against the binding.
+
+    A successful exit alone is not a prepared-generation receipt.
+    This does not grant policy authority or establish continuous live custody.
+    """
+    if (type(evidence) is not dict or type(binding) is not dict
+            or evidence.get('ok') is not True
+            or type(evidence.get('exitCode')) is not int or evidence['exitCode']!=0
+            or evidence.get('status')!='RELEASE_CONTROLLER_COMPLETED'):
+        return False
+    output=evidence.get('output')
+    if not isinstance(output,str) or len(output)>8192:return False
+    try:result=exact_json(output)
+    except (ValueError,TypeError,RecursionError):return False
+    return (type(result) is dict and result.get('prepared') is True
+            and result.get('productionRestarted') is False
+            and binding.get('candidate')==binding.get('sourceSHA')==sha
+            and result.get('sourceSHA')==sha
+            and isinstance(binding.get('rollbackIdentity'),str)
+            and result.get('rollback')==binding['rollbackIdentity']
+            and isinstance(binding.get('deploymentGeneration'),str)
+            and binding['deploymentGeneration']==binding.get('rollbackCheckpoint')
+            and result.get('checkpoint')==binding['deploymentGeneration'])
+
+def prepare_evidence_matches(transaction, sha):
+    evidence=transaction.get('evidence')
+    return (type(evidence) is dict and transaction.get('sha')==sha
+            and exact_prepare_receipt(evidence.get('prepare'),transaction.get('deploymentBinding'),sha))
 
 def transaction_generation_matches(transaction, sha):
     expected = transaction.get("deploymentBinding")
@@ -749,6 +781,8 @@ def transaction_worker(transaction_id, operation, sha, config):
             denied = dispatch_policy_failure(config, operation, sha)
             if denied:
                 result = {"ok": False, "status": denied, "pairedDisposition": "review_required", "dispatchAttempted": False}
+            elif operation=="validate" and not prepare_evidence_matches(transaction,sha):
+                result={"ok":False,"status":"RELEASE_TRANSACTION_PREPARE_RECEIPT_INVALID","dispatchAttempted":False,"pairedDisposition":"review_required","automaticRetryAllowed":False}
             elif operation != "prepare" and not transaction_generation_matches(transaction, sha):
                 result = {"ok": False, "status": "RELEASE_TRANSACTION_SUPERSEDED"}
             else:
@@ -763,6 +797,9 @@ def transaction_worker(transaction_id, operation, sha, config):
                 if result.get("ok") and operation == "prepare":
                     try:
                         transaction["deploymentBinding"] = deployment_binding(sha)
+                        if not exact_prepare_receipt(result,transaction["deploymentBinding"],sha):
+                            result=dict(result,ok=False,status="RELEASE_TRANSACTION_PREPARE_RECEIPT_INVALID",
+                                        controllerStatus=result.get("status"),pairedDisposition="review_required")
                     except (FileNotFoundError, ValueError, RuntimeError) as error:
                         result = {"ok": False, "status": "RELEASE_TRANSACTION_GENERATION_EVIDENCE_MISSING",
                                   "errorType": type(error).__name__}
@@ -836,6 +873,8 @@ def handle_transaction(request):
             return {"ok": False, "status": "RELEASE_TRANSACTION_EVIDENCE_MISSING", "requiredEvidence": required}
         if operation != "rollback" and evidence[required].get("ok") is not True:
             return {"ok": False, "status": "RELEASE_TRANSACTION_EVIDENCE_INVALID", "requiredEvidence": required}
+        if operation=="validate" and (transaction.get("operation")!="prepare" or not prepare_evidence_matches(transaction,sha)):
+            return {"ok":False,"status":"RELEASE_TRANSACTION_PREPARE_RECEIPT_INVALID","transactionId":transaction_id}
         if not transaction_generation_matches(transaction, sha):
             return {"ok": False, "status": "RELEASE_TRANSACTION_SUPERSEDED", "transactionId": transaction_id}
     lease_failure = authorization_lease_failure(config)
