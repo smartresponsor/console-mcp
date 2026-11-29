@@ -35,8 +35,18 @@ try{
  const bad={...input("setTimeout(()=>{},400);","post-spawn-fault"),dedupe:{operationKey:"post-spawn",repositoryFingerprint:"fixture"}};
  await assert.rejects(()=>startAsyncCommandRun(bad),/ASYNC_COMMAND_START_OUTCOME_UNKNOWN/);
  const count=children.length;
+ const leaseRoot=path.join(root,".console-mcp","command-run-lease");
+ const leases=(await readdir(leaseRoot)).filter(n=>n.endsWith(".json"));
+ assert.equal(leases.length,1);
+ const lease=JSON.parse(await readFile(path.join(leaseRoot,leases[0]),"utf8"));
+ const statePath=path.join(root,".console-mcp","command-run",lease.runId,"state.json");
+ const state=JSON.parse(await readFile(statePath,"utf8"));
+ assert.equal(state.dispatchPhase,"recovery_required");
+ assert.ok(state.pid>0);
  await assert.rejects(()=>startAsyncCommandRun(bad),/ASYNC_COMMAND_RECOVERY_REQUIRED/);
  assert.equal(children.length,count,"no duplicate dispatch after publication fault");
+ assert.deepEqual(JSON.parse(await readFile(statePath,"utf8")),state,"uncertain journal unchanged");
+ assert.ok((await readdir(leaseRoot)).includes(leases[0]+".lock"),"dedupe lock retained");
  assert.equal(JSON.parse(await readFile(slotPath,"utf8")).lease_id,"fixture-replaced");
  const blocked=await startAsyncCommandRun(input("process.exit(0)","capacity-hold"));assert.equal(blocked.starts_process,false);
  await delay(700);

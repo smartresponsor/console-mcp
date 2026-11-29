@@ -143,9 +143,12 @@ try {
 
   const tools = await client.listTools();
 
+  assert(isAdmissionDenied(new Error('Streamable HTTP error: Error POSTing to endpoint: {"jsonrpc":"2.0","error":{"code":-32003,"message":"Insufficient OAuth scope or tool admission."},"id":2}')), "typed admission denial recognized");
+  assert(!isAdmissionDenied(new Error('Streamable HTTP error: Error POSTing to endpoint: {"jsonrpc":"2.0","error":{"code":-32603,"message":"Insufficient OAuth scope or tool admission."},"id":2}')), "unrelated internal error is not admission denial");
+  assert(!isAdmissionDenied(new Error("connection reset")), "network failure is not admission denial");
   const forbidden = await client.callTool({ name: "read_.system.console.describe", arguments: {} }).then(
     (result) => ({ denied: result.isError === true || /not found|unknown tool|not registered/i.test(JSON.stringify(result)), response: JSON.stringify(result).slice(0,1000) }),
-    (error) => ({ denied: /not found|unknown tool|not registered/i.test(String(error)), error: String(error).slice(0,600) }),
+    (error) => ({ denied: isAdmissionDenied(error), error: String(error).slice(0,600) }),
   );
   assert(forbidden.denied, `non-transport tool denied: ${JSON.stringify(forbidden)}`);
 
@@ -193,7 +196,7 @@ try {
   assert(JSON.stringify(releaseTools.tools.map((tool) => tool.name).sort()) === JSON.stringify(releaseExpected), "release facade exact five tools");
   const forbiddenRelease = await releaseClient.callTool({ name: "read_.system.console.describe", arguments: {} }).then(
     (result) => result.isError === true || /not found|unknown tool|not registered/i.test(JSON.stringify(result)),
-    (error) => /not found|unknown tool|not registered/i.test(String(error)),
+    (error) => isAdmissionDenied(error),
   );
   assert(forbiddenRelease, "release facade denies unrelated tools/call");
   await releaseTransport.close();
@@ -225,7 +228,7 @@ try {
   assert(repoTools.tools.find((tool) => tool.name === "read_.repo.git.worktree.list")?._meta?.securitySchemes?.[0]?.scopes?.includes("console:read"), "canonical read tool metadata retained; facade endpoint separately enforces write scope");
   const forbiddenRepo = await repoClient.callTool({ name: "read_.system.console.describe", arguments: {} }).then(
     (result) => result.isError === true || /not found|unknown tool|not registered/i.test(JSON.stringify(result)),
-    (error) => /not found|unknown tool|not registered/i.test(String(error)),
+    (error) => isAdmissionDenied(error),
   );
   assert(forbiddenRepo, "non-repo tool denied");
   await repoTransport.close();
@@ -321,7 +324,7 @@ try {
           await c.connect(t);
           const listed = await c.listTools();
           assert(!listed.tools.some(tool => OWNER_REPO_FACADE_TOOL_NAMES.includes(tool.name)), "owner capabilities absent from " + route);
-          const denied = await c.callTool({name:"write.repo.workspace.create",arguments:{repositoryName:"must-not-run",initializeGit:true}}).then(r=>r.isError === true || /not found|unknown tool|not registered/i.test(JSON.stringify(r)),e=>/not found|unknown tool|not registered/i.test(String(e)));
+          const denied = await c.callTool({name:"write.repo.workspace.create",arguments:{repositoryName:"must-not-run",initializeGit:true}}).then(r=>r.isError === true || /not found|unknown tool|not registered/i.test(JSON.stringify(r)),e=>isAdmissionDenied(e));
           assert(denied,"owner capability call denied on " + route);
         } finally { await t.close(); await c.close?.(); }
       }
@@ -350,6 +353,22 @@ try {
     await once(server, "exit").catch(() => undefined);
   }
   await rm(transcriptDir, { recursive: true, force: true });
+}
+
+function isAdmissionDenied(error) {
+  const text = String(error);
+  const prefix = "Error POSTing to endpoint: ";
+  const start = text.indexOf(prefix);
+  if (start < 0) return /not found|unknown tool|not registered/i.test(text);
+  try {
+    const body = JSON.parse(text.slice(start + prefix.length));
+    return body.jsonrpc === "2.0" && body.error?.code === -32003
+      && body.error?.message === "Insufficient OAuth scope or tool admission."
+      && (typeof body.id === "number" || typeof body.id === "string")
+      && !("result" in body);
+  } catch {
+    return false;
+  }
 }
 
 function assert(condition, label) {

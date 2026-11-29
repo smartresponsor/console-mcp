@@ -457,6 +457,10 @@ async function resolveDedupeLease(workspace: string, dedupe: NormalizedDedupe): 
   if(lease.operationHash!==dedupe.operationHash||lease.workspacePath!==workspace||lease.repositoryFingerprint!==dedupe.repositoryFingerprint)throw new Error("ASYNC_COMMAND_RECOVERY_REQUIRED");
   const state=await readRunState(workspace,lease.runId);
   if(!state||state.workspacePath!==workspace)throw new Error("ASYNC_COMMAND_RECOVERY_REQUIRED");
+  // A live PID is not a successful dispatch publication. An uncertain
+  // start must never be reused as a positively admitted running operation.
+  if(state.dispatchPhase==="prepared"||state.dispatchPhase==="recovery_required")
+    throw new Error("ASYNC_COMMAND_RECOVERY_REQUIRED");
   if(!isTerminal(state.status)){
     if(localChild(state))return {state,decision:"reused_running",leaseRecovered:false};
     const observed=await observeProcessIdentity(state.pid,state.processIdentity);
