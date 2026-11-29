@@ -29,8 +29,19 @@ const cancelStarted=performance.now();
 controller.abort();
 assert.equal((await held).status,"SERIAL_CANCELLED");
 assert.ok(performance.now()-cancelStarted<150,"cancellation must settle promptly even with blocked iterator");
+assert.equal((await inspectVirtualSerial(req,fixture)).status,"SERIAL_DEVICE_BUSY","cancel must not release unsettled iterator");
 release();
-assert.equal((await inspectVirtualSerial(req,fixture)).ok,true);
+const waitFree=async()=>{
+  const end=performance.now()+1000;
+  while(performance.now()<end){
+    const result=await inspectVirtualSerial(req,fixture);
+    if(result.ok)return;
+    assert.equal(result.status,"SERIAL_DEVICE_BUSY");
+    await new Promise(r=>setTimeout(r,10));
+  }
+  assert.fail("fixture did not release after actual teardown");
+};
+await waitFree();
 const timeoutStarted=performance.now();
 const deadline=await inspectVirtualSerial(req,()=>Readable.from((async function*(){
   await new Promise(resolve=>setTimeout(resolve,250));
@@ -38,5 +49,27 @@ const deadline=await inspectVirtualSerial(req,()=>Readable.from((async function*
 })()),{timeoutMs:5});
 assert.equal(deadline.status,"SERIAL_TIMEOUT");
 assert.ok(performance.now()-timeoutStarted<150,"timeout must settle before blocked iterator finishes");
-assert.equal((await inspectVirtualSerial(req,fixture)).ok,true);
-console.log("NETWORK_VIRTUAL_SERIAL_ACCEPTANCE_PASS");
+assert.equal((await inspectVirtualSerial(req,fixture)).status,"SERIAL_DEVICE_BUSY","timeout must retain ownership");
+await waitFree();
+let closeDone;
+const slowClose=()=>new Readable({
+  read(){this.push("ready");this.push(null);},
+  destroy(_error,callback){closeDone=()=>callback(null);}
+});
+const closePending=await inspectVirtualSerial(req,slowClose,{timeoutMs:25});
+assert.equal(closePending.status,"SERIAL_TIMEOUT","no successful output without teardown");
+assert.equal(typeof closeDone,"function");
+assert.equal((await inspectVirtualSerial(req,fixture)).status,"SERIAL_DEVICE_BUSY");
+closeDone();
+await waitFree();
+// No callback: bounded caller response, permanent quarantine of this
+// in-process fixture identity. A restart is not automatic recovery.
+const neverCloses=()=>new Readable({
+ read(){this.push("ready");this.push(null);},
+ destroy(_error,_callback){}
+});
+const started=performance.now();
+assert.equal((await inspectVirtualSerial(req,neverCloses,{timeoutMs:25})).status,"SERIAL_TIMEOUT");
+assert.ok(performance.now()-started<500);
+assert.equal((await inspectVirtualSerial(req,fixture)).status,"SERIAL_DEVICE_BUSY");
+console.log("NETWORK_VIRTUAL_SERIAL_ACCEPTANCE_PASS retained lease until actual iterator/close completion");
