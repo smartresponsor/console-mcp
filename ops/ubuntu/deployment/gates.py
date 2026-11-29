@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-import calendar,hashlib,json,os,pathlib,re,socket,subprocess,sys,time,urllib.request,runpy
+import calendar,hashlib,json,os,pathlib,re,socket,subprocess,sys,time,urllib.request,runpy,stat,math
 STORE_SELECTOR = runpy.run_path(str(pathlib.Path(__file__).with_name('release-store-selector.py')))['store']
 B=pathlib.Path('/opt/console-mcp-deploy');L=pathlib.Path('/home/alex/smartresponse/mcp/console-mcp')
 def show(unit,prop):return subprocess.check_output(['/usr/bin/systemctl','show',unit,'--value','-p',prop],text=True).strip()
@@ -159,6 +159,81 @@ def verify_browser_snapshot(reg):
  assert len(actual['windows'])==reg['expectedWindowCount'],'native window baseline count changed'
  assert sum(sum(t[1]=='page' for t in c['targets']) for c in actual['cdp'].values())==reg['expectedPageCount'],'page baseline count changed'
  return actual
+def process_identity(pid):
+ if type(pid) is not int or pid<=0:raise RuntimeError('INCUMBENT_PROCESS_INVALID')
+ def sample():
+  boot=pathlib.Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+  raw=pathlib.Path(f'/proc/{pid}/stat').read_text()
+  fields=raw[raw.rfind(')')+2:].split()
+  if not re.fullmatch('[a-f0-9-]{36}',boot) or len(fields)<20 or fields[0] in ('Z','X','x') or not fields[19].isdigit() or int(fields[19])<=0:
+   raise RuntimeError('INCUMBENT_PROCESS_INVALID')
+  return {'bootId':boot,'startTicks':fields[19]}
+ first=sample()
+ if first!=sample():raise RuntimeError('INCUMBENT_PROCESS_DRIFT')
+ return first
+
+def proof_digest(value):
+ return hashlib.sha256(json.dumps(value,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
+
+def sandbox_record(role):
+ if role not in ('candidate','rollback'):raise RuntimeError('SANDBOX_ROLE')
+ name='sandbox-result.json' if role=='candidate' else 'rollback-sandbox-result.json'
+ base=os.open(B,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+ try:
+  root=os.fstat(base)
+  if root.st_uid!=0 or root.st_mode&0o022:raise RuntimeError('SANDBOX_ROOT_CUSTODY')
+  before=os.stat(name,dir_fd=base,follow_symlinks=False)
+  if not stat.S_ISREG(before.st_mode) or before.st_uid!=0 or before.st_nlink!=1 or stat.S_IMODE(before.st_mode)!=0o600 or not 0<before.st_size<=1048576:raise RuntimeError('SANDBOX_MEMBER_CUSTODY')
+  stamp=lambda s:(s.st_dev,s.st_ino,s.st_mode,s.st_uid,s.st_gid,s.st_nlink,s.st_size,s.st_mtime_ns,s.st_ctime_ns)
+  fd=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=base)
+  with os.fdopen(fd,'rb') as f:
+   if stamp(os.fstat(f.fileno()))!=stamp(before):raise RuntimeError('SANDBOX_MEMBER_DRIFT')
+   raw=f.read(1048577)
+   if len(raw)!=before.st_size or stamp(os.fstat(f.fileno()))!=stamp(before) or stamp(os.stat(name,dir_fd=base,follow_symlinks=False))!=stamp(before):raise RuntimeError('SANDBOX_MEMBER_DRIFT')
+  def unique(pairs):
+   result={}
+   for k,v in pairs:
+    if k in result:raise ValueError('SANDBOX_DUPLICATE_JSON')
+    result[k]=v
+   return result
+  def invalid(_):raise ValueError('SANDBOX_NONFINITE_JSON')
+  value=json.loads(raw,object_pairs_hook=unique,parse_constant=invalid)
+  if type(value) is not dict:raise RuntimeError('SANDBOX_SCHEMA')
+  return value
+ finally:os.close(base)
+
+def verify_sandbox_set(reg,incumbent,manifests,candidate,rollback,now):
+ def require(ok,reason):
+  if not ok:raise RuntimeError(reason)
+ require(type(candidate) is dict and type(rollback) is dict,'SANDBOX_SCHEMA')
+ require(type(incumbent) is dict and incumbent.get('pid')==reg['oldPid'] and incumbent.get('release')==reg['rollback'] and incumbent.get('registryFingerprint')==reg['rollbackRegistryFingerprint'],'SANDBOX_INCUMBENT')
+ identity=incumbent.get('processIdentity')
+ require(type(identity) is dict and type(identity.get('bootId')) is str and re.fullmatch('[a-f0-9-]{36}',identity['bootId']) is not None and type(identity.get('startTicks')) is str and identity['startTicks'].isdigit() and int(identity['startTicks'])>0,'SANDBOX_PROCESS_IDENTITY')
+ run=candidate.get('validationId')
+ require(type(run) is str and re.fullmatch('[a-f0-9]{32}',run) is not None,'SANDBOX_VALIDATION_ID')
+ require(candidate.get('rollbackProofSha256')==proof_digest(rollback),'SANDBOX_ROLLBACK_PIN')
+ for role,proof in [('candidate',candidate),('rollback',rollback)]:
+  require(proof.get('passed') is True and proof.get('validationId')==run and proof.get('checkpoint')==reg['checkpoint'] and proof.get('sourceSHA')==reg['sourceSHA'] and proof.get(role)==reg[role] and proof.get('incumbent')==incumbent and proof.get('registrySha256')==proof_digest(reg),'SANDBOX_BINDING')
+  at=proof.get('at')
+  require(type(at) in (int,float) and math.isfinite(at) and 0<=now-at<600,'SANDBOX_FRESHNESS')
+  require(type(proof.get('pid')) is int and proof['pid']>0 and proof['pid']!=reg['oldPid'],'SANDBOX_PROBE_PID')
+  require(type(proof.get('registryFingerprint')) is str and bool(proof['registryFingerprint']) and proof.get('buildFingerprint')==manifests[role]['buildFingerprint'],'SANDBOX_BUILD')
+  if role=='rollback':require(proof['registryFingerprint']==reg['rollbackRegistryFingerprint'],'SANDBOX_ROLLBACK_REGISTRY')
+  if reg.get('browsingPair') is not None:
+   for key in ('browsingPair','browsingRuntimePlan','guardedRollback','maintenanceBootstrap'):
+    require(proof.get(key)==reg[key],'SANDBOX_PAIRED_BINDING')
+   expected=reg['candidate'] if role=='candidate' else reg['guardedRollback']['sourceSHA']
+   require(proof.get('runtimeSHA')==expected,'SANDBOX_PAIRED_RUNTIME')
+ require(rollback['at']<=candidate['at'],'SANDBOX_OBSERVATION_ORDER')
+ return candidate
+
+def pinned_controller(name,reg):
+ if name not in ('prepare.py','deploy.py'):raise RuntimeError('SANDBOX_OPERATOR_SCOPE')
+ path=B/name;s=path.lstat()
+ if not stat.S_ISREG(s.st_mode) or s.st_uid!=0 or s.st_nlink!=1 or s.st_mode&0o022 or hashlib.sha256(path.read_bytes()).hexdigest()!=reg.get('operatorHashes',{}).get(name):
+  raise RuntimeError('SANDBOX_OPERATOR_PIN')
+ return runpy.run_path(str(path),run_name='sandbox_pinned_controller')
+
 def main():
  mode=sys.argv[1];pid=int(show('console-mcp.service','MainPID'));reg=json.loads((B/'registry.json').read_text())
  if mode=='rollback':
@@ -188,11 +263,8 @@ def main():
    else:
     for f in saved.glob('*.conf'):assert f.read_bytes()==(current/f.name).read_bytes(),'override drift'
   assert (B/'checkpoints'/reg['checkpoint']/'environment').read_bytes()==pathlib.Path('/etc/console-mcp/console-mcp.env').read_bytes(),'environment drift'
-  rollback_proof=json.loads((B/'rollback-sandbox-result.json').read_text())
-  assert rollback_proof['passed'] and rollback_proof['rollback']==reg['rollback'],'rollback sandbox identity mismatch'
-  assert pid==reg['oldPid'],'incumbent PID changed'
-  h=rpc(pid,3334,'read_.system.console.health');assert h['ok'] and h['pid']==pid
-  assert (B/'sandbox-result.json').exists();s=json.loads((B/'sandbox-result.json').read_text());assert s['candidate']==reg['candidate'] and s['sourceSHA']==reg['sourceSHA'] and s['passed'] and time.time()-s['at']<600,'sandbox proof stale'
+  prep=pinned_controller('prepare.py',reg);dep=pinned_controller('deploy.py',reg)
+  s=prep['admit_sandbox'](reg,dep,globals())
   # Refresh the actual service sandbox: native visibility and independent inert lease test.
   try:
    subprocess.run(['/usr/bin/systemctl','restart','console-mcp-candidate-check.service'],check=True,timeout=60,stdout=subprocess.DEVNULL)
@@ -202,6 +274,7 @@ def main():
    manifest=json.loads((STORE_SELECTOR(B)/reg['candidate']/'release.json').read_text())
    assert manifest['sourceCommit']==reg['sourceSHA'] and health['buildFingerprint']==manifest['buildFingerprint']
    assert health['canonicalRegistryFingerprint']==s['registryFingerprint'],'candidate command registry drift'
+   if prep['admit_sandbox'](reg,dep,globals())!=s:raise RuntimeError('SANDBOX_PRE_EFFECT_DRIFT')
    result=rpc(probe,reg['probePort'],'write.web.browser.bind',{'browserSession':'visible','targetId':(B/'target-id').read_text().strip()})
    assert result.get('ok') and result.get('status')=='WEB_TARGET_BOUND',str(result.get('nonJsonToolError','sandbox browser bind failed'))
    assert result['visible_session']['visibility_verified'] and result['visible_session']['user_interaction_ready']
@@ -222,7 +295,8 @@ def main():
    except Exception:time.sleep(1)
   assert h['ok'] and h['pid']==pid and h['buildFingerprint']==expected
   if mode=='post':
-   proof=json.loads((B/'sandbox-result.json').read_text())
+   proof=sandbox_record('candidate')
+   if proof.get('checkpoint')!=reg['checkpoint'] or proof.get('registrySha256')!=proof_digest(reg) or proof.get('passed') is not True:raise RuntimeError('SANDBOX_POST_BINDING')
    assert h['canonicalRegistryFingerprint']==proof['registryFingerprint'],'production command registry drift'
   assert env(pid).get('CONSOLE_MCP_INTERACTIVE_UID')=='1000'
   if mode=='post':

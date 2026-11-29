@@ -53,7 +53,7 @@ class Incumbent(unittest.TestCase):
     def rpc(*args):return {'ok':mode!='health','pid':42,'buildFingerprint':'bad' if mode=='build' else 'build','canonicalRegistryFingerprint':'bad' if mode=='registry' else 'registry'}
     deploy={'release':lambda *_:expected,'verify':lambda *_:{'buildFingerprint':'build'}}
     with patch.dict(P['attest_incumbent'].__globals__,current_release=lambda _:Path('/wrong') if mode=='mount' else expected):
-     if mode=='ok':self.assertEqual(P['attest_incumbent'](reg,deploy,{'show':show,'rpc':rpc})['release'],'rollback')
+     if mode=='ok':self.assertEqual(P['attest_incumbent'](reg,deploy,{'show':show,'rpc':rpc,'process_identity':lambda _: {'bootId':'a'*36,'startTicks':'42'}})['release'],'rollback')
      else:
-      with self.assertRaisesRegex(RuntimeError,'VALIDATE_INCUMBENT_'):P['attest_incumbent'](reg,deploy,{'show':show,'rpc':rpc})
+      with self.assertRaisesRegex(RuntimeError,'VALIDATE_INCUMBENT_'):P['attest_incumbent'](reg,deploy,{'show':show,'rpc':rpc,'process_identity':lambda _: {'bootId':'a'*36,'startTicks':'42'}})
 if __name__=='__main__':unittest.main()

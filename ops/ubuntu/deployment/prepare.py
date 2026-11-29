@@ -354,6 +354,7 @@ def attest_incumbent(reg,deploy,gates):
         raise RuntimeError('VALIDATE_INCUMBENT_INACTIVE')
     if int(gates['show'](unit,'MainPID'))!=pid or current_release(gates)!=expected:
         raise RuntimeError('VALIDATE_INCUMBENT_IDENTITY_DRIFT')
+    identity=gates['process_identity'](pid)
     manifest=deploy['verify'](expected)
     health=gates['rpc'](pid,3334,'read_.system.console.health')
     if (type(health) is not dict or health.get('ok') is not True or health.get('pid')!=pid
@@ -364,8 +365,22 @@ def attest_incumbent(reg,deploy,gates):
         raise RuntimeError('VALIDATE_INCUMBENT_HEALTH_DRIFT')
     if gates['show'](unit,'ActiveState')!='active' or int(gates['show'](unit,'MainPID'))!=pid or current_release(gates)!=expected:
         raise RuntimeError('VALIDATE_INCUMBENT_OBSERVATION_DRIFT')
-    return {'pid':pid,'release':expected.name,'buildFingerprint':manifest['buildFingerprint'],
+    if gates['process_identity'](pid)!=identity:raise RuntimeError('VALIDATE_INCUMBENT_PROCESS_DRIFT')
+    return {'pid':pid,'release':expected.name,'processIdentity':identity,'buildFingerprint':manifest['buildFingerprint'],
             'registryFingerprint':reg['rollbackRegistryFingerprint']}
+
+
+def admit_sandbox(reg,deploy,gates):
+    incumbent=attest_incumbent(reg,deploy,gates)
+    candidate=deploy['release'](reg,'candidate')
+    rollback=deploy['release'](reg,'rollback') if reg.get('browsingPair') is None else deploy['release']({'bridge':reg['guardedRollback']['sourceSHA']},'bridge')
+    manifests={'candidate':deploy['verify'](candidate),'rollback':deploy['verify'](rollback)}
+    first=gates['sandbox_record']('candidate')
+    old=gates['sandbox_record']('rollback')
+    result=gates['verify_sandbox_set'](reg,incumbent,manifests,first,old,time.time())
+    if gates['sandbox_record']('candidate')!=first or gates['sandbox_record']('rollback')!=old or attest_incumbent(reg,deploy,gates)!=incumbent:
+        raise RuntimeError('SANDBOX_ADMISSION_DRIFT')
+    return result
 
 
 def validate(sha, deploy, gates):
@@ -391,6 +406,11 @@ def validate(sha, deploy, gates):
         if checked!=reg:raise RuntimeError('GUARDED_VALIDATE_BINDING_DRIFT')
     else:gates['queue']()
     gates['verify_browser_snapshot'](reg)
+    validation_id=uuid.uuid4().hex
+    proofs={}
+    # Candidate record is the commit marker for both checks. Invalidate any
+    # previous marker before launching either isolated check.
+    deploy['atomic'](B/'sandbox-result.json',json.dumps({'passed':False,'validationId':validation_id}).encode())
     for role, port in (('rollback', reg['rollbackProbePort']), ('candidate', reg['probePort'])):
         tree = selected_rollback if role=='rollback' and selected_rollback is not None else deploy['release'](reg, role)
         manifest = deploy['verify'](tree)
@@ -406,7 +426,7 @@ def validate(sha, deploy, gates):
             if role == 'rollback' and health['canonicalRegistryFingerprint'] != reg['rollbackRegistryFingerprint']:
                 raise RuntimeError('Rollback registry differs from current production')
             gates['verify_browser_snapshot'](reg)
-            proof = dict(passed=True, at=time.time(), checkpoint=reg['checkpoint'], incumbent=incumbent, registryFingerprint=health['canonicalRegistryFingerprint'],
+            proof = dict(passed=True, at=time.time(), validationId=validation_id, registrySha256=gates['proof_digest'](reg), checkpoint=reg['checkpoint'], incumbent=incumbent, registryFingerprint=health['canonicalRegistryFingerprint'],
                          buildFingerprint=health['buildFingerprint'], pid=pid, sourceSHA=sha, **{role:reg[role]})
             if pair is not None:
                 proof['browsingPair']=pair
@@ -414,9 +434,10 @@ def validate(sha, deploy, gates):
                 proof['runtimeSHA']=tree.name
                 proof['guardedRollback']=reg['guardedRollback']
                 proof['maintenanceBootstrap']=reg['maintenanceBootstrap']
-            deploy['atomic'](B / ('sandbox-result.json' if role == 'candidate' else 'rollback-sandbox-result.json'), json.dumps(proof, indent=2).encode())
+            proofs[role]=proof
         finally:
             deploy['ctl']('stop', unit)
+        if gates['show'](unit,'ActiveState')!='inactive' or gates['show'](unit,'MainPID')!='0':raise RuntimeError('SANDBOX_STOP_UNVERIFIED')
     deploy['check_pair_generation'](deploy['release'](reg,'candidate'),reg)
     if pair is not None and deploy['pair_runtime_plan'](deploy['release'](reg,'candidate'),pair,gates['show'])!=reg.get('browsingRuntimePlan'):
         raise RuntimeError('PAIR_RUNTIME_PLAN_DRIFT')
@@ -425,6 +446,9 @@ def validate(sha, deploy, gates):
         if checked!=reg or selected!=selected_rollback:raise RuntimeError('GUARDED_VALIDATE_POST_DRIFT')
     if attest_incumbent(reg,deploy,gates)!=incumbent:
         raise RuntimeError('VALIDATE_INCUMBENT_POST_DRIFT')
+    proofs['candidate']['rollbackProofSha256']=gates['proof_digest'](proofs['rollback'])
+    deploy['atomic'](B/'rollback-sandbox-result.json',json.dumps(proofs['rollback'],indent=2).encode())
+    deploy['atomic'](B/'sandbox-result.json',json.dumps(proofs['candidate'],indent=2).encode())
     print(json.dumps(dict(validated=True, sourceSHA=sha, productionRestarted=False)))
 
 

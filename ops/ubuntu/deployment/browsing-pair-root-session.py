@@ -208,6 +208,12 @@ def dispatch(lock,reg,deploy,*,recover=False):
         host=load_operator('browsing-pair-fixed-host.py',h)['factory'](session,b,cut,deploy)
         backend=life['Lifecycle'](b,host)
         if recover:return cut['recover'](state,reg,session.write,backend)
+        # All declared operators were verified above. Fresh validation is
+        # required for new apply, never for interrupted recovery.
+        for name in ('prepare.py','gates.py'):verify_operator_member(parent,name,h)
+        prep=runpy.run_path(str(parent/'prepare.py'),run_name='root_session_sandbox_prepare')
+        gates=runpy.run_path(str(parent/'gates.py'),run_name='root_session_sandbox_gates')
+        prep['admit_sandbox'](reg,deploy,gates)
         need(host.verify_recovery_readiness(b) is True,'ROOT_SESSION_RECOVERY_PLAN')
         return cut['apply'](reg,session.write,backend)
     finally:session.close()
