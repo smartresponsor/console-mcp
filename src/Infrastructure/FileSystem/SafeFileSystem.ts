@@ -29,7 +29,7 @@ export async function readTextFile(policy: ConsolePolicy, filePath: string): Pro
   };
 }
 
-export async function searchText(policy: ConsolePolicy, workspacePath: string, query: string, maxResults: number, timeoutMs = DEFAULT_SEARCH_DEADLINE_MS): Promise<{ root: string; query: string; scannedFiles: number; skippedFiles: number; truncated: boolean; status: "OK" | "TIME_BUDGET_EXCEEDED" | "FILE_BUDGET_EXCEEDED" | "RESULT_LIMIT_REACHED"; matches: Array<{ file: string; line: number; column: number; snippet: string }> }> {
+export async function searchText(policy: ConsolePolicy, workspacePath: string, query: string, maxResults: number, timeoutMs = DEFAULT_SEARCH_DEADLINE_MS): Promise<{ root: string; query: string; scannedFiles: number; skippedFiles: number; truncated: boolean; status: "OK" | "TIME_BUDGET_EXCEEDED" | "FILE_BUDGET_EXCEEDED" | "RESULT_LIMIT_REACHED" | "PARTIAL_ACCESS"; matches: Array<{ file: string; line: number; column: number; snippet: string }> }> {
   const root = assertAllowedRoot(workspacePath, policy.allowedRoots);
   await assertSearchRootDirectory(root);
   const needle = query.trim();
@@ -41,8 +41,10 @@ export async function searchText(policy: ConsolePolicy, workspacePath: string, q
   let scannedFiles = 0;
   let skippedFiles = 0;
   let truncated = false;
-  let status: "OK" | "TIME_BUDGET_EXCEEDED" | "FILE_BUDGET_EXCEEDED" | "RESULT_LIMIT_REACHED" = "OK";
+  let status: "OK" | "TIME_BUDGET_EXCEEDED" | "FILE_BUDGET_EXCEEDED" | "RESULT_LIMIT_REACHED" | "PARTIAL_ACCESS" = "OK";
   const deadlineAt = Date.now() + Math.max(1, Math.min(30000, Math.trunc(timeoutMs)));
+  let partialAccess=false;
+  const markPartial=()=>{partialAccess=true;skippedFiles+=1;};
 
   await walk(root, deadlineAt, async (filePath) => {
     if (matches.length >= maxResults) {
@@ -66,22 +68,24 @@ export async function searchText(policy: ConsolePolicy, workspacePath: string, q
       return;
     }
 
-    const fileStat = await stat(filePath);
-    if (!fileStat.isFile() || fileStat.size > policy.maxFileBytes) {
-      skippedFiles += 1;
-      return;
-    }
-    if (await looksBinary(filePath)) {
-      skippedFiles += 1;
-      return;
+    try {
+      const fileStat = await stat(filePath);
+      if (!fileStat.isFile() || fileStat.size > policy.maxFileBytes || await looksBinary(filePath)) {
+        skippedFiles += 1;
+        return;
+      }
+    } catch (error) {
+      if(!isSkippableFileSystemError(error))throw error;
+      markPartial();return;
     }
     scannedFiles += 1;
 
     let content: string;
     try {
       content = await readFile(filePath, "utf8");
-    } catch {
-      return;
+    } catch(error) {
+      if(!isSkippableFileSystemError(error))throw error;
+      markPartial();return;
     }
 
     const lines = content.split(/\r?\n/);
@@ -101,13 +105,14 @@ export async function searchText(policy: ConsolePolicy, workspacePath: string, q
       status = "RESULT_LIMIT_REACHED";
       truncated = true;
     }
-  });
+  },markPartial);
 
   if (status === "OK" && Date.now() >= deadlineAt) {
     status = "TIME_BUDGET_EXCEEDED";
     truncated = true;
   }
 
+  if(partialAccess&&status==="OK"){status="PARTIAL_ACCESS";truncated=true;}
   return {
     root,
     query: needle,
@@ -133,11 +138,13 @@ async function assertSearchRootDirectory(root: string): Promise<void> {
   }
 }
 
-async function walk(root: string, deadlineAt: number, visit: (filePath: string) => Promise<void>): Promise<void> {
+async function walk(root: string, deadlineAt: number, visit: (filePath: string) => Promise<void>, markPartial:()=>void, nested=false): Promise<void> {
   if (Date.now() >= deadlineAt) {
     return;
   }
-  const entries = await readdir(root, { withFileTypes: true });
+  let entries;
+  try{entries=await readdir(root,{withFileTypes:true});}
+  catch(error){if(nested&&isSkippableFileSystemError(error)){markPartial();return;}throw error;}
   for (const entry of entries) {
     if (Date.now() >= deadlineAt) {
       return;
@@ -148,7 +155,7 @@ async function walk(root: string, deadlineAt: number, visit: (filePath: string) 
       if (SKIP_DIRS.has(lower)) {
         continue;
       }
-      await walk(entryPath, deadlineAt, visit);
+      await walk(entryPath, deadlineAt, visit,markPartial,true);
       continue;
     }
 
@@ -158,6 +165,9 @@ async function walk(root: string, deadlineAt: number, visit: (filePath: string) 
   }
 }
 
+function isSkippableFileSystemError(error:unknown):boolean {
+  return ["EACCES","EPERM","ENOENT"].includes((error as NodeJS.ErrnoException)?.code??"");
+}
 function sanitizeSnippet(line: string): string {
   return line.length > 220 ? `${line.slice(0, 220)}…` : line;
 }
