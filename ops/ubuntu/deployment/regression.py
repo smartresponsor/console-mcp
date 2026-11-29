@@ -128,11 +128,11 @@ class DeploymentContract(unittest.TestCase):
         literals = [node.value for node in ast.walk(check)
                     if isinstance(node, ast.Constant) and isinstance(node.value, str)]
         self.assertIn(
-            'UnsetEnvironment=CONSOLE_MCP_NETWORK_TUNNEL_SOCKET CONSOLE_MCP_NETWORK_TUNNEL_GID CONSOLE_MCP_LOOPING_TUNNEL_SOCKET CONSOLE_MCP_LOOPING_TUNNEL_GID CONSOLE_MCP_REPO_TUNNEL_SOCKET CONSOLE_MCP_REPO_TUNNEL_GID',
+            'UnsetEnvironment=CONSOLE_MCP_NETWORK_TUNNEL_SOCKET CONSOLE_MCP_NETWORK_TUNNEL_GID CONSOLE_MCP_LOOPING_TUNNEL_SOCKET CONSOLE_MCP_LOOPING_TUNNEL_GID CONSOLE_MCP_REPO_TUNNEL_SOCKET CONSOLE_MCP_REPO_TUNNEL_GID CONSOLE_MCP_PRESERVATION_SOCKET CONSOLE_MCP_PRESERVATION_BUNDLE_SHA256 CONSOLE_MCP_PRESERVATION_CONFIG_SHA256',
             literals)
         self.assertIn('CONSOLE_MCP_AUTH_MODE', literals)
         self.assertIn('bearer', literals)
-        self.assertNotIn('UnsetEnvironment=CONSOLE_MCP_NETWORK_TUNNEL_SOCKET CONSOLE_MCP_NETWORK_TUNNEL_GID CONSOLE_MCP_LOOPING_TUNNEL_SOCKET CONSOLE_MCP_LOOPING_TUNNEL_GID CONSOLE_MCP_REPO_TUNNEL_SOCKET CONSOLE_MCP_REPO_TUNNEL_GID',
+        self.assertNotIn('UnsetEnvironment=CONSOLE_MCP_NETWORK_TUNNEL_SOCKET CONSOLE_MCP_NETWORK_TUNNEL_GID CONSOLE_MCP_LOOPING_TUNNEL_SOCKET CONSOLE_MCP_LOOPING_TUNNEL_GID CONSOLE_MCP_REPO_TUNNEL_SOCKET CONSOLE_MCP_REPO_TUNNEL_GID CONSOLE_MCP_PRESERVATION_SOCKET CONSOLE_MCP_PRESERVATION_BUNDLE_SHA256 CONSOLE_MCP_PRESERVATION_CONFIG_SHA256',
                          [node.value for node in ast.walk(module)
                           if isinstance(node, ast.Constant) and isinstance(node.value, str)
                           and node not in list(ast.walk(check))])
@@ -214,16 +214,24 @@ class DeploymentContract(unittest.TestCase):
         content.write_bytes(b'original')
         manifest = tree / 'release.json'
         manifest.write_text(json.dumps({'files': {'payload': hashlib.sha256(b'original').hexdigest()}}))
-        # The real root ownership gate is tested when the operator seals the release.
-        # An unprivileged test cannot pretend its fixture has root ownership.
+        # The production wrapper may not execute an untrusted operator.
+        # Actual content verification is exercised with this private UID,
+        # never by mocking stat ownership or weakening production checks.
+        if os.geteuid() != 0:
+            with self.assertRaisesRegex(PermissionError, 'OPERATOR_UNTRUSTED'):
+                D['verify'](tree)
+        verifier=runpy.run_path(str(HERE/'browsing-pair-admission.py'))
         if os.geteuid() == 0:
-            D['verify'](tree)
-            content.write_bytes(b'tampered')
-            with self.assertRaisesRegex(RuntimeError, 'hash mismatch'):
-                D['verify'](tree)
+            # /tmp is intentionally not accepted as a root production ancestor.
+            with self.assertRaises((ValueError,OSError)):
+                verifier['verify_release'](tree,0)
         else:
-            with self.assertRaisesRegex(RuntimeError, 'unsealed'):
-                D['verify'](tree)
+            tree.chmod(0o700);tree.parent.chmod(0o700)
+            content.chmod(0o600);manifest.chmod(0o600)
+            verifier['verify_release'](tree,os.geteuid())
+            content.write_bytes(b'tampered')
+            with self.assertRaisesRegex(ValueError,'INVENTORY_DRIFT'):
+                verifier['verify_release'](tree,os.geteuid())
 
     def test_concurrent_attempt_is_denied_by_real_posix_lock(self):
         context = multiprocessing.get_context('fork')
