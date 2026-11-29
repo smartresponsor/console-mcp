@@ -59,6 +59,8 @@ class RootSession:
     def guard(self):
         self.lock_guard()
         need(self.read_member('registry.json')==self.registry_raw,'ROOT_SESSION_REGISTRY_DRIFT')
+        fence=getattr(self,'release_fence',None)
+        if fence is not None:fence.assert_empty()
         return True
     def pin_member(self,name,sha):
         self.guard();raw=self.read_member(name)
@@ -177,7 +179,7 @@ def declared_operator_scope(raw,h):
     need(len(matches)==1,'ROOT_SESSION_OPERATOR_DECLARATION')
     names=ast.literal_eval(matches[0])
     need(type(names) is tuple and len(names)==len(set(names)) and all(type(n) is str and re.fullmatch('[a-z0-9-]+[.](py|mjs|ps1)',n) for n in names),'ROOT_SESSION_OPERATOR_DECLARATION')
-    need({'deploy.py','prepare.py','gates.py','release-store-selector.py','preservation-admission.py','browsing-pair-root-session.py','browsing-pair-cutover.py','browsing-pair-lifecycle.py','browsing-pair-fixed-host.py'}<=set(names),'ROOT_SESSION_OPERATOR_REQUIRED')
+    need({'deploy.py','prepare.py','gates.py','release-store-selector.py','preservation-admission.py','browsing-pair-root-session.py','browsing-pair-cutover.py','browsing-pair-lifecycle.py','browsing-pair-fixed-host.py','admission-lock.py','browsing-pair-release-fence.py'}<=set(names),'ROOT_SESSION_OPERATOR_REQUIRED')
     need(type(h) is dict and set(h)==set(names) and all(type(v) is str and re.fullmatch('[a-f0-9]{64}',v) for v in h.values()),'ROOT_SESSION_OPERATOR_SET')
     return names
 def verify_operator_member(parent,name,h):
@@ -202,18 +204,26 @@ def dispatch(lock,reg,deploy,*,recover=False):
     cut=load_operator('browsing-pair-cutover.py',h);life=load_operator('browsing-pair-lifecycle.py',h)
     session=RootSession(lock,reg,deploy)
     try:
-        state=session.bind_transaction(cut['validate'],recover=recover)
-        b=cut['binding'](reg)
-        need(b.get('guardedRollback') is not None,'ROOT_SESSION_GUARDED_ONLY')
-        host=load_operator('browsing-pair-fixed-host.py',h)['factory'](session,b,cut,deploy)
-        backend=life['Lifecycle'](b,host)
-        if recover:return cut['recover'](state,reg,session.write,backend)
-        # All declared operators were verified above. Fresh validation is
-        # required for new apply, never for interrupted recovery.
-        for name in ('prepare.py','gates.py'):verify_operator_member(parent,name,h)
-        prep=runpy.run_path(str(parent/'prepare.py'),run_name='root_session_sandbox_prepare')
-        gates=runpy.run_path(str(parent/'gates.py'),run_name='root_session_sandbox_gates')
-        prep['admit_sandbox'](reg,deploy,gates)
-        need(host.verify_recovery_readiness(b) is True,'ROOT_SESSION_RECOVERY_PLAN')
-        return cut['apply'](reg,session.write,backend)
+        # Operator inventory and exact hash verification already completed.
+        # No installation, repair, or unpinned helper fallback here.
+        helper=runpy.run_path(str(parent/'admission-lock.py'),run_name='root_admission_helper')
+        fence_module=load_operator('browsing-pair-release-fence.py',h)
+        service=load_operator('browsing-pair-host-service.py',h)
+        retired=lambda:fence_module['require_retired'](service['empty'])
+        with fence_module['exclusive_session'](helper,helper['production_boundary'](),retired) as fence:
+            session.release_fence=fence
+            state=session.bind_transaction(cut['validate'],recover=recover)
+            b=cut['binding'](reg)
+            need(b.get('guardedRollback') is not None,'ROOT_SESSION_GUARDED_ONLY')
+            host=load_operator('browsing-pair-fixed-host.py',h)['factory'](session,b,cut,deploy)
+            backend=life['Lifecycle'](b,host)
+            if recover:return cut['recover'](state,reg,session.write,backend)
+            # All declared operators were verified above. Fresh validation is
+            # required for new apply, never for interrupted recovery.
+            for name in ('prepare.py','gates.py'):verify_operator_member(parent,name,h)
+            prep=runpy.run_path(str(parent/'prepare.py'),run_name='root_session_sandbox_prepare')
+            gates=runpy.run_path(str(parent/'gates.py'),run_name='root_session_sandbox_gates')
+            prep['admit_sandbox'](reg,deploy,gates)
+            need(host.verify_recovery_readiness(b) is True,'ROOT_SESSION_RECOVERY_PLAN')
+            return cut['apply'](reg,session.write,backend)
     finally:session.close()

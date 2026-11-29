@@ -22,7 +22,7 @@ import uuid
 B = Path('/opt/console-mcp-deploy')
 L = Path('/home/alex/smartresponse/mcp/console-mcp')
 SYSTEM = Path('/etc/systemd/system')
-OPERATORS = ('deploy.py', 'gates.py', 'permissions-check.py', 'lease-check.mjs', 'diagnostic-test.ps1', 'prepare.py', 'release-store-selector.py', 'preservation-admission.py', 'browsing-pair-admission.py', 'browsing-pair-runtime.py', 'browsing-pair-cutover.py', 'browsing-pair-live-witness.py', 'browsing-pair-publication.py', 'browsing-pair-lifecycle.py', 'browsing-pair-checkpoint.py', 'browsing-pair-ingress-publication.py', 'browsing-pair-maintenance.py', 'browsing-pair-replay-publication.py', 'browsing-pair-host-fence.py', 'browsing-pair-legacy-unix-fence.py', 'browsing-pair-startup-transition.py', 'browsing-pair-diagnostic-receiver.py', 'browsing-pair-diagnostic-host.py', 'browsing-pair-host-files.py', 'browsing-pair-resume.py', 'browsing-pair-journal-adoption.py', 'browsing-pair-repo-tunnel-transition.py', 'browsing-pair-host-service.py', 'browsing-pair-guarded-rollback.py', 'browsing-pair-producer-transition.py', 'browsing-pair-runtime-switch.py', 'browsing-pair-guarded-host-operations.py', 'browsing-pair-root-session.py', 'browsing-pair-root-boundaries.py', 'browsing-pair-fixed-host.py', 'browsing-pair-independent-witness.py')
+OPERATORS = ('deploy.py', 'gates.py', 'permissions-check.py', 'lease-check.mjs', 'diagnostic-test.ps1', 'prepare.py', 'release-store-selector.py', 'preservation-admission.py', 'browsing-pair-admission.py', 'browsing-pair-runtime.py', 'browsing-pair-cutover.py', 'browsing-pair-live-witness.py', 'browsing-pair-publication.py', 'browsing-pair-lifecycle.py', 'browsing-pair-checkpoint.py', 'browsing-pair-ingress-publication.py', 'browsing-pair-maintenance.py', 'browsing-pair-replay-publication.py', 'browsing-pair-host-fence.py', 'browsing-pair-legacy-unix-fence.py', 'browsing-pair-startup-transition.py', 'browsing-pair-diagnostic-receiver.py', 'browsing-pair-diagnostic-host.py', 'browsing-pair-host-files.py', 'browsing-pair-resume.py', 'browsing-pair-journal-adoption.py', 'browsing-pair-repo-tunnel-transition.py', 'browsing-pair-host-service.py', 'browsing-pair-guarded-rollback.py', 'browsing-pair-producer-transition.py', 'browsing-pair-runtime-switch.py', 'browsing-pair-guarded-host-operations.py', 'browsing-pair-root-session.py', 'browsing-pair-root-boundaries.py', 'browsing-pair-fixed-host.py', 'browsing-pair-independent-witness.py', 'admission-lock.py', 'browsing-pair-release-fence.py')
 STORE_SELECTOR = runpy.run_path(str(Path(__file__).with_name('release-store-selector.py')))['store']
 
 
@@ -450,6 +450,11 @@ def validate(sha, deploy, gates):
         if checked!=reg or selected!=selected_rollback:raise RuntimeError('GUARDED_VALIDATE_POST_DRIFT')
     if attest_incumbent(reg,deploy,gates)!=incumbent:
         raise RuntimeError('VALIDATE_INCUMBENT_POST_DRIFT')
+    # All operator pins were verified above. A stopped MainPID alone is
+    # insufficient: require stable idle systemd state and empty cgroups.
+    fence=runpy.run_path(str(B/'browsing-pair-release-fence.py'),run_name='validation_release_fence')
+    service=runpy.run_path(str(B/'browsing-pair-host-service.py'),run_name='validation_service_witness')
+    fence['require_retired'](service['empty'])
     proofs['candidate']['rollbackProofSha256']=gates['proof_digest'](proofs['rollback'])
     deploy['atomic'](B/'rollback-sandbox-result.json',json.dumps(proofs['rollback'],indent=2).encode())
     deploy['atomic'](B/'sandbox-result.json',json.dumps(proofs['candidate'],indent=2).encode())

@@ -544,7 +544,7 @@ def paired_validator(registry):
     values=[n.value for n in tree.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='OPERATORS' for t in n.targets)]
     if len(values)!=1:raise RuntimeError('RELEASE_PAIRED_OPERATOR_DECLARATION')
     names=ast.literal_eval(values[0])
-    required={'prepare.py','deploy.py','browsing-pair-cutover.py','browsing-pair-maintenance.py','browsing-pair-resume.py','browsing-pair-journal-adoption.py','browsing-pair-repo-tunnel-transition.py','browsing-pair-guarded-rollback.py','browsing-pair-producer-transition.py'}
+    required={'prepare.py','deploy.py','browsing-pair-cutover.py','browsing-pair-maintenance.py','browsing-pair-resume.py','browsing-pair-journal-adoption.py','browsing-pair-repo-tunnel-transition.py','browsing-pair-guarded-rollback.py','browsing-pair-producer-transition.py','admission-lock.py','browsing-pair-release-fence.py'}
     if type(names) is not tuple or len(names)!=len(set(names)) or set(names)!=set(h) or not required<=set(names):
         raise RuntimeError('RELEASE_PAIRED_OPERATOR_SET')
     for name in names:member(name)
