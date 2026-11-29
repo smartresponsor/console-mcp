@@ -383,7 +383,8 @@ def admit_sandbox(reg,deploy,gates):
     return result
 
 
-def validate(sha, deploy, gates):
+def validate(sha, deploy, gates, *, admission):
+    admission.assert_empty()
     check_pending()
     reg = load(B / 'registry.json')
     if reg['sourceSHA'] != sha or reg['candidate'] != sha:
@@ -455,10 +456,54 @@ def validate(sha, deploy, gates):
     fence=runpy.run_path(str(B/'browsing-pair-release-fence.py'),run_name='validation_release_fence')
     service=runpy.run_path(str(B/'browsing-pair-host-service.py'),run_name='validation_service_witness')
     fence['require_retired'](service['empty'])
+    admission.assert_empty()
     proofs['candidate']['rollbackProofSha256']=gates['proof_digest'](proofs['rollback'])
     deploy['atomic'](B/'rollback-sandbox-result.json',json.dumps(proofs['rollback'],indent=2).encode())
     deploy['atomic'](B/'sandbox-result.json',json.dumps(proofs['candidate'],indent=2).encode())
     print(json.dumps(dict(validated=True, sourceSHA=sha, productionRestarted=False)))
+
+
+def validate_with_admission(sha,deploy,gates):
+    """Existing administrative lock must already be held by main.
+    Hold the exact shared/exclusive boundary from before validation's queue
+    witness through durable proof publication; never create/repair the fence.
+    """
+    reg=load(B/'registry.json')
+    if reg.get('sourceSHA')!=sha or reg.get('candidate')!=sha:
+        raise RuntimeError('Prepared source identity mismatch')
+    name='admission-lock.py'
+    member=B/name
+    protected(member)
+    before=member.lstat()
+    if not stat.S_ISREG(before.st_mode) or before.st_uid!=0 or before.st_nlink!=1 or before.st_mode&0o022 or not 0<before.st_size<=65536:
+        raise RuntimeError('VALIDATION_ADMISSION_HELPER_CUSTODY')
+    stamp=lambda s:(s.st_dev,s.st_ino,s.st_uid,s.st_gid,s.st_mode,s.st_nlink,s.st_size,s.st_mtime_ns,s.st_ctime_ns)
+    fd=os.open(member,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    with os.fdopen(fd,'rb') as stream:
+        if stamp(os.fstat(stream.fileno()))!=stamp(before):
+            raise RuntimeError('VALIDATION_ADMISSION_HELPER_DRIFT')
+        raw=stream.read(65537)
+        if len(raw)!=before.st_size or stamp(os.fstat(stream.fileno()))!=stamp(before) or stamp(member.lstat())!=stamp(before):
+            raise RuntimeError('VALIDATION_ADMISSION_HELPER_DRIFT')
+    if hashlib.sha256(raw).hexdigest()!=reg.get('operatorHashes',{}).get(name):
+        raise RuntimeError('VALIDATION_ADMISSION_HELPER_PIN')
+    # Execute the verified bytes, not a second pathname lookup. The
+    # module is registered because dataclasses resolves its annotations.
+    import types
+    module=types.ModuleType('validation_admission_'+uuid.uuid4().hex)
+    module.__file__=str(member)
+    sys.modules[module.__name__]=module
+    try:
+        exec(compile(raw,str(member),'exec'),module.__dict__)
+        with module.Fence(module.production_boundary(),'exclusive',15) as fence:
+            fence.assert_empty()
+            if load(B/'registry.json')!=reg:
+                raise RuntimeError('VALIDATION_ADMISSION_REGISTRY_DRIFT')
+            # validate checks every installed operator pin, candidate and
+            # rollback, existing queue/guarded-intent and browser gates.
+            validate(sha,deploy,gates,admission=fence)
+    finally:
+        sys.modules.pop(module.__name__,None)
 
 
 def main():
@@ -488,7 +533,7 @@ def main():
         if args.action == 'prepare':
             prepare(args.sha, source, deploy, gates)
         else:
-            validate(args.sha, deploy, gates)
+            validate_with_admission(args.sha, deploy, gates)
 
 
 if __name__ == '__main__':
