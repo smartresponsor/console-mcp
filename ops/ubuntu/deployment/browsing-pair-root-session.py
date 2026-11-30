@@ -43,7 +43,7 @@ class RootSession:
         # owner fails immediately. No separate lock file or unlock here.
         fcntl.flock(self.lock.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
     def read_member(self,name,optional=False):
-        need(name in ('registry.json','transaction.json') or re.fullmatch(r'(maintenance-plan|maintenance-custody|maintenance-admission|maintenance-producer-outcomes|maintenance-outcomes|maintenance-lease-root|maintenance-reconciliation)-[a-f0-9]{32}\.json',name),'ROOT_SESSION_FILE_SCOPE')
+        need(name in ('registry.json','transaction.json') or re.fullmatch(r'(maintenance-plan|maintenance-custody|maintenance-admission|maintenance-producer-outcomes|maintenance-outcomes|maintenance-lease-root|maintenance-reconciliation|activation-admission|canonical-derivation)-[a-f0-9]{32}\.json',name),'ROOT_SESSION_FILE_SCOPE')
         self.lock_guard()
         try:n=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=self.fd)
         except FileNotFoundError:
@@ -52,7 +52,7 @@ class RootSession:
         with os.fdopen(n,'rb') as f:
             s=os.fstat(f.fileno())
             need(stat.S_ISREG(s.st_mode) and s.st_uid==self.uid and s.st_nlink==1 and not s.st_mode&0o022 and s.st_size<=LIMIT,'ROOT_SESSION_FILE_CUSTODY')
-            if name.startswith('maintenance-'):need(stat.S_IMODE(s.st_mode)==0o600,'ROOT_SESSION_PRIVATE_EVIDENCE')
+            if name.startswith(('maintenance-','activation-admission-','canonical-derivation-')):need(stat.S_IMODE(s.st_mode)==0o600,'ROOT_SESSION_PRIVATE_EVIDENCE')
             raw=f.read(LIMIT+1)
             need(len(raw)==s.st_size and stamp(s)==stamp(os.fstat(f.fileno()))==stamp(os.stat(name,dir_fd=self.fd,follow_symlinks=False)),'ROOT_SESSION_FILE_DRIFT')
             return raw
@@ -142,9 +142,23 @@ class RootSession:
         s=self.current()
         need(s==self.expected,'ROOT_SESSION_JOURNAL_EXTERNAL_DRIFT')
         return copy.deepcopy(s)
+    def bind_activation(self,record,pins,*,recover):
+        need(not hasattr(self,'activation_record') and type(record) is dict and type(pins) is dict,'ROOT_SESSION_ADMISSION_REBIND')
+        old=self.read()
+        if recover:need(old is not None and old.get('phase')=='pending' and old.get('activationAdmission')==record,'ROOT_SESSION_ADMISSION_RECOVERY')
+        else:need(old is None or old.get('phase') in ('committed','rolled_back'),'ROOT_SESSION_ADMISSION_PENDING')
+        self.activation_record=copy.deepcopy(record);self.activation_pins=dict(pins)
+        self.activation_initial=not recover
     def write(self,state):
         old=self.read()
         self.validate(state,self.reg)
+        need(hasattr(self,'activation_record') and state.get('activationAdmission')==self.activation_record,'ROOT_SESSION_ADMISSION_IMMUTABLE')
+        if self.activation_initial:
+            need(state['phase']=='pending' and state['direction']=='forward' and state['completed']==[] and state['intent'] is None and state['decision'] is None,'ROOT_SESSION_ADMISSION_INITIAL')
+            for name,pin in self.activation_pins.items():self.pin_member(name,pin)
+            import time
+            need(time.time()<self.activation_record['expiresAt'],'ROOT_SESSION_ADMISSION_EXPIRED_BEFORE_WRITE')
+        else:need(old is not None and old.get('activationAdmission')==self.activation_record,'ROOT_SESSION_ADMISSION_PRIOR')
         if old is not None and old.get('kind')=='browsing-pair-first-rollout':
             # A new generation may replace a terminal journal only with its
             # initial state; a pending generation never changes identity.
@@ -164,6 +178,7 @@ class RootSession:
         self.deploy['atomic'](self.base/'transaction.json',raw,0o600)
         need(self.read_member('transaction.json')==raw,'ROOT_SESSION_JOURNAL_DURABILITY')
         self.expected=copy.deepcopy(state)
+        self.activation_initial=False
         return True
 def load_operator(name,hashes):
     need(re.fullmatch(r'browsing-pair-[a-z-]+\.py',name) is not None,'ROOT_SESSION_OPERATOR_SCOPE')
@@ -179,7 +194,7 @@ def declared_operator_scope(raw,h):
     need(len(matches)==1,'ROOT_SESSION_OPERATOR_DECLARATION')
     names=ast.literal_eval(matches[0])
     need(type(names) is tuple and len(names)==len(set(names)) and all(type(n) is str and re.fullmatch('[a-z0-9-]+[.](py|mjs|ps1)',n) for n in names),'ROOT_SESSION_OPERATOR_DECLARATION')
-    need({'deploy.py','prepare.py','gates.py','release-store-selector.py','preservation-admission.py','browsing-pair-root-session.py','browsing-pair-cutover.py','browsing-pair-lifecycle.py','browsing-pair-fixed-host.py','admission-lock.py','browsing-pair-release-fence.py'}<=set(names),'ROOT_SESSION_OPERATOR_REQUIRED')
+    need({'deploy.py','prepare.py','gates.py','release-store-selector.py','preservation-admission.py','browsing-pair-root-session.py','browsing-pair-cutover.py','browsing-pair-lifecycle.py','browsing-pair-fixed-host.py','admission-lock.py','browsing-pair-release-fence.py','browsing-pair-activation-admission.py'}<=set(names),'ROOT_SESSION_OPERATOR_REQUIRED')
     need(type(h) is dict and set(h)==set(names) and all(type(v) is str and re.fullmatch('[a-f0-9]{64}',v) for v in h.values()),'ROOT_SESSION_OPERATOR_SET')
     return names
 def verify_operator_member(parent,name,h):
@@ -217,13 +232,20 @@ def dispatch(lock,reg,deploy,*,recover=False):
             need(b.get('guardedRollback') is not None,'ROOT_SESSION_GUARDED_ONLY')
             host=load_operator('browsing-pair-fixed-host.py',h)['factory'](session,b,cut,deploy)
             backend=life['Lifecycle'](b,host)
-            if recover:return cut['recover'](state,reg,session.write,backend)
+            authority=load_operator('browsing-pair-activation-admission.py',h)
+            if recover:
+                authority['admit_recovery'](session,b,state)
+                return cut['recover'](state,reg,session.write,backend)
             # All declared operators were verified above. Fresh validation is
             # required for new apply, never for interrupted recovery.
             for name in ('prepare.py','gates.py'):verify_operator_member(parent,name,h)
             prep=runpy.run_path(str(parent/'prepare.py'),run_name='root_session_sandbox_prepare')
             gates=runpy.run_path(str(parent/'gates.py'),run_name='root_session_sandbox_gates')
-            prep['admit_sandbox'](reg,deploy,gates)
             need(host.verify_recovery_readiness(b) is True,'ROOT_SESSION_RECOVERY_PLAN')
-            return cut['apply'](reg,session.write,backend)
+            def admit(binding):
+                need(binding==b,'ROOT_SESSION_ADMISSION_BINDING')
+                sandbox=prep['admit_sandbox'](reg,deploy,gates)
+                import time
+                return authority['admit_forward'](session,b,sandbox,time.time())
+            return cut['apply'](reg,session.write,backend,activation_admission=admit)
     finally:session.close()

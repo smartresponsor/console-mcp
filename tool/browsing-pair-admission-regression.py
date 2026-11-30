@@ -113,7 +113,9 @@ class LifecycleTest(unittest.TestCase):
         (self.root/'registry.json').write_text(json.dumps({'candidate':C,'sourceSHA':C,'operatorHashes':{},'browsingPair':self.pair}))
         deploy={'release':lambda r,k:self.root/C,'check_pair_generation':Mock(side_effect=RuntimeError('PAIR_GENERATION_DRIFT')),'ctl':Mock()}
         with patch.object(self.p,'B',self.root),patch.object(self.p,'check_pending'):
-            with self.assertRaisesRegex(RuntimeError,'PAIR_GENERATION_DRIFT'):self.p.validate(C,deploy,{})
+            admission=Mock(spec=['assert_empty'])
+            with self.assertRaisesRegex(RuntimeError,'PAIR_GENERATION_DRIFT'):self.p.validate(C,deploy,{},admission=admission)
+            admission.assert_empty.assert_called_once()
             deploy['ctl'].assert_not_called()
     def test_pair_not_activation_authority(self):
         c=self.root/C;o=self.root/B;c.mkdir();o.mkdir()

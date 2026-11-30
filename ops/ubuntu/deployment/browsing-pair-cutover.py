@@ -63,6 +63,13 @@ def validate(state,reg):
     b=binding(reg)
     require(state.get('binding')==b and state.get('bindingSha256')==pin(b)
             and all(state.get(k)==b[k] for k in ('candidate','rollback','sourceSHA')),'PAIR_TX_BINDING_DRIFT')
+    if 'browsing-pair-activation-admission.py' in reg.get('operatorHashes',{}):
+        r=state.get('activationAdmission')
+        require(type(r) is dict and set(r)=={'schemaVersion','kind','admissionSha256','registrySha256','bindingSha256','checkpoint','candidate','admittedAt','expiresAt'},'PAIR_TX_ADMISSION_SCHEMA')
+        require(type(r['schemaVersion']) is int and r['schemaVersion']==1 and r['kind']=='paired-activation-admission-binding' and r['candidate']==b['candidate'] and r['checkpoint']==b['checkpoint'] and r['bindingSha256']==state['bindingSha256'],'PAIR_TX_ADMISSION_IDENTITY')
+        require(all(type(r[k]) is str and re.fullmatch('[a-f0-9]{64}',r[k]) for k in ('admissionSha256','registrySha256')),'PAIR_TX_ADMISSION_PIN')
+        import math
+        require(all(type(r[k]) in (int,float) and math.isfinite(r[k]) for k in ('admittedAt','expiresAt')) and 0<r['admittedAt']<r['expiresAt'] and r['expiresAt']-r['admittedAt']<=900,'PAIR_TX_ADMISSION_TIME')
     direction=state.get('direction')
     require(direction in ('forward','rollback'),'PAIR_TX_DIRECTION')
     steps=FORWARD if direction=='forward' else ROLLBACK
@@ -132,12 +139,19 @@ def recover(state,reg,write,backend,explicit=False):
         durable(write,state)
     return execute(state,reg,write,backend)
 
-def apply(reg,write,backend):
+def apply(reg,write,backend,*,activation_admission=None):
     state=initial(reg)
     # Preflight MUST be read-only and must prove the exact generation and
     # availability of an actual ingress exclusion mechanism. A queue snapshot
     # alone is insufficient. This is not a policy grant.
     require(backend.preflight(copy.deepcopy(state['binding'])) is True,'PAIR_TX_PREFLIGHT_DENIED')
+    # The existing root session supplies this callback after exact operator
+    # verification; the root writer refuses a journal without its record.
+    # Pure state-machine fixtures may omit it; no independent live entrypoint.
+    if activation_admission is not None:
+        record=activation_admission(copy.deepcopy(state['binding']))
+        require(type(record) is dict,'PAIR_TX_ACTIVATION_ADMISSION')
+        state['activationAdmission']=copy.deepcopy(record)
     durable(write,state)
     try:return execute(state,reg,write,backend)
     except Exception:

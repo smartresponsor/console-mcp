@@ -8,8 +8,8 @@ UNIT = 'console-mcp.service'
 WORKER_UNIT = 'console-mcp-repository-write.service'
 # Security gate: worker mutation is not yet race-safe. Ship other runtime fixes without activating it.
 WORKER_ENABLED = False
-# M6 candidate gate: require loaded-bundle attestation and isolated end-to-end proof
-# before admitting a preservation-aware production cutover.
+# Legacy preservation-only switch remains disabled. Paired transactions use
+# separately owner-admitted exact generations through the pinned root session.
 PRESERVATION_CUTOVER_ENABLED = False
 WORKER_PIN = BASE / 'repository-write-release.env'
 PARTS = ('dist','node_modules','tool','policy','ops','config','src','bin','prompt','package.json','package-lock.json')
@@ -162,12 +162,16 @@ def restart(tree):
         ctl('stop', WORKER_UNIT) if worker_unit_installed() else None
     ctl('restart', UNIT)
 
-def paired_transaction(lock,reg,*,recover=False):
-    # Internal source hook only; live admission is deliberately not enabled.
-    # The caller must be the existing root main holding its existing lock.
-    # The root session loads a fixed pinned operator, never a caller factory.
-    if not PRESERVATION_CUTOVER_ENABLED:
+def require_paired_admission_route(reg):
+    # Routing is not authority. Old generations cannot enter the new session.
+    h=reg.get('operatorHashes')
+    if type(h) is not dict or not isinstance(h.get('browsing-pair-activation-admission.py'),str) or not re.fullmatch('[0-9a-f]{64}',h['browsing-pair-activation-admission.py']):
         raise RuntimeError('PAIRED_CUTOVER_NOT_ADMITTED')
+
+def paired_transaction(lock,reg,*,recover=False):
+    # Existing root session validates the separate owner record before any
+    # durable pending write. Never infer authority from a global boolean.
+    require_paired_admission_route(reg)
     import stat
     p=pathlib.Path(__file__).with_name('browsing-pair-root-session.py')
     s=p.lstat()
@@ -206,7 +210,7 @@ def apply(reg,*,lock=None):
     # Route only complete paired registry metadata to the single pinned
     # controller. Never fall through to the legacy Console-only switch.
     if pair_required(new) or any(reg.get(k) is not None for k in ('browsingPair','browsingRuntimePlan','maintenanceBootstrap','guardedRollback')):
-        if not PRESERVATION_CUTOVER_ENABLED:raise RuntimeError('PAIRED_CUTOVER_NOT_ADMITTED')
+        require_paired_admission_route(reg)
         if not pair_required(new) or any(reg.get(k) is None for k in ('browsingPair','browsingRuntimePlan','maintenanceBootstrap','guardedRollback')):
             raise RuntimeError('PAIRED_APPLY_REGISTRY_MISMATCH')
         if lock is None:raise RuntimeError('PAIRED_DEPLOYMENT_LOCK_REQUIRED')

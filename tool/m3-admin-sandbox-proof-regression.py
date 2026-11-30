@@ -89,7 +89,11 @@ class Proofs(unittest.TestCase):
  def test_dispatch_source_order(self):
   source=(ROOT/'browsing-pair-root-session.py').read_text()
   pos=source.index('prep[\'admit_sandbox\'](reg,deploy,gates)')
-  self.assertLess(source.index("if recover:return cut['recover']"),pos)
-  self.assertLess(pos,source.index("return cut['apply']",pos))
+  recovery=source.index("authority['admit_recovery'](session,b,state)")
+  self.assertLess(recovery,source.index("return cut['recover']",recovery))
+  self.assertLess(source.index("return cut['recover']",recovery),pos)
+  self.assertLess(pos,source.index("authority['admit_forward']",pos))
+  self.assertLess(source.index("authority['admit_forward']",pos),source.index("return cut['apply']",pos))
+  self.assertIn('activation_admission=admit',source)
   self.assertIn('PRESERVATION_CUTOVER_ENABLED = False',(ROOT/'deploy.py').read_text())
 if __name__=='__main__':unittest.main()
