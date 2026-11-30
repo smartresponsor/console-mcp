@@ -37,9 +37,68 @@ def same_files(pid,tid):
     return True if result==0 else False if result>0 else None
 def progress(msg):
     return None
+def stat_info(p):
+    s=(p/'stat').read_text().rsplit(')',1)[1].split()
+    if len(s)<=19 or not s[19].isdigit():raise ValueError('PROC_STAT')
+    return (s[0],s[19])
+
+def dead_group(p):
+    # Only stable, already-zombified groups without live threads or
+    # descriptor/namespace handles. A zombie leader with live threads
+    # must never qualify. Any ambiguity is an ordinary scan failure.
+    def sample():
+        head=stat_info(p)
+        if head[0]!='Z':return None
+        tasks=sorted((p/'task').iterdir(),key=lambda x:x.name)
+        if not tasks or len(tasks)>4096 or any(not x.name.isdecimal() for x in tasks):return None
+        rows=[]
+        for t in tasks:
+            s=stat_info(t)
+            if s[0]!='Z' or any((t/'fd').iterdir()):return None
+            try:os.readlink(t/'ns/net')
+            except FileNotFoundError:pass
+            else:return None
+            rows.append((t.name,s[1]))
+        if p.name not in {t[0] for t in rows} or any((p/'fd').iterdir()):return None
+        try:os.readlink(p/'ns/net')
+        except FileNotFoundError:pass
+        else:return None
+        if stat_info(p)!=head:return None
+        if sorted(x.name for x in (p/'task').iterdir())!=sorted(t[0] for t in rows):return None
+        return {'pid':int(p.name),'startTicks':head[1],'threads':rows}
+    first=sample()
+    if first is None:return None
+    return first if sample()==first else None
+
+def dead_group_identity(p):
+    # A dead descriptor group is still a process/cgroup member.
+    # Capture full non-network identity around the existing two-sample proof.
+    def sample():
+        a=(p/'stat').read_text().rsplit(')',1)[1].split()
+        if len(a)<=19 or not a[19].isdigit():
+            raise ValueError('PROC_STAT')
+        return dict(pid=int(p.name),uid=p.stat().st_uid,startTicks=a[19],
+                    state=a[0],ppid=int(a[1]),
+                    cgroup=(p/'cgroup').read_text().strip(),netns=None)
+    before=sample()
+    if before['state']!='Z':
+        return None
+    if not before['cgroup']:
+        raise ValueError('PROC_CGROUP_EMPTY')
+    proof=dead_group(p)
+    if proof is None:
+        return None
+    after=sample()
+    if (before!=after or proof['pid']!=before['pid']
+            or proof['startTicks']!=before['startTicks']
+            or [p.name,before['startTicks']] not in [list(r) for r in proof['threads']]):
+        raise ProcessLookupError('DEAD_GROUP_IDENTITY_DRIFT')
+    return before,proof
+
 def scan(label):
     procs={};owners={};refs={};races=0;errors=[]
     metrics=dict(processes=0,threads=0,descriptorTables=0,descriptors=0,unverifiedThreadTables=0,deadlineReached=False,threadRaces=0,processRaces=0,identityRaces=0)
+    metrics['verifiedDeadGroups']=[]
     deadline=time.monotonic()+40
     def expired():
         if time.monotonic()<deadline:return False
@@ -65,6 +124,16 @@ def scan(label):
         if expired():break
         if not p.name.isdecimal():continue
         try:
+            if stat_info(p)[0]=='Z':
+                dead=dead_group_identity(p)
+                if dead is not None:
+                    if expired():break
+                    a,proof=dead
+                    procs[a['pid']]=a
+                    metrics['processes']+=1
+                    metrics['threads']+=len(proof['threads'])
+                    metrics['verifiedDeadGroups'].append(proof)
+                    continue
             a=proc_identity(p);pid=a['pid'];found=set()
             metrics['processes']+=1
             scan_table(p/'fd',found)
