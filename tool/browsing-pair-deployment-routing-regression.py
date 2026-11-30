@@ -19,8 +19,9 @@ def main():
         def forbidden(*a,**kw):raise RuntimeError('LEGACY_EFFECT_CALLED')
         n.update(atomic=forbidden,restart=forbidden,preservation_admission=forbidden,subprocess=types.SimpleNamespace(run=forbidden))
         deny(lambda:a(reg,lock=lock),'PAIRED_CUTOVER_NOT_ADMITTED')
-        # Test the prospective admitted routing only in this fixture.
-        n['PRESERVATION_CUTOVER_ENABLED']=True
+        # A declared pin is only routing eligibility, never authority.
+        reg['operatorHashes']={'browsing-pair-activation-admission.py':'f'*64}
+        need(n['PRESERVATION_CUTOVER_ENABLED'] is False,'LEGACY_GATE_STAYS_DISABLED')
         deny(lambda:a(reg),'PAIRED_DEPLOYMENT_LOCK_REQUIRED')
         for k in ('browsingPair','browsingRuntimePlan','maintenanceBootstrap','guardedRollback'):
             q=dict(reg);del q[k];deny(lambda:a(q,lock=lock),'PAIRED_APPLY_REGISTRY_MISMATCH')
@@ -34,7 +35,7 @@ def main():
         tx=t/'transaction.json';tx.write_text(json.dumps({'kind':'browsing-pair-first-rollout','phase':'pending'}))
         need(r(reg,lock=lock)=='FIXTURE' and calls==[False,True],'RECOVER_ROUTE')
         n['paired_transaction']=p
-        n['PRESERVATION_CUTOVER_ENABLED']=False
+        reg.pop('operatorHashes')
         deny(lambda:r(reg,lock=lock),'PAIRED_CUTOVER_NOT_ADMITTED')
         deny(lambda:r(reg),'PAIRED_DEPLOYMENT_LOCK_REQUIRED')
         deny(lambda:r(dict(reg,browsingPair=None),lock=lock),'PAIRED_RECOVERY_JOURNAL_MISMATCH')
@@ -46,7 +47,7 @@ def main():
     raw=(D/'prepare.py').read_bytes();tree=ast.parse(raw)
     names=next(ast.literal_eval(x.value) for x in tree.body if isinstance(x,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='OPERATORS' for t in x.targets))
     h={k:'0'*64 for k in names};scope=s['declared_operator_scope']
-    need(scope(raw,h)==names and 'browsing-pair-seal.py' not in names,'EXACT_INSTALL_SCOPE')
+    need(scope(raw,h)==names and 'browsing-pair-seal.py' not in names and 'browsing-pair-activation-admission.py' in names,'EXACT_INSTALL_SCOPE')
     q=dict(h);q['browsing-pair-seal.py']='a'*64;deny(lambda:scope(raw,q),'ROOT_SESSION_OPERATOR_SET')
     q=dict(h);del q['browsing-pair-fixed-host.py'];deny(lambda:scope(raw,q),'ROOT_SESSION_OPERATOR_SET')
     q=dict(h);q['deploy.py']='bad';deny(lambda:scope(raw,q),'ROOT_SESSION_OPERATOR_SET')
