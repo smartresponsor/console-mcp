@@ -48,6 +48,24 @@ class DeploymentContract(unittest.TestCase):
         self.addCleanup(self.patch.stop)
         self.actions = []
 
+    def test_check_start_deadline_covers_systemd_startup(self):
+        with patch.object(subprocess, 'run') as run:
+            for role in ('candidate', 'rollback'):
+                unit = 'console-mcp-' + role + '-check.service'
+                D['ctl']('restart', unit)
+                run.assert_called_once_with(['/usr/bin/systemctl', 'restart', unit],
+                                            check=True, timeout=105, stdout=subprocess.DEVNULL)
+                run.reset_mock()
+            for args in (('restart', 'console-mcp.service'), ('stop', 'console-mcp-candidate-check.service'), ('daemon-reload',)):
+                D['ctl'](*args)
+                run.assert_called_once_with(['/usr/bin/systemctl', *args],
+                                            check=True, timeout=45, stdout=subprocess.DEVNULL)
+                run.reset_mock()
+        unit = 'console-mcp-candidate-check.service'
+        with patch.object(subprocess, 'run', side_effect=subprocess.TimeoutExpired(['systemctl', 'restart', unit], 105)):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                D['ctl']('restart', unit)
+
     def test_native_proof_diagnostic_preserves_reason_and_safe_evidence(self):
         result = {
             'ok': False, 'status': 'WEB_VISIBLE_SESSION_REQUIRED',

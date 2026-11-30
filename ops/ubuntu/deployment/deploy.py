@@ -105,7 +105,15 @@ def override(tree, preservation_binding=None):
     lines += ['BindReadOnlyPaths=' + str(tree / n) + ':' + LIVE + '/' + n for n in PARTS if (tree / n).exists()]
     return ('\n'.join(lines)+'\n').encode()
 
-def ctl(*args): subprocess.run(['/usr/bin/systemctl', *args],check=True,timeout=45,stdout=subprocess.DEVNULL)
+def ctl(*args):
+    # Isolated check startup includes all ExecStartPost witnesses. Allow the
+    # unit's 90-second startup deadline plus bounded D-Bus completion margin.
+    # No change to production restart, stop, or other command budgets.
+    check_restart = args in (
+        ('restart', 'console-mcp-candidate-check.service'),
+        ('restart', 'console-mcp-rollback-check.service'),
+    )
+    subprocess.run(['/usr/bin/systemctl', *args], check=True, timeout=105 if check_restart else 45, stdout=subprocess.DEVNULL)
 def worker_unit_installed():
     result = subprocess.run(['/usr/bin/systemctl', 'show', '--property=LoadState', '--value', WORKER_UNIT],
                             check=False, timeout=15, capture_output=True, text=True)
