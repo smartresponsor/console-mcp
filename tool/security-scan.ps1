@@ -60,7 +60,7 @@ try {
         observed = $observed
         scanned_count = if ($observed) { @($report.paths.scanned).Count } else { 0 }
         error_count = $errorCount
-        errors = if ($observed) { @($report.errors | Select-Object -First 20 | ForEach-Object { [ordered]@{ type = $_.type; code = $_.code; level = $_.level; path = $_.path } }) } else { @() }
+        errors = @(if ($observed) { $report.errors | Select-Object -First 20 | ForEach-Object { [ordered]@{ type = $_.type; code = $_.code; level = $_.level; path = $_.path } } })
         finding_count = $findings.Count
         findings_truncated = ($findings.Count -gt 200)
         findings = @($findings | Select-Object -First 200)

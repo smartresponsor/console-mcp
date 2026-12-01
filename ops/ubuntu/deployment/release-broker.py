@@ -707,14 +707,20 @@ def validation_retirement_witness():
     hashes=registry.get('operatorHashes')
     if type(hashes) is not dict:
         raise RuntimeError('RELEASE_VALIDATION_RETIREMENT_PIN_MISSING')
-    modules={}
+    pinned={}
     for name in ('browsing-pair-release-fence.py','browsing-pair-host-service.py'):
-        member=BASE/name
-        raw=stable_member(member)
+        raw=stable_member(BASE/name)
         if hashlib.sha256(raw).hexdigest()!=hashes.get(name):
             raise RuntimeError('RELEASE_VALIDATION_RETIREMENT_OPERATOR_DRIFT')
-        namespace={'__name__':'broker_validation_retirement','__file__':str(member)}
-        exec(compile(raw,str(member),'exec'),namespace)
+        pinned[name]=raw
+    if stable_member(BASE/'registry.json')!=registry_raw:
+        raise RuntimeError('RELEASE_VALIDATION_RETIREMENT_REGISTRY_DRIFT')
+    # Admit and compile the whole observer pair before executing either module.
+    compiled={name:compile(raw,str(BASE/name),'exec') for name,raw in pinned.items()}
+    modules={}
+    for name,code in compiled.items():
+        namespace={'__name__':'broker_validation_retirement','__file__':str(BASE/name)}
+        exec(code,namespace)
         modules[name]=namespace
     try:
         retired=modules['browsing-pair-release-fence.py']['require_retired'](modules['browsing-pair-host-service.py']['empty'])
