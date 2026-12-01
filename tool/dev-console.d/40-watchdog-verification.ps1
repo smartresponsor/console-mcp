@@ -38,10 +38,18 @@ function Invoke-WatchdogVerifyAndHeal {
 
     $ok = [bool]($ready -and $ready.ok)
     $status = if ($ok) { 'VERIFY_AND_HEAL_READY' } else { 'VERIFY_AND_HEAL_EXHAUSTED' }
-    if (-not $ok) {
-        $reasonText = "system not ready after $MaxAttempts attempts; not_ready=$(($ready.not_ready) -join ','); failure_reason=$($ready.failure_classification.reason)"
-        if (Get-Command Invoke-WatchdogAlertIfNeeded -ErrorAction SilentlyContinue) {
-            Invoke-WatchdogAlertIfNeeded -Status $status -Ok $false -Reason $reasonText
+    # Keep verify/heal authorization and result semantics intact. The separate
+    # operational health observation controls only its own alert channel.
+    $health = $ready.operational_health
+    if (Get-Command Invoke-WatchdogAlertIfNeeded -ErrorAction SilentlyContinue) {
+        if ($health -and $health.profile -in @('interactive','remote-only') -and
+                $health.status -in @('HEALTHY','REMOTE_ONLY','DEGRADED','FAILED','UNKNOWN')) {
+            $healthy = ($health.status -in @('HEALTHY','REMOTE_ONLY'))
+            $alertKey = "system-ready:$($health.profile):$($health.status)"
+            $reasonText = "profile=$($health.profile); severity=$($health.alert_severity); local transport evidence only; native=$($health.native_browser_available); recovery=$($health.recovery_supervision_available)"
+            Invoke-WatchdogAlertIfNeeded -Status $alertKey -Ok $healthy -Reason $reasonText -OperationalHealth
+        } else {
+            Invoke-WatchdogAlertIfNeeded -Status 'system-ready:unknown:UNKNOWN' -Ok $false -Reason 'Operational health evidence unavailable' -OperationalHealth
         }
     }
     Write-WatchdogState -Status $status -Ok $ok -Actions @([pscustomobject]@{ action = 'watchdog-verify-and-heal'; reason = 'bounded end-to-end SYSTEM_READY verification with retry'; task_heal = $taskHeal }) -Detail ([pscustomobject]@{ task_heal = $taskHeal; attempts = @($attempts); system_ready = $ready }) | Out-Null
