@@ -87,16 +87,28 @@ def current():
                           separators=(",", ":")).encode())
 
 
-def authority():
+def namespace_identity(path):
+    s = os.stat(path)
+    return s.st_dev, s.st_ino
+
+
+def authority(bound=False):
     need(os.geteuid() == 0, "CDP_BOOT_ROOT_REQUIRED")
-    need(os.readlink("/proc/self/ns/net") == os.readlink("/proc/1/ns/net"),
+    # systemd's privileged mount setup resolves PID 1's namespace before
+    # dropping capabilities. The limited service compares nsfs identity,
+    # not a numeric inode from a previous boot or an environment variable.
+    host = RUNTIME/"host-netns" if bound else Path("/proc/1/ns/net")
+    if bound:
+        protected(RUNTIME, True)
+        need(os.path.ismount(host), "CDP_BOOT_HOST_NAMESPACE_BIND_REQUIRED")
+    need(namespace_identity("/proc/self/ns/net") == namespace_identity(host),
          "CDP_BOOT_HOST_NAMESPACE")
     need({name: pwd.getpwnam(name).pw_uid for name in IDS} == IDS, "CDP_BOOT_UID_DRIFT")
     need(pin(POLICY) == POLICY_PIN, "CDP_BOOT_POLICY_PIN")
 
 
-def ensure(allow_create):
-    authority()
+def ensure(allow_create, bound=False):
+    authority(bound)
     observed = current()
     if observed is None:
         need(allow_create, "CDP_BOOT_TABLE_ABSENT")
@@ -158,7 +170,8 @@ def witness():
 
 
 def locked(action):
-    authority()
+    bound = action.endswith("-bound")
+    authority(bound)
     locks = []
     try:
         for name in ("broker.lock", "lock"):
@@ -168,13 +181,13 @@ def locked(action):
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             s, t = os.fstat(fd), path.lstat()
             need((s.st_dev, s.st_ino) == (t.st_dev, t.st_ino), "CDP_BOOT_LOCK_DRIFT")
-        if action == "ensure":
+        if action in ("ensure", "ensure-bound"):
             revoke_witness()
-            ensure(True)
+            ensure(True, bound)
             publish()
             print("M8_CDP_BOOT_POLICY_READY")
         else:
-            ensure(False)
+            ensure(False, bound)
             print("M8_CDP_BOOT_KERNEL_VERIFIED")
     finally:
         for fd in reversed(locks):
@@ -183,7 +196,7 @@ def locked(action):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("action", choices=("ensure", "verify", "witness"))
+    p.add_argument("action", choices=("ensure-bound", "verify-bound", "verify", "witness"))
     a = p.parse_args()
     if a.action == "witness":
         need(os.getuid() == IDS["alex"] and os.geteuid() == IDS["alex"], "CDP_BOOT_OWNER_UID")

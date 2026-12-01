@@ -14,6 +14,29 @@ class Boot(unittest.TestCase):
     def test_exact_policy(self):
         self.assertEqual(m.pin(m.POLICY), m.POLICY_PIN)
 
+    def test_bound_namespace_requires_mount_and_matches_identity(self):
+        from contextlib import ExitStack
+        from types import SimpleNamespace
+        for mounted, observed, error in (
+            (False, (5, 10), "BIND_REQUIRED"),
+            (True, (5, 11), "HOST_NAMESPACE"),
+            (True, (5, 10), None),
+        ):
+            with ExitStack() as stack:
+                stack.enter_context(patch.object(m.os, "geteuid", return_value=0))
+                stack.enter_context(patch.object(m, "protected"))
+                stack.enter_context(patch.object(m.os.path, "ismount", return_value=mounted))
+                stack.enter_context(patch.object(m.pwd, "getpwnam", side_effect=lambda n: SimpleNamespace(pw_uid=m.IDS[n])))
+                ns=stack.enter_context(patch.object(m, "namespace_identity", side_effect=[(5, 10), observed]))
+                if error:
+                    with self.assertRaisesRegex(RuntimeError,error):
+                        m.authority(True)
+                    if not mounted:
+                        ns.assert_not_called()
+                else:
+                    m.authority(True)
+                    self.assertEqual(ns.call_args_list[1].args[0], m.RUNTIME/"host-netns")
+
     def test_existing_exact_table_no_mutation(self):
         with patch.object(m,"authority"), patch.object(m,"current",return_value=m.KERNEL_PIN), patch.object(m,"run") as run:
             self.assertEqual(m.ensure(True),m.KERNEL_PIN)

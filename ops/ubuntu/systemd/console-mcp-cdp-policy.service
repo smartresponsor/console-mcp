@@ -7,7 +7,8 @@ Before=systemd-user-sessions.service user@1000.service
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/usr/bin/python3 -I -B /opt/console-mcp-deploy/cdp-local-boot.py ensure
+ExecStart=/usr/bin/python3 -I -B /opt/console-mcp-deploy/cdp-local-boot.py ensure-bound
+BindReadOnlyPaths=/proc/1/ns/net:/run/console-mcp-cdp-policy/host-netns
 RuntimeDirectory=console-mcp-cdp-policy
 RuntimeDirectoryMode=0755
 UMask=0077

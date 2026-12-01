@@ -68,6 +68,13 @@ The witness is root-owned and contains only the boot ID and exact policy and
 kernel pins. It is not a live kernel attestation; privileged firewall reloads
 after the guard starts can invalidate it. Review firewall-manager reload
 behavior and verify the actual kernel before declaring protection durable.
+The service retains only CAP_NET_ADMIN. The native transient service
+proved that direct dereference of PID 1's net namespace requires additional
+ptrace access, so the privileged systemd mount setup now binds the host
+nsfs reference read-only into the runtime directory. The restricted service
+requires the bind mount and compares device/inode against its own namespace;
+no CAP_SYS_PTRACE, stale numeric namespace pin, or skipped identity check.
+Native systemd sandbox verification remains mandatory before installation.
 No reboot or running browser restart is performed by installation.
 A real cold-boot acceptance and authenticated browser workflow remain
 separate gates; do not assume that unit configuration alone proves them.
