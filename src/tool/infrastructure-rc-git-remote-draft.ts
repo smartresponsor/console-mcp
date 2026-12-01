@@ -1,45 +1,81 @@
 import { z } from "zod";
-import { existsSync, realpathSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
 import path from "node:path";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { ConsolePolicy } from "../Policy/ConsolePolicy.js";
 import type { ConsoleAuthConfig } from "../Security/Auth/ConsoleAuth.js";
 import { assertAllowedRoot } from "../Policy/PathGuard.js";
 import { runSupervisedCommand } from "../Infrastructure/Process/SupervisedCommand.js";
+import { assertOwnerRepositoryMutationRoot } from "../Infrastructure/Process/RepositoryMutationContract.js";
 import { buildConsoleMutationToolRegistration, textResult } from "./common.js";
 
-// RC staging only; deliberately not installed into the production registration.
-export const gitRemoteAddInput=z.object({
- workspacePath:z.string().min(1),
- remote:z.literal("origin").default("origin"),
- repository:z.literal("smartresponsor/console-mcp"),
- confirmAdd:z.boolean().default(false)
+export const gitRemoteAddInput = z.object({
+  workspacePath: z.string().min(1),
+  remote: z.literal("origin").default("origin"),
+  repository: z.string().regex(/^[a-z0-9][a-z0-9-]{0,38}\/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/),
+  confirmAdd: z.boolean().default(false),
 }).strict();
 
-export async function addGuardedGitRemote(policy:ConsolePolicy,input:unknown){
- const params=gitRemoteAddInput.parse(input);
- const cwd=assertAllowedRoot(params.workspacePath,policy.allowedRoots);
- // Deny symlink indirection: the resolved physical workspace must be the approved RC directory.
- let physical:string;
- try { physical=realpathSync(cwd); }
- catch { return {ok:false,status:"RC_WORKSPACE_NOT_FOUND"}; }
- if(physical!==cwd)return {ok:false,status:"RC_WORKSPACE_SYMLINK_DENIED"};
- if(!existsSync(path.join(cwd,".git")))return {ok:false,status:"GIT_REPOSITORY_REQUIRED"};
- // Restrict to the dedicated, disposable RC checkout, never the live checkout.
- if(path.basename(cwd)!=="console-mcp-infra-rc1-20261022")
-   return {ok:false,status:"RC_WORKSPACE_REQUIRED"};
- const existing=await runSupervisedCommand(cwd,"git",["remote","get-url","origin"],10000,4096);
- if(existing.ok)return {ok:false,status:"REMOTE_ALREADY_EXISTS"};
- if(existing.exitCode!==2)return {ok:false,status:"REMOTE_INSPECTION_FAILED"};
- if(!params.confirmAdd)return {ok:false,status:"CONFIRMATION_REQUIRED"};
- const url="https://github.com/smartresponsor/console-mcp.git";
- const action=await runSupervisedCommand(cwd,"git",["remote","add","origin",url],10000,4096);
- return action.ok?{ok:true,status:"REMOTE_ADDED",remote:"origin",repository:params.repository}:
-  {ok:false,status:"REMOTE_ADD_FAILED"};
+const active = new Set<string>();
+export async function addGuardedGitRemote(policy: ConsolePolicy, input: unknown) {
+  const { workspacePath, remote, repository, confirmAdd } = gitRemoteAddInput.parse(input);
+  const workspaceRoot = assertAllowedRoot(policy.workspaceRoot, policy.allowedRoots);
+  const cwd = assertAllowedRoot(workspacePath, policy.allowedRoots);
+  const relative = path.relative(workspaceRoot, cwd);
+  const binding = relative.split(path.sep).join("/");
+  const refuse = (status: string) => ({ ok: false, status });
+  if (!relative || path.isAbsolute(relative) || relative.split(path.sep).includes("..") ||
+      !policy.repositoryRemotes || !Object.hasOwn(policy.repositoryRemotes, binding) ||
+      policy.repositoryRemotes[binding] !== repository) return refuse("GIT_REMOTE_DESTINATION_NOT_AUTHORIZED");
+  const requested = path.resolve(workspacePath);
+  const gitDir = path.join(cwd, ".git");
+  try {
+    if (path.relative(requested, cwd) || lstatSync(requested).isSymbolicLink() ||
+        !lstatSync(gitDir).isDirectory() || realpathSync.native(gitDir) !== gitDir) return refuse("GIT_REPOSITORY_PATH_UNSAFE");
+    assertOwnerRepositoryMutationRoot(cwd);
+    const config = lstatSync(path.join(gitDir, "config"));
+    if (!config.isFile() || config.nlink !== 1) return refuse("GIT_REPOSITORY_PATH_UNSAFE");
+  } catch {
+    return refuse("GIT_REPOSITORY_PATH_UNSAFE");
+  }
+  if (active.has(cwd)) return refuse("GIT_REMOTE_CONFIG_BUSY");
+  active.add(cwd);
+  try {
+    const git = (args: string[]) => runSupervisedCommand(cwd, "git", args, 10000, 4096);
+    const url = `https://github.com/${repository}.git`;
+    const rewritten = await git(["ls-remote", "--get-url", url]);
+    if (!rewritten.ok || rewritten.stdout.trim() !== url) return refuse("GIT_REMOTE_DESTINATION_REWRITTEN");
+    const pushRules = await git(["config", "--null", "--get-regexp", "^url\\..*\\.pushinsteadof$"]);
+    if ((!pushRules.ok && pushRules.exitCode !== 1) || pushRules.stdout.split("\0").filter(Boolean).some(rule => {
+      const separator = rule.indexOf("\n");
+      return separator < 0 || url.startsWith(rule.slice(separator + 1));
+    })) return refuse("GIT_REMOTE_DESTINATION_REWRITTEN");
+    const configured = await git(["remote"]);
+    if (!configured.ok) return refuse("REMOTE_INSPECTION_FAILED");
+    async function matches() {
+      const [fetch, push] = await Promise.all([
+        git(["remote", "get-url", "--all", remote]),
+        git(["remote", "get-url", "--push", "--all", remote]),
+      ]);
+      return fetch.ok && push.ok && fetch.stdout.trim() === url && push.stdout.trim() === url;
+    }
+    if (configured.stdout.trim().split(/\r?\n/).includes(remote)) {
+      return await matches() ? { ok: true, status: "REMOTE_ALREADY_CONFIGURED", remote, repository }
+        : refuse("REMOTE_ALREADY_EXISTS");
+    }
+    if (!confirmAdd) return refuse("CONFIRMATION_REQUIRED");
+    const added = await git(["remote", "add", remote, url]);
+    if (!added.ok || !await matches()) return refuse("REMOTE_ADD_FAILED");
+    return { ok: true, status: "REMOTE_ADDED", remote, repository };
+  } finally {
+    active.delete(cwd);
+  }
 }
-export function registerGitRemoteAddDraft(server:McpServer,policy:ConsolePolicy,authConfig:ConsoleAuthConfig):void{
- server.registerTool("write.repo.git.remote.add",{
-  description:"Add the approved Console MCP origin only to the isolated RC1 workspace.",
-  inputSchema:gitRemoteAddInput,...buildConsoleMutationToolRegistration(authConfig)
- },async input=>textResult(await addGuardedGitRemote(policy,input)));
+
+export function registerGitRemoteAddDraft(server: McpServer, policy: ConsolePolicy, authConfig: ConsoleAuthConfig): void {
+  server.registerTool("write.repo.git.remote.add", {
+    description: "Add a GitHub HTTPS origin explicitly authorized for this repository workspace by Console policy.",
+    inputSchema: gitRemoteAddInput,
+    ...buildConsoleMutationToolRegistration(authConfig),
+  }, async input => textResult(await addGuardedGitRemote(policy, input)));
 }
