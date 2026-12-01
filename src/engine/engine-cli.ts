@@ -1,5 +1,6 @@
 import { resolveMcpSiblingRepository } from "../service/mcp-sibling-repository.js";
 import { mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
+import { durableEngineAppend } from "./EngineDurablePublication.js";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -188,9 +189,13 @@ async function ensureRuntime(): Promise<void> {
 }
 
 async function touchJsonl(filePath: string): Promise<void> {
-  if (!existsSync(filePath)) {
-    await writeFile(filePath, "", "utf8");
+  if (process.platform === "linux") {
+    await durableEngineAppend(filePath, "");
+    return;
   }
+  if (!existsSync(filePath)) await writeFile(filePath, "", {encoding:"utf8",flag:"ax",mode:0o600}).catch(error => {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  });
 }
 
 async function go(args: string[]): Promise<Record<string, unknown>> {

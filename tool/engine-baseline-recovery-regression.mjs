@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, writeFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { execFileSync, spawn } from "node:child_process";
@@ -8,7 +8,8 @@ import { createHash } from "node:crypto";
 import { createEnginePaths, enqueueTask, recordEngineExecutionSpecification, getEngineTaskStatus, recoverEnginePreSubmitBaseline, authorizeEngineTaskExecution, hasEngineGitBaseline } from "../dist/engine/engine-core.js";
 import { runEngineCycleStep } from "../dist/engine/engine-cycle.js";
 
-const root = await mkdtemp(path.join(tmpdir(), "engine-baseline-recovery-"));
+// The disposable fixture is not an owner-managed repository.
+const root = await mkdtemp(path.join(process.platform==="linux"?"/tmp":tmpdir(), "engine-baseline-recovery-"));
 const workspace = path.join(root, "fixture");
 const paths = createEnginePaths(path.join(root, "runtime"), root);
 const hash = text => createHash("sha256").update(text).digest("hex");
@@ -17,7 +18,11 @@ try {
   execFileSync("git", ["init", "--quiet"], {cwd:root});
   execFileSync("git", ["-c","commit.gpgsign=false","-c","core.hooksPath=/dev/null","-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","--allow-empty","-qm","parent"], {cwd:root});
   await mkdir(workspace);
-  const enqueue = await enqueueTask(paths, "fixture", true, "cli", workspace);
+  const previousUmask=process.umask(0o002);
+  let enqueue;
+  try { enqueue = await enqueueTask(paths, "fixture", true, "cli", workspace); }
+  finally { process.umask(previousUmask); }
+  if (process.platform==="linux") assert.equal((await stat(paths.eventLog)).mode & 0o777,0o600);
   assert.equal(enqueue.ok, true);
   const id = enqueue.task_id;
   const spec = await recordEngineExecutionSpecification(paths, id, {content:"Read only fixture", sourcePrompt:"Read only fixture", mutationPolicy:"read_only"});

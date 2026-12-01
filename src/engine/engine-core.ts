@@ -1922,7 +1922,15 @@ function normalizePhase(task: EngineTask): void {
 }
 
 async function touch(filePath: string): Promise<void> {
-  if (!existsSync(filePath)) await writeFile(filePath, "", "utf8");
+  // Create with the same custody contract as later durable appends. Never
+  // truncate an existing log or chmod an untrusted historical file.
+  if (process.platform === "linux") {
+    await durableEngineAppend(filePath, "");
+    return;
+  }
+  if (!existsSync(filePath)) await writeFile(filePath, "", {encoding:"utf8",flag:"ax",mode:0o600}).catch(error => {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  });
 }
 
 type EngineEnqueueDedupeLock =
