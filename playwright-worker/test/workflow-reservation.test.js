@@ -27,6 +27,7 @@ test('Console workflow reservation uses real shared kernel authority and fences 
  const id=randomUUID(),a=await client('one',()=>reservations.reserve(id,A,10000));
  try{
   await reject(client('two',()=>reservations.reserve(id,B,10000)),'WEB_WORKFLOW_BUSY');
+  await reject(client('two',()=>otherProcessModel.reserve(id,B,10000)),'CROSS_PROCESS_LEASE_BUSY');
   await reject(client('two',()=>otherProcessModel.reserve(randomUUID(),A,10000)),'CROSS_PROCESS_LEASE_BUSY');
   await reject(client('two',()=>reservations.reserve(randomUUID(),G,10000)),'CROSS_PROCESS_LEASE_BUSY');
   const b=await client('two',()=>otherProcessModel.reserve(randomUUID(),B,10000));

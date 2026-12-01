@@ -4,11 +4,13 @@ import { getMcpRequestContext } from "../Infrastructure/Diagnostics/RequestConte
 import { acquireVisibleProcessLease, inspectVisibleProcessLeaseRoot, runWithHeldVisibleProcessLease, type ProcessLease } from "./visible-browser-process-lock.js";
 
 type HeldLease = Extract<ProcessLease,{ok:true}>;
-type Resource = { endpoint:string; browserInstance:string; targetId:string; level:"browser"|"target" };
-type Fence = { workflowId:string; generation:string };
+export type WorkflowResource = { endpoint:string; browserInstance:string; targetId:string; level:"browser"|"target" };
+type Resource = WorkflowResource;
+export type WorkflowFence = { workflowId:string; generation:string };
+type Fence = WorkflowFence;
 type Disposition = "verified"|"not_attempted"|"uncertain";
 type Entry = {
-  owner:string; fence:Fence; resource:Resource; lease:HeldLease; rootIdentity:string;
+  owner:string; fence:Fence; resource:Resource; lease:HeldLease; workflowLease:HeldLease; rootIdentity:string;
   started:number; expires:number; inFlight:boolean; closing:boolean; uncertain:boolean;
   timer?:ReturnType<typeof setTimeout>; finishing?:Promise<void>;
 };
@@ -47,7 +49,7 @@ export class BrowserWorkflowReservations {
   private entries=new Map<string,Entry>();
   private pending=new Set<string>();
 
-  async reserve(workflowId:string,resource:Resource,ttlMs:number):Promise<Fence & {expiresInMs:number}> {
+  async reserve(workflowId:string,resource:Resource,ttlMs:number,verify?:()=>Promise<void>):Promise<Fence & {expiresInMs:number}> {
     const owner=authenticatedOwner();validateResource(resource);ttl(ttlMs);
     if(!uuid.test(workflowId)) fail("WEB_WORKFLOW_ID_INVALID");
     if(this.entries.has(workflowId)||this.pending.has(workflowId)) fail("WEB_WORKFLOW_BUSY");
@@ -56,22 +58,31 @@ export class BrowserWorkflowReservations {
     const root=inspectVisibleProcessLeaseRoot();
     if(!root) return fail("CROSS_PROCESS_LEASE_UNAVAILABLE");
     this.pending.add(workflowId);
-    let held:HeldLease|undefined, transferred=false;
+    let held:HeldLease|undefined, workflowLease:HeldLease|undefined, transferred=false;
     try {
+      // Reuse the same kernel authority to fence the workflow ID even across Console processes.
+      const claim=await acquireVisibleProcessLease(JSON.stringify(["workflow",workflowId]),"browser",null);
+      if(!claim.ok) return fail(claim.reason);
+      workflowLease=claim;
       const result=await acquireVisibleProcessLease(key(resource),resource.level,resource.level==="target"?resource.targetId:null);
       if(!result.ok) return fail(result.reason);
       held=result;
       if(!held.isHeld()||inspectVisibleProcessLeaseRoot()?.identity!==root.identity) fail("CROSS_PROCESS_LEASE_UNAVAILABLE");
+      if(verify) await verify();
+      if(!workflowLease.isHeld()||!held.isHeld()||inspectVisibleProcessLeaseRoot()?.identity!==root.identity) fail("CROSS_PROCESS_LEASE_UNAVAILABLE");
       if(resource.level==="browser") await held.armRecoveryBarrier();
-      if(!held.isHeld()||inspectVisibleProcessLeaseRoot()?.identity!==root.identity) fail("CROSS_PROCESS_LEASE_UNAVAILABLE");
+      if(!workflowLease.isHeld()||!held.isHeld()||inspectVisibleProcessLeaseRoot()?.identity!==root.identity) fail("CROSS_PROCESS_LEASE_UNAVAILABLE");
       const started=performance.now(),fence={workflowId,generation:randomUUID()};
-      const e:Entry={owner,fence,resource:{...resource},lease:held,rootIdentity:root.identity,
+      const e:Entry={owner,fence,resource:{...resource},lease:held,workflowLease,rootIdentity:root.identity,
         started,expires:started+ttlMs,inFlight:false,closing:false,uncertain:false};
       this.entries.set(workflowId,e);transferred=true;this.schedule(e);
       return {...fence,expiresInMs:ttlMs};
     } finally {
       this.pending.delete(workflowId);
-      if(held&&!transferred) await held.release();
+      if(!transferred) {
+        try { if(held) await held.release(); }
+        finally { if(workflowLease) await workflowLease.release(); }
+      }
     }
   }
 
@@ -82,7 +93,7 @@ export class BrowserWorkflowReservations {
     return e;
   }
   private healthy(e:Entry) {
-    return e.lease.isHeld()&&inspectVisibleProcessLeaseRoot()?.identity===e.rootIdentity;
+    return e.lease.isHeld()&&e.workflowLease.isHeld()&&inspectVisibleProcessLeaseRoot()?.identity===e.rootIdentity;
   }
   private schedule(e:Entry) {
     if(e.timer) clearTimeout(e.timer);
@@ -99,13 +110,18 @@ export class BrowserWorkflowReservations {
     return e.finishing??=(async()=>{
       // Never clear a recovery barrier on an uncertain or lost lease.
       try {
-        if(e.resource.level==="browser"&&!e.uncertain&&this.healthy(e)) await e.lease.clearRecoveryBarrier();
+        if(e.resource.level==="browser"&&!e.uncertain) {
+          if(!this.healthy(e)) e.uncertain=true;
+          else try { await e.lease.clearRecoveryBarrier(); }
+          catch(error) { e.uncertain=true; throw error; }
+        }
       } finally {
-        await e.lease.release();
+        try { await e.lease.release(); } finally { await e.workflowLease.release(); }
       }
       this.entries.delete(e.fence.workflowId);
     })();
   }
+  resourceFor(fence:Fence):Resource { return {...this.lookup(fence).resource}; }
   renew(fence:Fence,ttlMs:number):{expiresInMs:number} {
     const e=this.lookup(fence);ttl(ttlMs);
     const now=performance.now();

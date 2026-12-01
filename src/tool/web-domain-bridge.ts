@@ -108,6 +108,12 @@ export function registerWebDomainBridgeTools(server: McpServer, authConfig: Cons
       inputSchema: typeof (definition.inputSchema as z.ZodObject<z.ZodRawShape>).extend === "function"
         ? (definition.inputSchema as z.ZodObject<z.ZodRawShape>).extend({
           browserSession: browserSessionSchema,
+          ...(consoleName === "write.web.browser.bind" ? { workflowControl: webZod.discriminatedUnion("action", [
+            webZod.object({action:webZod.literal("reserve"),workflowId:webZod.string().uuid(),level:webZod.enum(["browser","target"]),ttlMs:webZod.number().int().min(1).max(30000)}).strict(),
+            webZod.object({action:webZod.literal("renew"),workflowId:webZod.string().uuid(),generation:webZod.string().uuid(),ttlMs:webZod.number().int().min(1).max(30000)}).strict(),
+            webZod.object({action:webZod.literal("release"),workflowId:webZod.string().uuid(),generation:webZod.string().uuid()}).strict()
+          ]).optional() } : {}),
+          ...(["read_.web.page.capture","write.web.form.proposal.preview","write.web.form.fill"].includes(consoleName) ? { workflowFence:webZod.object({workflowId:webZod.string().uuid(),generation:webZod.string().uuid()}).strict().optional() } : {}),
           ...(consoleName === "write.web.form.fill" ? { approvalText: webZod.string().optional() } : {}),
           ...(consoleName === "write.web.page.click" ? { cookieConsentAction: webZod.literal("reject_optional").optional(), approved: webZod.boolean().optional(), expectedUrl: webZod.string().optional() } : {}),
           ...(["read_.web.page.capture", "write.web.form.proposal.preview", "write.web.target.open"].includes(consoleName) ? { targetId: webZod.string().regex(/^[A-Fa-f0-9]{32}$/).optional() } : {}),
@@ -116,6 +122,9 @@ export function registerWebDomainBridgeTools(server: McpServer, authConfig: Cons
       ...registration,
     }, async (input) => {
       const rawInput = isRecord(input) ? input : {};
+      // The guarded Console dispatcher consumes these fields; the provider may never interpret them.
+      if (rawInput.workflowControl !== undefined || rawInput.workflowFence !== undefined)
+        return textResult({ok:false,status:"WEB_WORKFLOW_DISPATCH_REQUIRED",automatic_retry_allowed:false});
       if (consoleName === "read_.web.page.capture" && "actionEvidenceId" in rawInput) {
         const session=rawInput.browserSession;
         if (!["isolated","visible","grants"].includes(String(session)) || Object.keys(rawInput).some(k=>!["actionEvidenceId","browserSession"].includes(k)))

@@ -609,7 +609,8 @@ function createProfileServer(profile: RuntimeProfile) {
         mcpTrace.transport_handle_completed = true;
         applyRepositoryExecutionSummary(mcpTrace);
         recordMethodTraceEnd(profile, methodObservations, mcpTrace.correlation_id, "transport_completed", res.statusCode, Date.now() - requestStartedAt, null);
-      }, browserBindingScope);
+      }, browserBindingScope, (authConfig.mode === "bearer" || authConfig.mode === "oauth") &&
+        !trustedNetworkSocket && !trustedLoopingSocket && !trustedRepoSocket);
     } catch (error) {
       const sanitized = sanitizeDiagnosticError(error);
       mcpTrace.exception_class = sanitized.className;
