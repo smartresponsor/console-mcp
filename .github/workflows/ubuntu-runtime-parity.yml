@@ -56,6 +56,14 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run build
+      - name: Install relocated worker dependencies
+        run: npm run install:console-worker
+      - name: Install isolated Chromium test browser
+        run: npm --prefix playwright-worker exec -- playwright install chromium
+      - name: Relocated Console worker regression
+        env:
+          CONSOLE_WORKER_SMOKE_CHANNEL: chromium
+        run: npm run test:console-worker
       - name: ENG-16 multi-target ownership acceptance (Linux)
         if: runner.os == 'Linux'
         shell: bash

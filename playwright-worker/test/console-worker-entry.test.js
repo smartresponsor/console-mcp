@@ -7,6 +7,10 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
+test('Console worker preserves the visible attachment and approval contract', async () => {
+  await import('../../tool/visible-worker-contract-integration.mjs');
+});
+
 test('relocated Console worker preserves health and authenticated dispatch', {timeout: 15000}, async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'console-worker-'));
   const child = spawn(process.execPath, [fileURLToPath(new URL('../src/worker.js', import.meta.url))], {

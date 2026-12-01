@@ -14,7 +14,9 @@ const artifact = { filePath, artifact: { filename, size: payload.byteLength } };
 await writeFile(filePath, payload);
 let browser;
 try {
-  browser = await chromium.launch({ channel: 'msedge', headless: true });
+  const channel = process.env.CONSOLE_WORKER_SMOKE_CHANNEL || 'msedge';
+  assert.ok(['msedge', 'chromium'].includes(channel), 'Unsupported test browser channel');
+  browser = await chromium.launch({ channel, headless: true });
   const page = await browser.newPage();
   await page.setContent('<input id="hidden" type="file" accept=".pdf" style="display:none"><div id="picked"></div><script>document.getElementById("hidden").addEventListener("change", e => {document.getElementById("picked").textContent = e.target.files[0]?.name || "";})<\/script>');
   assert.equal(await page.locator('#hidden').isVisible(), false);
