@@ -716,6 +716,106 @@ def validation_retirement_witness():
     return {'registrySha256':hashlib.sha256(registry_raw).hexdigest(),'unitsRetired':True}
 
 
+def owner_handoff_receipts():
+    """Conservative durable inventory: unknown receipts require reconciliation."""
+    inventory={}
+    for label,folder,field,allowed in (
+            ('runs',RUNS,'runId',{'succeeded'}),
+            ('transactions',TRANSACTIONS,'transactionId',{'activated','rolled_back'})):
+        protected(folder)
+        if not folder.is_dir():raise RuntimeError('RELEASE_OWNER_RECEIPT_DIRECTORY')
+        entries=sorted(folder.iterdir())
+        if len(entries)>4096:raise RuntimeError('RELEASE_OWNER_RECEIPT_CAPACITY')
+        for entry in entries:
+            if not re.fullmatch('[a-f0-9]{32}[.]json',entry.name):
+                raise RuntimeError('RELEASE_OWNER_RECEIPT_UNKNOWN')
+            raw=stable_member(entry,limit=1024*1024)
+            item=exact_json(raw)
+            if (type(item) is not dict or item.get(field)!=entry.stem
+                    or not isinstance(item.get('sha'),str) or not SHA.fullmatch(item['sha'])
+                    or item.get('state') not in allowed):
+                raise RuntimeError('RELEASE_OWNER_TRANSACTION_UNRESOLVED')
+            if label=='transactions':
+                evidence=item.get('evidence')
+                operation=item.get('operation')
+                terminal=evidence.get(operation) if type(evidence) is dict and isinstance(operation,str) else None
+                if (type(item.get('schemaVersion')) is not int or item['schemaVersion']!=1 or type(terminal) is not dict
+                        or operation not in ('activate','rollback')
+                        or any(type(v) is not dict or v.get('authorizationReviewRequired') is True for v in evidence.values())
+                        or (item['state']=='activated' and (operation!='activate' or terminal.get('ok') is not True))
+                        or (item['state']=='rolled_back' and not (operation=='rollback' and terminal.get('ok') is True
+                            or operation=='activate' and terminal.get('pairedDisposition')=='rolled_back' and terminal.get('journalPhase')=='rolled_back'))):
+                    raise RuntimeError('RELEASE_OWNER_TRANSACTION_UNRESOLVED')
+            elif type(item.get('result')) is not dict or item['result'].get('ok') is not True or item['result'].get('authorizationReviewRequired') is True:
+                raise RuntimeError('RELEASE_OWNER_TRANSACTION_UNRESOLVED')
+            inventory[label+'/'+entry.name]=hashlib.sha256(raw).hexdigest()
+    return inventory
+
+
+def owner_handoff_witness(expected_generation,owner):
+    """Read-only witness, not a release authorization.
+
+    An admitted root caller must hold broker.lock and controller lock through
+    observation AND CAS publication. This function does not acquire ownership,
+    clear unresolved receipts, or alter production.
+    """
+    config=policy()
+    lease=config.get('authorizationLease')
+    marker=config.get('ownerLifecycle')
+    if (getattr(config,'generation',None)!=expected_generation
+            or type(lease) is not dict or lease.get('owner')!=owner
+            or type(marker) is not dict or marker.get('owner')!=owner or marker.get('state')!='held'):
+        raise RuntimeError('RELEASE_OWNER_HANDOFF_POLICY_MISMATCH')
+    if not isinstance(owner,str) or not re.fullmatch('[A-Za-z0-9_.:-]{1,128}',owner):
+        raise RuntimeError('RELEASE_OWNER_HANDOFF_POLICY_MISMATCH')
+    receipts=owner_handoff_receipts()
+    baseline=premerge_production_snapshot()
+    registry_raw=stable_member(BASE/'registry.json')
+    journal_raw=stable_member(BASE/'transaction.json')
+    registry=exact_json(registry_raw);journal=exact_json(journal_raw)
+    pins={'registry.json':hashlib.sha256(registry_raw).hexdigest(),
+          'transaction.json':hashlib.sha256(journal_raw).hexdigest()}
+    if pins!=baseline['protectedState']:
+        raise RuntimeError('RELEASE_OWNER_HANDOFF_BASELINE_DRIFT')
+    if type(registry) is not dict or type(journal) is not dict:
+        raise RuntimeError('RELEASE_OWNER_HANDOFF_JOURNAL_INVALID')
+    sha=registry.get('candidate')
+    if not isinstance(sha,str) or not SHA.fullmatch(sha):
+        raise RuntimeError('RELEASE_OWNER_HANDOFF_JOURNAL_INVALID')
+    binding=deployment_binding(sha)
+    if binding.get('registrySha256')!=pins['registry.json'] or 'pairedJournalBinding' not in binding:
+        raise RuntimeError('RELEASE_OWNER_HANDOFF_PAIRED_PROOF_REQUIRED')
+    phase=journal.get('phase')
+    if phase not in ('committed','rolled_back'):
+        raise RuntimeError('RELEASE_OWNER_HANDOFF_JOURNAL_UNRESOLVED')
+    paired_validator(registry)['validate'](journal,registry)
+    runtime=baseline['runtime']['runtime']
+    expected_loaded=sha if phase=='committed' else binding['pairedJournalBinding']['guardedRollback']['sourceSHA']
+    if not isinstance(expected_loaded,str) or not SHA.fullmatch(expected_loaded):
+        raise RuntimeError('RELEASE_OWNER_HANDOFF_RUNTIME_MISMATCH')
+    if runtime.get('loadedRelease')!=expected_loaded or baseline['runtime'].get('transactionPhase')!=phase:
+        raise RuntimeError('RELEASE_OWNER_HANDOFF_RUNTIME_MISMATCH')
+    name='browsing-pair-checkpoint.py'
+    raw=stable_member(BASE/name)
+    if hashlib.sha256(raw).hexdigest()!=binding['operatorHashes'].get(name):
+        raise RuntimeError('RELEASE_OWNER_HANDOFF_CHECKPOINT_OPERATOR')
+    module={'__name__':'broker_owner_checkpoint','__file__':str(BASE/name)}
+    exec(compile(raw,str(BASE/name),'exec'),module)
+    generation=binding['rollbackCheckpoint']
+    pin=binding['pairedJournalBinding']['checkpointManifestSha256']
+    if module['verify'](BASE/'checkpoints'/generation,generation,pin) is not True:
+        raise RuntimeError('RELEASE_OWNER_HANDOFF_CHECKPOINT_UNVERIFIED')
+    if validation_retirement_witness()!={'registrySha256':pins['registry.json'],'unitsRetired':True}:
+        raise RuntimeError('RELEASE_OWNER_HANDOFF_SANDBOX_UNVERIFIED')
+    if (owner_handoff_receipts()!=receipts or premerge_production_snapshot()!=baseline
+            or stable_member(BASE/'registry.json')!=registry_raw or stable_member(BASE/'transaction.json')!=journal_raw
+            or stable_member(BASE/name)!=raw or getattr(policy(),'generation',None)!=expected_generation):
+        raise RuntimeError('RELEASE_OWNER_HANDOFF_BASELINE_DRIFT')
+    return {'schemaVersion':1,'owner':owner,'policyGeneration':expected_generation,
+            'phase':phase,'baseline':baseline,'checkpoint':generation,'checkpointManifestSha256':pin,
+            'receiptInventorySha256':hashlib.sha256(json.dumps(receipts,sort_keys=True,separators=(',',':')).encode()).hexdigest()}
+
+
 def prepare_completion_witness(transaction):
     """Read-only paired completion proof under the existing controller lock."""
     sha=transaction.get('sha')

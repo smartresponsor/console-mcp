@@ -181,4 +181,57 @@ class CompletedPrepareRecovery(unittest.TestCase):
                 for key in ('d','e','f'):
                     self.assertEqual(B['read_transaction'](key*32)['transaction']['state'],'review_required')
 
+class OwnerHandoffWitness(unittest.TestCase):
+    def test_receipt_inventory_denies_unresolved_history(self):
+        fn=B['owner_handoff_receipts'];g=fn.__globals__
+        with tempfile.TemporaryDirectory(dir='/tmp') as temp:
+            root=pathlib.Path(temp);runs=root/'runs';transactions=root/'transactions'
+            runs.mkdir();transactions.mkdir()
+            run=runs/('a'*32+'.json');tx=transactions/('b'*32+'.json')
+            run.write_text(json.dumps(dict(runId=run.stem,sha='c'*40,state='succeeded',result={'ok':True})))
+            terminal=dict(schemaVersion=1,transactionId=tx.stem,sha='d'*40,state='activated',operation='activate',evidence={'activate':{'ok':True}})
+            tx.write_text(json.dumps(terminal))
+            with patch.dict(g,RUNS=runs,TRANSACTIONS=transactions,protected=lambda p:None,stable_member=lambda p,**kw:p.read_bytes()):
+                inventory=fn();self.assertEqual(len(inventory),2)
+                for state in ('prepared','validated','prepare_failed','validate_failed','activate_running','review_required'):
+                    tx.write_text(json.dumps(dict(terminal,state=state)))
+                    with self.assertRaisesRegex(RuntimeError,'TRANSACTION_UNRESOLVED'):fn()
+                tx.write_text(json.dumps(dict(terminal,evidence={'activate':{'authorizationReviewRequired':True}})))
+                with self.assertRaisesRegex(RuntimeError,'TRANSACTION_UNRESOLVED'):fn()
+                tx.write_text(json.dumps(terminal))
+                (transactions/'orphan.tmp').touch()
+                with self.assertRaisesRegex(RuntimeError,'RECEIPT_UNKNOWN'):fn()
+    def test_exact_paired_witness_and_drift(self):
+        witness=B['owner_handoff_witness'];g=witness.__globals__
+        sha='a'*40;old='b'*40;policy_pin='c'*64;pin='d'*64
+        generation='20261201T000000Z-'+'e'*32
+        policy=B['PolicySnapshot']({'authorizationLease':{'owner':'one','expiresAt':1},'ownerLifecycle':{'owner':'one','state':'held'}},policy_pin)
+        registry={'candidate':sha};journal={'phase':'committed'}
+        operator=b'def verify(*args): return True\n'
+        raw={'registry.json':json.dumps(registry).encode(),'transaction.json':json.dumps(journal).encode(),'browsing-pair-checkpoint.py':operator}
+        def pins():return {n:hashlib.sha256(raw[n]).hexdigest() for n in ('registry.json','transaction.json')}
+        baseline=dict(runtime={'runtime':{'loadedRelease':sha},'transactionPhase':'committed'},protectedState=pins(),processIdentity={'pid':'42'})
+        binding=dict(registrySha256=pins()['registry.json'],rollbackIdentity=old,rollbackCheckpoint=generation,pairedJournalBinding={'checkpointManifestSha256':pin},operatorHashes={'browsing-pair-checkpoint.py':hashlib.sha256(operator).hexdigest()})
+        inventory=Mock(return_value={'fixture':'f'*64});snapshot=Mock(return_value=baseline)
+        retirement=Mock(return_value={'registrySha256':pins()['registry.json'],'unitsRetired':True})
+        validator=Mock()
+        with patch.dict(g,policy=lambda:policy,stable_member=lambda p:raw[p.name],owner_handoff_receipts=inventory,premerge_production_snapshot=snapshot,
+                        deployment_binding=lambda s:binding,paired_validator=lambda r:{'validate':validator},validation_retirement_witness=retirement):
+            result=witness(policy_pin,'one')
+            self.assertEqual(result['checkpointManifestSha256'],pin);self.assertEqual(result['phase'],'committed')
+            validator.assert_called_once_with(journal,registry)
+            with self.assertRaisesRegex(RuntimeError,'POLICY_MISMATCH'):witness(policy_pin,'two')
+            with self.assertRaisesRegex(RuntimeError,'POLICY_MISMATCH'):witness('f'*64,'one')
+            baseline['runtime']['runtime']['loadedRelease']=old
+            with self.assertRaisesRegex(RuntimeError,'RUNTIME_MISMATCH'):witness(policy_pin,'one')
+            baseline['runtime']['runtime']['loadedRelease']=sha
+            raw['browsing-pair-checkpoint.py']=b'raise AssertionError("untrusted bytes")'
+            with self.assertRaisesRegex(RuntimeError,'CHECKPOINT_OPERATOR'):witness(policy_pin,'one')
+            raw['browsing-pair-checkpoint.py']=operator
+            retirement.return_value={'unitsRetired':False}
+            with self.assertRaisesRegex(RuntimeError,'SANDBOX_UNVERIFIED'):witness(policy_pin,'one')
+            retirement.return_value={'registrySha256':pins()['registry.json'],'unitsRetired':True}
+            inventory.side_effect=[{}, {'new':'f'*64}]
+            with self.assertRaisesRegex(RuntimeError,'BASELINE_DRIFT'):witness(policy_pin,'one')
+
 if __name__=='__main__':unittest.main(verbosity=2)

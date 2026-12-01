@@ -504,5 +504,39 @@ class OwnerLifecycleTest(unittest.TestCase):
                     None,os.geteuid(),binding_check=attest,lifecycle='renew')
         self.assertEqual(self.policy.read_bytes(),before)
 
+    def test_handoff_keeps_both_locks_through_publication(self):
+        first=self.transition('acquire',desired=self.desired)
+        controller=self.base/'controller.lock';controller.touch(mode=0o600)
+        record=dict(schemaVersion=1,owner='one',policyGeneration=first['generation'],phase='committed',checkpoint='fixture')
+        pin=cas.generation(json.dumps(record,sort_keys=True,separators=(',',':')).encode())
+        def held():
+            for path in (self.lock,controller):
+                with path.open('rb') as lock:
+                    with self.assertRaises(BlockingIOError):cas.fcntl.flock(lock,cas.fcntl.LOCK_EX|cas.fcntl.LOCK_NB)
+        def witness(generation,owner):
+            held();self.assertEqual(generation,first['generation']);self.assertEqual(owner,'one')
+            return record
+        def release(expected_pin=pin):
+            return cas._release_owner_with_witness(self.policy,self.lock,controller,first['generation'],'one',expected_pin,
+                witness,trusted_uid=os.geteuid(),now=131)
+        before=self.policy.read_bytes()
+        with controller.open('rb') as lock:
+            cas.fcntl.flock(lock,cas.fcntl.LOCK_EX|cas.fcntl.LOCK_NB)
+            with self.assertRaisesRegex(cas.PolicyConflict,'CONTROLLER_BUSY'):release()
+        self.assertEqual(self.policy.read_bytes(),before)
+        with self.assertRaisesRegex(cas.PolicyConflict,'WITNESS_DRIFT'):release('f'*64)
+        self.assertEqual(self.policy.read_bytes(),before)
+        original=cas._write_atomic_at
+        def publish(*args):
+            held();return original(*args)
+        with patch.object(cas,'_write_atomic_at',side_effect=publish):
+            receipt=release()
+        self.assertEqual(receipt['attestationSha256'],pin)
+        self.assertEqual(receipt['ownerLifecycle']['state'],'released')
+        self.assertEqual(self.snapshot()['policy']['enabledOperations'],[])
+        with controller.open('rb') as lock:cas.fcntl.flock(lock,cas.fcntl.LOCK_EX|cas.fcntl.LOCK_NB)
+        next_owner=self.transition('acquire',owner='two',now=132,desired=self.desired)
+        self.assertEqual(next_owner['owner'],'two')
+
 if __name__ == "__main__":
     unittest.main()

@@ -362,6 +362,56 @@ def owner_transition(expected_generation,owner,action,lease_seconds,desired,atte
         owner,lease_seconds,desired,now=None,trusted_uid=0,binding_check=attest,lifecycle=action)
 
 
+def _release_owner_with_witness(path,broker_lock,controller_lock,expected_generation,owner,
+                                expected_witness_sha256,witness,*,trusted_uid,now=None):
+    """Hold controller exclusion from witness collection through policy CAS.
+    The CAS acquires broker.lock first; never reverse this lock order.
+    """
+    if not isinstance(expected_witness_sha256,str) or not re.fullmatch('[a-f0-9]{64}',expected_witness_sha256) or not callable(witness):
+        raise ValueError('RELEASE_POLICY_HANDOFF_WITNESS_INVALID')
+    if controller_lock.parent!=path.parent or controller_lock.name in (path.name,broker_lock.name):
+        raise ValueError('RELEASE_POLICY_HANDOFF_LOCK_SCOPE')
+    snapshot=_inspect(path,trusted_uid)
+    if snapshot['generation']!=expected_generation:
+        raise PolicyConflict('RELEASE_POLICY_GENERATION_CONFLICT')
+    directory_fd,lock_name=_open_parent(controller_lock,trusted_uid)
+    fd=None
+    try:
+        def attest():
+            nonlocal fd
+            fd=_open_regular_at(directory_fd,lock_name,os.O_RDONLY,trusted_uid)
+            try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            except BlockingIOError as error:
+                raise PolicyConflict('RELEASE_POLICY_CONTROLLER_BUSY') from error
+            if not _same_inode_at(directory_fd,lock_name,fd):
+                raise PolicyConflict('RELEASE_POLICY_CONTROLLER_LOCK_DRIFT')
+            record=witness(expected_generation,owner)
+            if (type(record) is not dict or record.get('schemaVersion')!=1 or record.get('owner')!=owner
+                    or record.get('policyGeneration')!=expected_generation or record.get('phase') not in ('committed','rolled_back')):
+                raise RuntimeError('RELEASE_POLICY_HANDOFF_WITNESS_INVALID')
+            pin=generation(json.dumps(record,sort_keys=True,separators=(',',':'),allow_nan=False).encode())
+            if pin!=expected_witness_sha256:
+                raise PolicyConflict('RELEASE_POLICY_HANDOFF_WITNESS_DRIFT')
+            if not _same_inode_at(directory_fd,lock_name,fd):
+                raise PolicyConflict('RELEASE_POLICY_CONTROLLER_LOCK_DRIFT')
+            return pin
+        return _replace_if_generation(path,broker_lock,expected_generation,owner,1,snapshot['policy'],
+                now,trusted_uid,binding_check=attest,lifecycle='release')
+    finally:
+        if fd is not None:os.close(fd)
+        os.close(directory_fd)
+
+
+def release_owner_with_witness(expected_generation,owner,expected_witness_sha256,witness):
+    """Root-only library composition; caller must admit the exact witness code.
+    No caller-supplied paths, CLI, socket operation or arbitrary execution.
+    """
+    if os.geteuid()!=0:raise PermissionError('RELEASE_POLICY_ROOT_REQUIRED')
+    base=Path('/opt/console-mcp-deploy')
+    return _release_owner_with_witness(base/'broker-policy.json',base/'broker.lock',base/'lock',
+        expected_generation,owner,expected_witness_sha256,witness,trusted_uid=0)
+
+
 def replace_if_generation(path: Path, lock_path: Path, expected_generation: str,
                           owner: str, lease_seconds: int, new_policy: dict,
                           now: float | None = None) -> dict:
