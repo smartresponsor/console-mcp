@@ -52,3 +52,22 @@ reapply or remove an unrelated table. Administrative firewall writers must
 cooperate; this is not protection against arbitrary root intervention.
 The positive probes are CDP version endpoint observations, not a complete
 authenticated MCP workflow or proof against proxies/forwarding.
+
+## Persistence / boot gate
+
+The root-only boot guard restores the exact approved table only if absent
+and no scoped listener exists. If already present, it verifies the exact
+normalized kernel digest without mutation. Unknown UID, kernel representation
+or a missing table with a live listener fails closed. No flush or automatic
+foreign-table replacement. The boot service is ordered after known firewall
+managers (nftables, ufw, firewalld) and before owner session startup; system
+browser and worker units require and follow it through a dedicated drop-in.
+The user visible Edge unit uses an unprivileged current-boot witness check
+instead of making the entire user session fail if the guard is unavailable.
+The witness is root-owned and contains only the boot ID and exact policy and
+kernel pins. It is not a live kernel attestation; privileged firewall reloads
+after the guard starts can invalidate it. Review firewall-manager reload
+behavior and verify the actual kernel before declaring protection durable.
+No reboot or running browser restart is performed by installation.
+A real cold-boot acceptance and authenticated browser workflow remain
+separate gates; do not assume that unit configuration alone proves them.
