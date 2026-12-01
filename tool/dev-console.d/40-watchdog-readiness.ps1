@@ -116,9 +116,34 @@ function Get-SystemReadyState {
         detected_via = if ($browser.microsoft_edge.local_visible_window_detected) { 'local' } elseif ($browser.microsoft_edge.desktop_snapshot_visible_detected) { 'desktop_snapshot' } else { 'none' }
     }
 
+    $profile = if ([string]::IsNullOrWhiteSpace($env:CONSOLE_MCP_HEALTH_PROFILE)) { 'interactive' } else { $env:CONSOLE_MCP_HEALTH_PROFILE }
+    $transportAvailable = if ($mcpHandshake -and $portResponding) { $true } elseif ($null -ne $localChatgpt) { $false } else { $null }
+    $nativeAvailable = if ($legacyNotApplicable) { $null } else { $browserVisibleOk }
+    $recoveryAvailable = if ($legacyNotApplicable) { $null } else { $loopAlive }
+    $health = if ($transportAvailable -eq $false) { 'FAILED' }
+        elseif ($null -eq $transportAvailable -or $profile -notin @('interactive', 'remote-only')) { 'UNKNOWN' }
+        elseif ($profile -eq 'remote-only') { 'REMOTE_ONLY' }
+        elseif ($nativeAvailable -eq $false -or $recoveryAvailable -eq $false) { 'DEGRADED' }
+        elseif ($null -eq $nativeAvailable -or $null -eq $recoveryAvailable) { 'UNKNOWN' }
+        else { 'HEALTHY' }
+
     return [pscustomobject]@{
         ok = $ok
         status = if ($ok) { 'SYSTEM_READY' } else { 'SYSTEM_NOT_READY' }
+        operational_health = [pscustomobject]@{
+            profile = $profile
+            status = $health
+            transport_available = $transportAvailable
+            native_browser_available = $nativeAvailable
+            recovery_supervision_available = $recoveryAvailable
+            alert_severity = switch ($health) {
+                'FAILED' { 'critical' }
+                'DEGRADED' { 'warning' }
+                'UNKNOWN' { 'warning' }
+                default { 'none' }
+            }
+            alert_key = "system-ready:$profile`:$health"
+        }
         at = (Get-Date).ToUniversalTime().ToString('o')
         not_ready = @($notReady)
         checks = [pscustomobject]$checks
