@@ -3,6 +3,15 @@ import test from 'node:test';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 
+test('repository remote authority uses native config and exact raw destination', {timeout:30000}, () => {
+  const cwd=fileURLToPath(new URL('../../',import.meta.url));
+  const run=spawnSync(process.execPath,['tool/infrastructure-rc-git-remote-regression.mjs'],
+    {cwd,env:{...process.env,TMPDIR:'/tmp'},encoding:'utf8',timeout:25000});
+  assert.equal(run.status,0,run.error?.message||run.stderr||run.stdout);
+  assert.match(run.stdout,/RC git remote scope catalog and admission contract: PASS/);
+  console.log(run.stdout.trim());
+});
+
 test('retired replacement operator cannot be enabled; historical race remains a counterexample', {skip:process.platform!=='linux',timeout:30000}, () => {
   const cwd=fileURLToPath(new URL('../../',import.meta.url));
   for(const [cmd,args,marker] of [
