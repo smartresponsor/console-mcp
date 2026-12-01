@@ -291,6 +291,8 @@ export async function inspectVisibleTarget(options: { port: number; targetId?: s
           const socket = new URL(version.webSocketDebuggerUrl);
           if (socket.protocol !== "ws:" || !["127.0.0.1", "localhost", "[::1]"].includes(socket.hostname) ||
               Number(socket.port) !== options.port || !Array.isArray(targets)) throw new Error("CDP observation invalid");
+          const cdp = await visibleCdpCommand(socket.href, "Browser.getVersion", {}, false, options.signal);
+          if (typeof cdp?.protocolVersion !== "string" || !cdp.protocolVersion) throw new Error("CDP version proof invalid");
           f.cdp = true;
           f.target = targets.filter(target => target.type === "page" && target.id === options.targetId).length === 1;
           observation = f.target ? "AVAILABLE" : "TARGET_STALE";

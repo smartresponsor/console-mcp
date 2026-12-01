@@ -161,9 +161,24 @@ try {
 }
 if (process.platform === 'linux' && process.env.CONSOLE_MCP_DESKTOP_LOCAL !== '1') {
  const originalFetch = globalThis.fetch;
+ const originalSocket = globalThis.WebSocket;
  const targetId = 'A'.repeat(32);
  let listed = targetId;
+ let socketAvailable = true;
  try {
+  globalThis.WebSocket = class extends EventTarget {
+   constructor(url) {
+    super();
+    assert.equal(url,'ws://127.0.0.1:9224/devtools/browser/fixture');
+    queueMicrotask(() => this.dispatchEvent(new Event(socketAvailable ? 'open' : 'error')));
+   }
+   send(data) {
+    const request = JSON.parse(data);
+    assert.equal(request.method,'Browser.getVersion');
+    this.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({id:request.id,result:{protocolVersion:'1.3'}})}));
+   }
+   close() {}
+  };
   globalThis.fetch = async url => Response.json(url.endsWith('/json/list')
    ? [{type:'page',id:listed}]
    : {webSocketDebuggerUrl:'ws://127.0.0.1:9224/devtools/browser/fixture'});
@@ -181,12 +196,16 @@ if (process.platform === 'linux' && process.env.CONSOLE_MCP_DESKTOP_LOCAL !== '1
   const mismatch = await inspectVisibleTarget({port:9224,targetId}, async () => ({ok:true,status:'VISIBLE_TARGET_BOUND',evidence:{targetId:listed}}));
   assert.equal(mismatch.reason,'DESKTOP_AGENT_IDENTITY_MISMATCH');
   assert.equal(mismatch.cdp_observation,'TARGET_STALE');
+  socketAvailable = false;
+  const socketDown = await inspectVisibleTarget({port:9224,targetId}, async () => ({ok:false,status:'DESKTOP_AGENT_IPC_TIMEOUT'}));
+  assert.equal(socketDown.cdp_observation,'UNAVAILABLE','HTTP metadata does not prove a healthy CDP socket');
   globalThis.fetch = async () => { throw new Error('fixture CDP down'); };
   const unavailable = await inspectVisibleTarget({port:9224,targetId}, async () => ({ok:false,status:'DESKTOP_AGENT_IPC_TIMEOUT'}));
   assert.equal(unavailable.cdp_observation,'UNAVAILABLE');
   assert.equal(unavailable.visibility_verified,false);
  } finally {
   globalThis.fetch = originalFetch;
+  globalThis.WebSocket = originalSocket;
  }
 }
 for (const test of ['windows-native-session-regression.mjs','windows-cdp-readiness-regression.mjs','windows-foreground-regression.mjs','windows-passive-status-regression.mjs']) {
