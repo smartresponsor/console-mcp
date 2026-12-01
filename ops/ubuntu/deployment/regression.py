@@ -182,6 +182,19 @@ class DeploymentContract(unittest.TestCase):
         self.execute(D['recover'])
         self.assertEqual(self.actions.count(('restart', 'previous')), 1)
 
+    def test_pre_gate_reuses_bounded_candidate_check_startup(self):
+        check=G['restart_candidate_check']
+        with patch.dict(check.__globals__,show=lambda unit,prop: {'ActiveState':'active','MainPID':'123'}[prop]):
+            with patch.object(subprocess,'run') as run:
+                self.assertEqual(check(D),123)
+                run.assert_called_once_with(['/usr/bin/systemctl','restart','console-mcp-candidate-check.service'],
+                                            check=True,timeout=105,stdout=subprocess.DEVNULL)
+        with patch.dict(check.__globals__,show=lambda unit,prop:'inactive'):
+            with patch.object(subprocess,'run') as run:
+                with self.assertRaisesRegex(RuntimeError,'SANDBOX_CANDIDATE_CHECK_INACTIVE'):
+                    check(D)
+                self.assertEqual(run.call_count,1)
+
     def test_process_death_leaves_recoverable_durable_journal(self):
         script = ('import os,runpy,pathlib\n'
                   f'd=runpy.run_path({str(HERE / "deploy.py")!r});g=d["apply"].__globals__\n'

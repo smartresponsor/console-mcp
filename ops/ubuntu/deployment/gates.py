@@ -379,6 +379,16 @@ def pinned_controller(name,reg):
   raise RuntimeError('SANDBOX_OPERATOR_PIN')
  return runpy.run_path(str(path),run_name='sandbox_pinned_controller')
 
+def restart_candidate_check(deploy):
+ unit='console-mcp-candidate-check.service'
+ deploy['ctl']('restart',unit)
+ if show(unit,'ActiveState')!='active':
+  raise RuntimeError('SANDBOX_CANDIDATE_CHECK_INACTIVE')
+ pid=show(unit,'MainPID')
+ if not re.fullmatch('[1-9][0-9]*',pid):
+  raise RuntimeError('SANDBOX_CANDIDATE_CHECK_PID_UNKNOWN')
+ return int(pid)
+
 def main():
  mode=sys.argv[1];pid=int(show('console-mcp.service','MainPID'));reg=json.loads((B/'registry.json').read_text())
  if mode=='rollback':
@@ -412,9 +422,7 @@ def main():
   s=prep['admit_sandbox'](reg,dep,globals())
   # Refresh the actual service sandbox: native visibility and independent inert lease test.
   try:
-   subprocess.run(['/usr/bin/systemctl','restart','console-mcp-candidate-check.service'],check=True,timeout=60,stdout=subprocess.DEVNULL)
-   assert show('console-mcp-candidate-check.service','ActiveState')=='active'
-   probe=int(show('console-mcp-candidate-check.service','MainPID'))
+   probe=restart_candidate_check(dep)
    health=rpc(probe,reg['probePort'],'read_.system.console.health')
    manifest=json.loads((STORE_SELECTOR(B)/reg['candidate']/'release.json').read_text())
    assert manifest['sourceCommit']==reg['sourceSHA'] and health['buildFingerprint']==manifest['buildFingerprint']
