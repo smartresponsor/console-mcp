@@ -68,6 +68,69 @@ observe_unit() {
   printf '%s' "$state"
 }
 
+# Participate in the existing root deployment lock for the entire watchdog
+# invocation, including runtime maintenance and any opted-in cleanup.
+# A missing/untrusted lock is not permission to mutate the host.
+deployment_base=/opt/console-mcp-deploy
+if [[ ! -d "$deployment_base" || -L "$deployment_base" || ! -f "$deployment_base/lock" || -L "$deployment_base/lock" ]]; then
+  log "maintenance deferred (deployment authority unavailable)"
+  exit 0
+fi
+if ! { exec 9<"$deployment_base/lock"; }; then
+  log "maintenance deferred (deployment authority unavailable)"
+  exit 0
+fi
+if ! /usr/bin/flock -n -x 9; then
+  log "maintenance deferred (deployment lock busy)"
+  exit 0
+fi
+# Kernel lock prevents concurrent cooperating deployment effects. The
+# durable journal additionally fences a crashed or incompletely prepared
+# deployment after its process releases the lock.
+if ! /usr/bin/python3 -I -B - "$deployment_base" 9 <<'PY'
+import json,os,stat,sys
+from pathlib import Path
+base=Path(sys.argv[1]);uid=0
+def need(ok):
+    if not ok:raise RuntimeError("deployment state not proven")
+def stamp(s):return (s.st_dev,s.st_ino,s.st_uid,s.st_mode,s.st_nlink,s.st_size,s.st_mtime_ns,s.st_ctime_ns)
+def read(name):
+    try: fd=os.open(base/name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    except FileNotFoundError:return None
+    with os.fdopen(fd,"rb") as f:
+        s=os.fstat(f.fileno())
+        need(stat.S_ISREG(s.st_mode) and s.st_uid==uid and s.st_nlink==1 and not s.st_mode&0o022 and s.st_size<=4*1024**2)
+        raw=f.read(s.st_size+1)
+        need(len(raw)==s.st_size and stamp(s)==stamp(os.fstat(f.fileno()))==stamp((base/name).lstat()))
+    def unique(pairs):
+        d={}
+        for k,v in pairs:
+            need(k not in d);d[k]=v
+        return d
+    result=json.loads(raw,object_pairs_hook=unique)
+    need(type(result) is dict)
+    return result
+try:
+    for path in (base.parent,base):
+        s=path.lstat()
+        need(stat.S_ISDIR(s.st_mode) and s.st_uid==uid and not s.st_mode&0o022)
+    s=os.fstat(int(sys.argv[2]))
+    need(stat.S_ISREG(s.st_mode) and s.st_uid==uid and s.st_nlink==1 and not s.st_mode&0o022 and stamp(s)==stamp((base/"lock").lstat()))
+    reg=read("registry.json");tx=read("transaction.json")
+    if reg is None and tx is None:sys.exit(0)
+    need(reg is not None and tx is not None and tx.get("phase") in ("committed","rolled_back"))
+    need(all(isinstance(reg.get(k),str) and reg[k] and tx.get(k)==reg[k] for k in ("candidate","rollback","sourceSHA")))
+    if "browsingPair" in reg:
+        binding=tx.get("binding")
+        need(type(binding) is dict and all(isinstance(reg.get(k),str) and reg[k] and binding.get(k)==reg[k] for k in ("checkpoint","checkpointManifestSha256")))
+except (OSError,ValueError,TypeError,RuntimeError):
+    sys.exit(1)
+PY
+then
+  log "maintenance deferred (deployment journal requires reconciliation)"
+  exit 0
+fi
+
 mcp_state="$(observe_unit console-mcp.service "${CONSOLE_MCP_WATCHDOG_MCP_URL}" mcp)"
 cdp_state="$(observe_unit console-mcp-browser.service "${CONSOLE_MCP_WATCHDOG_CDP_URL}" cdp)"
 
@@ -75,4 +138,4 @@ mcp_ok=false
 cdp_ok=false
 if [[ "${mcp_state}" == "HEALTHY" ]] && probe "${CONSOLE_MCP_WATCHDOG_MCP_URL}" mcp; then mcp_ok=true; fi
 if [[ "${cdp_state}" == "HEALTHY" ]] && probe "${CONSOLE_MCP_WATCHDOG_CDP_URL}" cdp; then cdp_ok=true; fi
-"$(dirname "${BASH_SOURCE[0]}")/runtime-maintenance.sh" "${mcp_ok}" "${cdp_ok}" "$$" "${mcp_state}" "${cdp_state}"
+"$(dirname "${BASH_SOURCE[0]}")/runtime-maintenance.sh" "${mcp_ok}" "${cdp_ok}" "$$" "${mcp_state}" "${cdp_state}" 9<&-
