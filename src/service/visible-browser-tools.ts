@@ -13,7 +13,7 @@ import { inspectGrantsTarget, isGrantsAllowedUrl } from "./grants-browser-sessio
 import { getMcpRequestContext } from "../Infrastructure/Diagnostics/RequestContext.js";
 import { createChatPromptScreenshotBudget, type ScreenshotBudget } from "../engine/chat-prompt-screenshot-target.js";
 import { observeWithinScreenshotBudget } from "../engine/chat-prompt-screenshot-budget.js";
-import { inspectVisibleTarget, selectVisibleTarget, sameVisibleRuntime, sameCdpRuntime, type VisibleSessionEvidence, type VisibleSessionResult } from "./visible-browser-session.js";
+import { inspectVisibleTarget, readLocalCdpJson, selectVisibleTarget, sameVisibleRuntime, sameCdpRuntime, type VisibleSessionEvidence, type VisibleSessionResult } from "./visible-browser-session.js";
 
 const backgroundWebTools = new Set(["read_.web.page.capture", "read_.web.page.capture.dom", "read_.web.page.capture.form", "read_.web.form.inspect", "read_.web.form.extract", "read_.web.page.wait", "read_.web.chatgpt.snapshot"]);
 const cdpWebTools = new Set([...backgroundWebTools,
@@ -106,7 +106,11 @@ export async function withChatPromptScreenshotLease<T>(
 }
 const record = (v: unknown): Record<string, unknown> => typeof v === "object" && v !== null ? v as Record<string, unknown> : {};
 function blocked(session: VisibleSessionResult, mutationAttempted = false): unknown { return { content: [{ type: "text", text: JSON.stringify({ ...session, ok: false, cdp_ready: session.cdp_ready === true, native_gui_ready: false, status: resolveWebFailureReason(session).reasonCode, ...resolveWebFailureReason(session), visibility_verified: false, user_interaction_ready: false, states: session.states.filter(s => s !== "VISIBLE_TARGET_BOUND" && s !== "USER_INTERACTION_READY" && (s !== "CDP_TARGET_BOUND" || session.cdp_ready === true)), evidence: { ...session.evidence, verifiedAt: null }, mutation_attempted: mutationAttempted, outcome_unknown: mutationAttempted, automatic_retry_allowed: false }) }], isError: true }; }
-export function enforceVisibleBrowserTools(server: McpServer, probes = { select: selectVisibleTarget, inspect: inspectVisibleTarget }): McpServer {
+export function enforceVisibleBrowserTools(server: McpServer, probes: {
+  select: typeof selectVisibleTarget;
+  inspect: typeof inspectVisibleTarget;
+  readVersion?: (port: number) => Promise<unknown>;
+} = { select: selectVisibleTarget, inspect: inspectVisibleTarget, readVersion: port => readLocalCdpJson(port, "/json/version") }): McpServer {
   const localBindings = new Map<string, VisibleSessionEvidence>();
   return new Proxy(server, {
     get(target, property, receiver) {
@@ -276,7 +280,21 @@ export function enforceVisibleBrowserTools(server: McpServer, probes = { select:
                 if (!pinnedProcessLease.isHeld()) return denyPin("CROSS_PROCESS_LEASE_UNAVAILABLE");
               }
               const signal = AbortSignal.timeout(20000);
-              const candidate = await probes.inspect({ port: Number(new URL(pin.endpoint).port), targetId: pin.targetId ?? undefined,
+              const port = Number(new URL(pin.endpoint).port);
+              if (probes.readVersion) {
+                try {
+                  const version = record(await probes.readVersion(port));
+                  const socket = new URL(String(version.webSocketDebuggerUrl));
+                  if (socket.protocol !== "ws:" || !["127.0.0.1", "localhost", "[::1]"].includes(socket.hostname) ||
+                      Number(socket.port) !== port || socket.pathname !== pin.browserInstance) {
+                    return denyPin("VISIBLE_TARGET_IDENTITY_CHANGED");
+                  }
+                } catch {
+                  return denyPin("SESSION_UNAVAILABLE");
+                }
+              }
+              if (signal.aborted) return denyPin("VISIBLE_DISCOVERY_TIMEOUT");
+              const candidate = await probes.inspect({ port, targetId: pin.targetId ?? undefined,
                 expected: pin, correlationId, background, capability, signal });
               if (signal.aborted) return denyPin("VISIBLE_DISCOVERY_TIMEOUT");
               if (pinnedProcessLease?.ok && !pinnedProcessLease.isHeld()) return denyPin("CROSS_PROCESS_LEASE_UNAVAILABLE");

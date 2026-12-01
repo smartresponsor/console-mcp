@@ -17,9 +17,11 @@ const failure = reason => ({...proof(),ok:false,status:'WEB_VISIBLE_SESSION_REQU
 let inspections = [], selections = [], handlers = [], invoked = [];
 let afterHandler = null;
 let pendingInspection = null;
+let browserInstance = evidence.browserInstance;
 let handlerResult = null;
 let current = proof(), discovery = failure('AMBIGUOUS_VISIBLE_SESSIONS');
 const probes = {
+ readVersion: async port => ({webSocketDebuggerUrl:`ws://127.0.0.1:${port}${browserInstance}`}),
  select:async (ports,id) => { selections.push({ports,id}); return id ? (ports.includes(Number(new URL(current.evidence.endpoint).port)) && id === current.evidence.targetId ? current : failure('BROWSER_TARGET_STALE')) : discovery; },
  inspect:async options => { inspections.push(options); if (pendingInspection) await pendingInspection; return options.background && current.ok
   ? {...current,evidence:{...current.evidence,windowId:null},visibility_verified:false,user_interaction_ready:false} : current; },
@@ -40,6 +42,7 @@ assert.equal((await call('write.web.browser.bind',{browserSession:'visible',targ
 let finishInspection;
 pendingInspection = new Promise(resolve => { finishInspection = resolve; });
 const firstPinned = call('write.web.page.click',{browserSession:'visible'});
+await new Promise(resolve => setImmediate(resolve));
 const inspectionCount = inspections.length;
 const competing = await call('write.web.page.click',{browserSession:'visible'});
 assert.equal(competing.status,'WEB_SESSION_LEASE_BUSY');
@@ -47,6 +50,12 @@ assert.equal(inspections.length,inspectionCount,'A competing request must not st
 pendingInspection = null;
 finishInspection();
 assert.equal((await firstPinned).ok,true);
+const beforeDrift = inspections.length;
+browserInstance = '/devtools/browser/restarted';
+const staleInstance = await call('write.web.page.click',{browserSession:'visible'});
+assert.equal(staleInstance.reason,'VISIBLE_TARGET_IDENTITY_CHANGED');
+assert.equal(inspections.length,beforeDrift,'A stale browser instance must be refused before native proof');
+browserInstance = evidence.browserInstance;
 const inspected=await call('read_.web.form.inspect',{browserSession:'visible'});
 assert.equal(inspected.ok,true,'A verified bind must survive sequential MCP servers without rediscovery');
 assert.equal(invoked.at(-1).args.targetId,A,'Inspect must reach the exact bound target');
