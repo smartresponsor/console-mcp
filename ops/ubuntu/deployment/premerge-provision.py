@@ -283,12 +283,15 @@ def cleanup_run(run_id, verify_only=False):
             res=subprocess.run(['/usr/bin/systemctl','show',name,'-p','LoadState','-p','ActiveState','-p','ControlGroup','-p','MainPID','-p','Job'],env=ENV,capture_output=True,text=True,timeout=10)
             fields=dict(x.split('=',1) for x in res.stdout.splitlines() if '=' in x)
             if fields.get('LoadState')!='not-found' and (res.returncode or fields.get('ActiveState') not in ('inactive','failed')):raise RuntimeError('PROVISION_CLEANUP_FAILED')
-            if verify_only and (fields.get('ActiveState') not in ('inactive','failed')
-                                or fields.get('MainPID') not in ('0','') or fields.get('Job')!=''):
+            if verify_only and (fields.get('LoadState') not in ('loaded','not-found')
+                                or res.returncode not in ((0,1) if fields.get('LoadState')=='not-found' else (0,))
+                                or fields.get('ActiveState') not in ('inactive','failed')
+                                or fields.get('MainPID')!='0' or fields.get('Job')!=''):
                 raise RuntimeError('PROVISION_RETIRE_UNIT_NOT_QUIESCENT')
             cg=fields.get('ControlGroup') or '/system.slice/'+name+'.service'
             if cg!='/system.slice/'+name+'.service':raise RuntimeError('PROVISION_CGROUP_IDENTITY')
             events=Path('/sys/fs/cgroup')/cg.lstrip('/')/'cgroup.events'
+            if verify_only and events.parent.exists() and not events.is_file():raise RuntimeError('PROVISION_CGROUP_UNKNOWN')
             if events.exists() and 'populated 0' not in events.read_text().splitlines():raise RuntimeError('PROVISION_CGROUP_POPULATED')
             cleaned.append(name)
         except (OSError,ValueError,RuntimeError,subprocess.SubprocessError) as e:
@@ -408,7 +411,7 @@ def administer(args,lock_fd=None):
         if final['failures']:raise RuntimeError('PROVISION_MANUAL_REVIEW_REQUIRED')
 
 def retire_accepted_policy(args):
-    """Run under the existing exclusive broker lock, without touching production."""
+    """Under the existing broker lock, retire an exact accepted policy only."""
     sha=args.sha
     archive=BASE/'premerge-retired'
     ensure_dir(archive)
@@ -417,13 +420,24 @@ def retire_accepted_policy(args):
     intent=archive/(stem+'.intent.json')
     final=dict(status='M7_ADMIN_POLICY_RETIRED',sourceSHA=sha,policySha256=args.retire_policy_sha,
                activationEligible=False,productionBrokerChanged=False)
+    def archive_members(evidence):
+        members=evidence.get('archiveMembers')
+        if type(members) is not dict or set(members)!={'journal','attempt','run-receipt','cleanup','capsule','cache-manifest'}:
+            raise RuntimeError('PROVISION_RETIRE_ARCHIVE_MISMATCH')
+        for name,pin in members.items():
+            if digest(raw(archive/(stem+'.'+name+'.json'),16*1024*1024))!=pin:
+                raise RuntimeError('PROVISION_RETIRE_ARCHIVE_MISMATCH')
     if os.path.lexists(retired):
         historical=read_json(intent)
-        if (historical.get('identity',{}).get('capsuleSha256')!=args.capsule_sha
+        if (historical.get('identity',{}).get('sourceSHA')!=sha
+                or historical.get('identity',{}).get('capsuleSha256')!=args.capsule_sha
                 or historical.get('identity',{}).get('signerFingerprint')!=args.signer
+                or historical.get('policySha256')!=args.retire_policy_sha
                 or digest(raw(retired,1024*1024))!=args.retire_policy_sha
                 or (os.path.lexists(POLICY) and raw(POLICY,1024*1024)==raw(retired,1024*1024))):
             raise RuntimeError('PROVISION_RETIRE_ARCHIVE_MISMATCH')
+        archive_members(historical)
+        sync(archive);sync(POLICY.parent)
         return final
     def attest():
         policy_bytes=raw(POLICY,1024*1024)
@@ -434,8 +448,7 @@ def retire_accepted_policy(args):
         journal_bytes=raw(path,1024*1024)
         journal=json.loads(journal_bytes,object_pairs_hook=unique)
         identity=journal.get('identity',{})
-        attempt=journal.get('attempt')
-        run_id=journal.get('runId')
+        attempt=journal.get('attempt');run_id=journal.get('runId')
         if (journal.get('phase')!='accepted' or type(attempt) is not int or attempt<1
                 or not isinstance(run_id,str) or not re.fullmatch(r'm7-[0-9a-f]{8}',run_id)
                 or identity.get('sourceSHA')!=sha or identity.get('capsuleSha256')!=args.capsule_sha
@@ -450,25 +463,68 @@ def retire_accepted_policy(args):
         acceptance=receipt.get('acceptance')
         if (receipt.get('status')!='M7_ADMIN_ATTEMPT_PASS' or receipt.get('sourceSHA')!=sha
                 or receipt.get('runId')!=run_id or receipt.get('attempt')!=attempt or receipt.get('failures')!=[]
+                or receipt.get('errorType') is not None
                 or receipt.get('productionChanged') is not False or receipt.get('activationEligible') is not False
                 or receipt.get('before')!=journal.get('before') or receipt.get('after')!=journal.get('before')
                 or not isinstance(acceptance,dict) or acceptance.get('status')!='RELEASE_PREMERGE_ACCEPTANCE_PASS'
                 or acceptance.get('sourceSHA')!=sha or acceptance.get('activationEligible') is not False
                 or acceptance.get('productionChanged') is not False
+                or acceptance.get('signerFingerprint')!=args.signer
+                or acceptance.get('sourceBundleSha256')!=policy.get('bundleSha256')
+                or acceptance.get('cacheManifestSha256')!=policy.get('cacheManifestSha256')
                 or acceptance.get('proof',{}).get('expectedBaselineVerified') is not True):
             raise RuntimeError('PROVISION_RETIRE_RECEIPT_INVALID')
+        run=protect(EVIDENCE/run_id,True)
+        inner_bytes=raw(run/'receipt.json',16*1024*1024)
+        cleanup_bytes=raw(run/'cleanup.json',16*1024*1024)
+        inner=json.loads(inner_bytes,object_pairs_hook=unique)
+        cleanup=json.loads(cleanup_bytes,object_pairs_hook=unique)
+        if (acceptance!=dict(inner,receiptPath=str(run/'receipt.json'))
+                or inner.get('cleanupSha256')!=digest(cleanup_bytes)
+                or cleanup.get('status')!='M7_ADMISSION_CLEANUP_PASS' or cleanup.get('runId')!=run_id
+                or cleanup.get('sourceSHA')!=sha or cleanup.get('failures')!=[] or cleanup.get('errorType') is not None
+                or cleanup.get('activationEligible') is not False
+                or cleanup.get('before')!=journal.get('before') or cleanup.get('after')!=journal.get('before')
+                or cleanup.get('cleanedUnits')!=receipt.get('cleanedUnits')):
+            raise RuntimeError('PROVISION_RETIRE_RUN_EVIDENCE_INVALID')
         units=cleanup_run(run_id,verify_only=True)
         if units!=receipt.get('cleanedUnits'):
             raise RuntimeError('PROVISION_RETIRE_CLEANUP_MISMATCH')
-        return dict(identity=identity,policySha256=args.retire_policy_sha,journalSha256=digest(journal_bytes),
-                    receiptSha256=digest(receipt_bytes),attempt=attempt,runId=run_id,quiescentUnits=units)
-    evidence=attest()
+        roles=[re.fullmatch(r'cmcp-premerge-(source|build|proof)-[0-9a-f]{12}',u) for u in units]
+        if len(roles)!=3 or not all(roles) or {r.group(1) for r in roles}!={'source','build','proof'}:
+            raise RuntimeError('PROVISION_RETIRE_UNIT_INVENTORY')
+        capsule=raw(INCOMING/sha/'capsule.json',65536)
+        if digest(capsule)!=args.capsule_sha:
+            raise RuntimeError('PROVISION_RETIRE_CAPSULE_CHANGED')
+        manifest=json.loads(capsule,object_pairs_hook=unique)
+        if policy_identity(manifest)!=identity.get('policy') or manifest.get('signerFingerprint')!=args.signer:
+            raise RuntimeError('PROVISION_RETIRE_CAPSULE_CHANGED')
+        cache=raw(INPUT/sha/'npm-cache.json',16*1024*1024)
+        if digest(cache)!=policy.get('cacheManifestSha256') or digest(raw(INPUT/sha/'source.bundle'))!=policy.get('bundleSha256'):
+            raise RuntimeError('PROVISION_RETIRE_INPUT_CHANGED')
+        if snapshot()!=journal.get('before'):
+            raise RuntimeError('PROVISION_RETIRE_PRODUCTION_DRIFT')
+        members={'journal':journal_bytes,'attempt':receipt_bytes,'run-receipt':inner_bytes,
+                 'cleanup':cleanup_bytes,'capsule':capsule,'cache-manifest':cache}
+        evidence=dict(identity=identity,policySha256=args.retire_policy_sha,journalSha256=digest(journal_bytes),
+                    receiptSha256=digest(receipt_bytes),attempt=attempt,runId=run_id,quiescentUnits=units,
+                    archiveMembers={name:digest(data) for name,data in members.items()},
+                    sourceBundleSha256=policy['bundleSha256'],cacheManifestSha256=policy['cacheManifestSha256'])
+        return evidence,members
+    evidence,members=attest()
+    # Publish exact immutable copies first. A crash during staging is resumable
+    # only with identical bytes; never overwrite a conflicting historical copy.
+    for name,data in members.items():
+        dest=archive/(stem+'.'+name+'.json')
+        if not os.path.lexists(dest):publish_file(dest,data)
+        elif raw(dest,16*1024*1024)!=data:raise RuntimeError('PROVISION_RETIRE_ARCHIVE_MISMATCH')
     if os.path.lexists(intent):
         if read_json(intent)!=evidence:
             raise RuntimeError('PROVISION_RETIRE_INTENT_MISMATCH')
     else:
         atomic_json(intent,evidence)
-    if attest()!=evidence:
+    archive_members(evidence)
+    if attest()!=(evidence,members):
         raise RuntimeError('PROVISION_RETIRE_EVIDENCE_CHANGED')
     os.rename(POLICY,retired)
     sync(archive)

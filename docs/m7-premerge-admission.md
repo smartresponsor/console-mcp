@@ -135,6 +135,29 @@ PID and process start ticks are compared. Failure and success attempt receipts
 are persisted independently of the journal transition. A successful isolated
 receipt is evidence-only (activationEligible=false), not a production release.
 
+## Explicit terminal lease retirement
+
+The installed provisioner accepts an explicit `--retire-policy-sha` under the
+existing broker lock. Retirement does not require the lease to have expired.
+It requires the exact accepted journal, outer attempt receipt, inner run
+receipt, cleanup digest, signer, capsule, source bundle/cache manifest pins,
+and one recorded source, build and proof unit with verified quiescence.
+Production continuity must still match the accepted baseline; a changed
+baseline requires review, even if the lease expired.
+
+Exact copies of the journal, attempt, run receipt, cleanup, capsule and cache
+manifest are published under premerge-retired before the policy is moved.
+An interrupted staging operation may resume only with identical bytes.
+The durable intent pins all archive members and the source/cache references.
+The policy rename is the retirement commit; replay verifies the archived
+members and never changes an already provisioned successor. The original
+journal and run evidence are left unchanged. Source and cache payloads remain
+in the protected input store; no deletion or inherited authorization occurs.
+A successor must use standard independently admitted provisioning with its own
+capsule and lease. Older retirement archives without these members are not
+silently upgraded. Reconciliation and root installation require separate review.
+Native quiescence and successor admission must still be independently tested.
+
 ## Acceptance boundaries
 
 The guarded client is tool/m7-premerge-client.ps1. It requests evidence-only
