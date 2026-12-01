@@ -3,6 +3,18 @@ import test from 'node:test';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 
+test('retired replacement operator cannot be enabled; historical race remains a counterexample', {skip:process.platform!=='linux',timeout:30000}, () => {
+  const cwd=fileURLToPath(new URL('../../',import.meta.url));
+  for(const [cmd,args,marker] of [
+    [process.execPath,['tool/safe-replace-regression.mjs'],/unconditional runtime denial/],
+    ['python3',['-I','-B','tool/safe-replace-race-regression.py'],/RACE_CONFIRMED: historical fixture remains vulnerable/],
+  ]) {
+    const run=spawnSync(cmd,args,{cwd,encoding:'utf8',timeout:10000});
+    assert.equal(run.status,0,run.error?.message||run.stderr||run.stdout);
+    assert.match(run.stdout,marker);console.log(run.stdout.trim());
+  }
+});
+
 test('watchdog maintenance respects existing deployment lock and durable journal', {skip:process.platform!=='linux',timeout:30000}, () => {
   const root=fileURLToPath(new URL('../../',import.meta.url));
   const script=fileURLToPath(new URL('../../tool/ubuntu-observer-safety-regression.mjs',import.meta.url));
