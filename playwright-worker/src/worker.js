@@ -7,7 +7,8 @@ async function resolveConsoleService(name) {
   return new URL('../../dist/service/' + name, import.meta.url).href;
 }
 
-const { inspectVisibleTarget, selectVisibleTarget } = await import(await resolveConsoleService('visible-browser-session.js'));
+const { inspectVisibleTarget, selectVisibleTarget, readLocalCdpJson } = await import(await resolveConsoleService('visible-browser-session.js'));
+import { acquireDelegatedAdmission } from './delegated-admission.js';
 const grantsPolicy = process.env.BROWSER_MCP_GRANTS_WORKER === 'true'
   ? await import(await resolveConsoleService('grants-browser-session.js')) : null;
 
@@ -2098,6 +2099,18 @@ app.use(async (req, res, next) => {
     if (grants && port !== 9230) {
       return res.status(409).json({ok:false,status:'WEB_GRANTS_SESSION_NOT_READY',reason:'GRANTS_PORT_MISMATCH',mutation_attempted:false});
     }
+    let delegatedAdmission;
+    let inspectLeaseRoot;
+    if (delegated) {
+      const { acquireVisibleProcessLease, inspectVisibleProcessLeaseRoot } = await import(await resolveConsoleService('visible-browser-process-lock.js'));
+      inspectLeaseRoot = inspectVisibleProcessLeaseRoot;
+      delegatedAdmission = await acquireDelegatedAdmission({
+        port, rootIdentity: req.headers['x-console-browser-lease-root'], readVersion: readLocalCdpJson,
+        inspectRoot: inspectLeaseRoot, acquire: acquireVisibleProcessLease
+      });
+      if (!delegatedAdmission.ok) return res.status(409).json({ok:false,status:delegatedAdmission.reason,mutation_attempted:false,automatic_retry_allowed:false});
+      lease = delegatedAdmission.lease;
+    }
     const background = port === 9224 && ['/page-capture', '/page-capture-dom', '/page-capture-form'].includes(req.path);
     const preserveActiveTarget = isTargetedReadCapture(req.path, req.body);
     let targetId = req.body?.targetId || req.body?.expectedTargetId;
@@ -2115,15 +2128,10 @@ app.use(async (req, res, next) => {
       : observedBefore;
     if (!before.ok) return res.status(409).json({ ...before, ...failureEnvelope({ code: classifyVisibleFailure(before), message: before.reason || before.status, targetId, evidence: before }), mutation_attempted: false });
     if (delegated) {
-      const { acquireVisibleProcessLease, inspectVisibleProcessLeaseRoot } = await import(await resolveConsoleService('visible-browser-process-lock.js'));
-      const leaseRoot = inspectVisibleProcessLeaseRoot();
-      if (!leaseRoot || req.headers['x-console-browser-lease-root'] !== leaseRoot.identity) return res.status(409).json({ok:false,status:'WEB_SHARED_LEASE_ROOT_MISMATCH',mutation_attempted:false});
       const { endpoint, browserInstance } = before.evidence;
-      if (endpoint !== 'http://127.0.0.1:9223' || !browserInstance) return res.status(409).json({ok:false,status:'WEB_SHARED_LEASE_UNAVAILABLE',mutation_attempted:false});
-      lease = await acquireVisibleProcessLease(JSON.stringify([endpoint,browserInstance]), 'browser', null);
-      if (!lease.ok) return res.status(409).json({ok:false,status:lease.reason,mutation_attempted:false});
-      const fresh = await inspectVisibleTarget({port,targetId:before.evidence.targetId,expected:before.evidence,correlationId,background});
-      if (!fresh.ok || !lease.isHeld() || inspectVisibleProcessLeaseRoot()?.identity !== leaseRoot.identity) return res.status(409).json({ok:false,status:'WEB_SHARED_LEASE_ADMISSION_LOST',mutation_attempted:false});
+      if (endpoint !== delegatedAdmission.endpoint || browserInstance !== delegatedAdmission.browserInstance ||
+          !lease.isHeld() || inspectLeaseRoot()?.identity !== req.headers['x-console-browser-lease-root'])
+        return res.status(409).json({ok:false,status:'WEB_SHARED_LEASE_ADMISSION_LOST',mutation_attempted:false,automatic_retry_allowed:false});
     }
     if (req.path === '/browser-bind') req.body.targetId = before.evidence.targetId;
     const send = res.json.bind(res);
