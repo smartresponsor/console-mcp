@@ -223,6 +223,40 @@ with tempfile.TemporaryDirectory(prefix="cmcp-release-broker-") as temporary:
         interrupted = mod.handle({"version": 2, "operation": operation, "transactionId": "d" * 32,
                                   "confirmed": True})
         assert interrupted["status"] == "RELEASE_TRANSACTION_PHASE_MISMATCH", interrupted
+    # Explicit supersession pins the prior terminal failure and keeps it read-only.
+    incumbent="b"*40
+    successor="e"*40
+    planned.update(generation=7,rollback=incumbent)
+    prior_id=mod.handle({"version":2,"operation":"prepare","sha":sha,"confirmed":True})["transactionId"]
+    prior=wait_for_state(prior_id,"prepared")["transaction"]
+    prior.update(operation="validate",state="validate_failed")
+    prior["evidence"]["validate"]={"ok":False,"status":"FIXTURE_FAILED_VALIDATION"}
+    mod.write_transaction(prior_id,prior)
+    identity={"bootId":"fixture","pid":"123","startTicks":"999"}
+    saved_snapshot=mod.premerge_production_snapshot
+    saved_identity=mod.premerge_process_identity
+    mod.premerge_process_identity=lambda pid: identity
+    mod.premerge_production_snapshot=lambda: dict(runtime=dict(transactionPhase="committed",
+        runtime=dict(loadedRelease=incumbent,pid="123")),protectedState={"registry.json":"pin"},processIdentity=identity)
+    request=dict(version=2,operation="prepare",sha=successor,confirmed=True,supersedesTransactionId=prior_id)
+    assert mod.handle(request)["status"]=="RELEASE_SHA_NOT_AUTHORIZED"
+    mod.policy=lambda: fixture_snapshot({"schemaVersion":1,"authorizedSha":successor,"enabledOperations":["prepare"]})
+    running=dict(prior,state="validate_running")
+    mod.write_transaction(prior_id,running)
+    assert mod.handle(request)["status"]=="RELEASE_FAILED_VALIDATION_HANDOFF_UNPROVEN"
+    mod.write_transaction(prior_id,prior)
+    original_prior=(mod.TRANSACTIONS/(prior_id+'.json')).read_bytes()
+    planned.update(generation=8,rollback=incumbent)
+    accepted=mod.handle(request)
+    assert accepted["status"]=="RELEASE_TRANSACTION_ACCEPTED",accepted
+    new=wait_for_state(accepted["transactionId"],"prepared")["transaction"]
+    assert new["failedValidationHandoff"]["transactionId"]==prior_id
+    assert new["deploymentBinding"]["rollbackCheckpoint"]!=prior["deploymentBinding"]["rollbackCheckpoint"]
+    assert (mod.TRANSACTIONS/(prior_id+'.json')).read_bytes()==original_prior
+    assert mod.handle(request)["status"]=="RELEASE_FAILED_VALIDATION_HANDOFF_UNPROVEN"
+    assert mod.handle(dict(request,operation="status"))["status"]=="RELEASE_BROKER_REQUEST_INVALID"
+    mod.premerge_production_snapshot=saved_snapshot
+    mod.premerge_process_identity=saved_identity
 mod.execute_operation = original_execute_operation
 calls = []
 mod.registry_status = lambda: {"registry": {"candidate": sha, "sourceSHA": sha},

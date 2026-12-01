@@ -656,6 +656,32 @@ def transaction_generation_matches(transaction, sha):
         return False
 
 
+def failed_validation_handoff(transaction_id, successor_sha):
+    snapshot=read_transaction(transaction_id)
+    prior=snapshot.get('transaction') or {}
+    previous_sha=prior.get('sha')
+    evidence=prior.get('evidence')
+    validation=evidence.get('validate') if isinstance(evidence,dict) else None
+    if (not isinstance(previous_sha,str) or not SHA.fullmatch(previous_sha) or previous_sha==successor_sha
+            or prior.get('state')!='validate_failed' or prior.get('operation')!='validate'
+            or not isinstance(validation,dict) or validation.get('ok') is not False
+            or not prepare_evidence_matches(prior,previous_sha) or not transaction_generation_matches(prior,previous_sha)):
+        raise RuntimeError('RELEASE_FAILED_VALIDATION_HANDOFF_UNPROVEN')
+    baseline=premerge_production_snapshot()
+    selected=baseline['runtime']
+    runtime=selected['runtime']
+    binding=prior['deploymentBinding']
+    if (selected.get('transactionPhase') not in (None,'committed','rolled_back')
+            or runtime.get('loadedRelease')!=binding['rollbackIdentity']
+            or str(runtime.get('pid'))!=str(binding['oldPid'])
+            or runtime.get('loadedRelease')==previous_sha):
+        raise RuntimeError('RELEASE_FAILED_VALIDATION_INCUMBENT_CHANGED')
+    prior_digest=hashlib.sha256(json.dumps(prior,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
+    return dict(transactionId=transaction_id,priorSha=previous_sha,transactionSha256=prior_digest,
+                checkpoint=binding['rollbackCheckpoint'],incumbent=baseline['processIdentity'],
+                incumbentRelease=runtime['loadedRelease'],protectedState=baseline['protectedState'])
+
+
 def classify_paired_result(expected,sha,result):
     # Broker lock is held by caller; the deployment lock prevents a
     # cooperating owner from replacing the journal during classification.
@@ -779,6 +805,13 @@ def transaction_worker(transaction_id, operation, sha, config):
                 return
             attempted = False
             denied = dispatch_policy_failure(config, operation, sha)
+            handoff=transaction.get('failedValidationHandoff') if operation=='prepare' else None
+            if not denied and handoff is not None:
+                try:
+                    if failed_validation_handoff(handoff['transactionId'],sha)!=handoff:
+                        raise RuntimeError('RELEASE_FAILED_VALIDATION_HANDOFF_CHANGED')
+                except (OSError, ValueError, RuntimeError, KeyError):
+                    denied='RELEASE_FAILED_VALIDATION_HANDOFF_CHANGED'
             if denied:
                 result = {"ok": False, "status": denied, "pairedDisposition": "review_required", "dispatchAttempted": False}
             elif operation=="validate" and not prepare_evidence_matches(transaction,sha):
@@ -797,6 +830,11 @@ def transaction_worker(transaction_id, operation, sha, config):
                 if result.get("ok") and operation == "prepare":
                     try:
                         transaction["deploymentBinding"] = deployment_binding(sha)
+                        successor=transaction["deploymentBinding"]
+                        if handoff is not None and (successor["rollbackCheckpoint"]==handoff["checkpoint"]
+                                or successor["rollbackIdentity"]!=handoff["incumbentRelease"]
+                                or premerge_process_identity(successor["oldPid"])!=handoff["incumbent"]):
+                            raise RuntimeError('RELEASE_FAILED_VALIDATION_SUCCESSOR_DRIFT')
                         if not exact_prepare_receipt(result,transaction["deploymentBinding"],sha):
                             result=dict(result,ok=False,status="RELEASE_TRANSACTION_PREPARE_RECEIPT_INVALID",
                                         controllerStatus=result.get("status"),pairedDisposition="review_required")
@@ -837,10 +875,10 @@ def transaction_worker(transaction_id, operation, sha, config):
 
 
 def handle_transaction(request):
-    if set(request) - {"version", "operation", "sha", "transactionId", "confirmed"}:
+    if set(request) - {"version", "operation", "sha", "transactionId", "confirmed", "supersedesTransactionId"}:
         return {"ok": False, "status": "RELEASE_BROKER_REQUEST_INVALID"}
     operation = request.get("operation")
-    if operation not in OPERATIONS:
+    if operation not in OPERATIONS or ("supersedesTransactionId" in request and operation!="prepare"):
         return {"ok": False, "status": "RELEASE_BROKER_REQUEST_INVALID"}
     if operation == "status":
         return read_transaction(request.get("transactionId"))
@@ -884,6 +922,12 @@ def handle_transaction(request):
         return authorization_denied(sha, config)
     if operation not in config.get("enabledOperations", []):
         return {"ok": False, "status": "RELEASE_OPERATION_NOT_ENABLED"}
+    handoff=None
+    if "supersedesTransactionId" in request:
+        try:
+            handoff=failed_validation_handoff(request["supersedesTransactionId"],sha)
+        except (OSError, ValueError, RuntimeError, KeyError):
+            return {"ok":False,"status":"RELEASE_FAILED_VALIDATION_HANDOFF_UNPROVEN"}
     if not BUSY.acquire(blocking=False):
         return {"ok": False, "status": "RELEASE_OPERATION_BUSY"}
     try:
@@ -891,6 +935,8 @@ def handle_transaction(request):
             transaction = {"schemaVersion": 1, "transactionId": transaction_id, "sha": sha,
                            "state": "prepare_running", "operation": operation,
                            "createdAt": time.time(), "updatedAt": time.time(), "evidence": {}}
+            if handoff is not None:
+                transaction["failedValidationHandoff"]=handoff
         else:
             transaction.update({"state": operation + "_running", "operation": operation, "updatedAt": time.time()})
         write_transaction(transaction_id, transaction)
