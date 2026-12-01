@@ -100,6 +100,10 @@ with tempfile.TemporaryDirectory(prefix="cmcp-release-broker-") as temporary:
         for _ in range(100):
             transaction = mod.read_transaction(transaction_id)
             if transaction["transaction"]["state"] == expected:
+                # The receipt is durable before the worker releases BUSY.
+                # Observe worker completion, not just the state publication.
+                assert mod.BUSY.acquire(timeout=3), 'fixture worker did not retire'
+                mod.BUSY.release()
                 return transaction
             time.sleep(0.01)
         raise AssertionError((transaction_id, expected, transaction))

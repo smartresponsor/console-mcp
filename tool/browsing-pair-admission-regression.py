@@ -13,7 +13,7 @@ class PairTest(unittest.TestCase):
         # The inventory verifier opens every ancestor without following links.
         self.tmp=tempfile.TemporaryDirectory(dir='/tmp')
         self.c=Path(self.tmp.name)/C;self.b=Path(self.tmp.name)/B
-        for r in (self.c,self.b):r.mkdir(mode=0o700)
+        for r in (self.c,self.b):r.mkdir(mode=0o700);r.chmod(0o700)
         for r,paths in ((self.c,(M['LOCK'],M['SESSION'],'package-lock.json')),(self.b,(M['WORKER'],*M['LOCKFILES']))):
             for p in paths:
                 q=r/p;q.parent.mkdir(parents=True,exist_ok=True);q.write_text(p)
@@ -38,7 +38,8 @@ class PairTest(unittest.TestCase):
                  'playwright-worker/node_modules/express/package.json','playwright-worker/node_modules/@playwright/test/package.json')
         for name in members:
             q=self.c/name;q.parent.mkdir(parents=True,exist_ok=True);q.write_text('console '+name)
-        for q in (self.c/'playwright-worker').rglob('*'):q.chmod(0o700 if q.is_dir() else 0o600)
+        worker=self.c/'playwright-worker'
+        for q in (worker,*worker.rglob('*')):q.chmod(0o700 if q.is_dir() else 0o600)
         self.cm['files']=M['inventory'](self.c,os.getuid());self.cp=self.write(self.c,self.cm)
         self.bm['console']['manifestSha256']=self.cp;self.bp=self.write(self.b,self.bm)
         def verify():return M['verify_pair'](self.c,self.b,C,B,self.cp,self.bp,os.getuid(),worker_source='console')
@@ -70,6 +71,9 @@ class PairTest(unittest.TestCase):
     def test_group_writable(self):
         (self.c/M['LOCK']).chmod(0o664)
         with self.assertRaisesRegex(ValueError,'UNPROTECTED'):self.verify()
+    def test_group_writable_directory(self):
+        (self.c/M['LOCK']).parent.chmod(0o770)
+        with self.assertRaisesRegex(ValueError,'PAIR_UNPROTECTED_DIRECTORY'):self.verify()
     def test_hardlink(self):
         os.link(self.c/M['LOCK'],self.c/'duplicate')
         with self.assertRaisesRegex(ValueError,'MEMBER_TYPE'):self.verify()

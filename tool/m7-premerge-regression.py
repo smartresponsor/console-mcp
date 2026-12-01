@@ -556,25 +556,43 @@ class Provision(unittest.TestCase):
         import types
         args=self.admin_fixture()
         before={'fixtureProduction':'unchanged'}
-        success=dict(status='RELEASE_PREMERGE_ACCEPTANCE_PASS',sourceSHA=SHA,activationEligible=False,
-                     productionChanged=False,proof={'expectedBaselineVerified':True})
-        with patch.object(p,'snapshot',return_value=before),patch.object(p,'cleanup_run',return_value=['fixture-unit']),patch.object(p,'invoke_admission',return_value=types.SimpleNamespace(returncode=0,stdout=json.dumps(success))),contextlib.redirect_stdout(io.StringIO()):
+        units=['cmcp-premerge-'+role+'-'+'a'*12 for role in ('build','proof','source')]
+        journal=p.BASE/'premerge-journals'/(SHA+'.json')
+        def admit(*unused):
+            j=p.read_json(journal);run=p.EVIDENCE/j['runId'];run.mkdir(mode=0o700)
+            cleanup=dict(status='M7_ADMISSION_CLEANUP_PASS',sourceSHA=SHA,runId=j['runId'],
+                before=before,after=before,cleanedUnits=units,failures=[],errorType=None,activationEligible=False)
+            p.atomic_json(run/'cleanup.json',cleanup)
+            success=dict(status='RELEASE_PREMERGE_ACCEPTANCE_PASS',sourceSHA=SHA,activationEligible=False,
+                productionChanged=False,proof={'expectedBaselineVerified':True},signerFingerprint=args.signer,
+                sourceBundleSha256=self.manifest['sourceBundleSha256'],cacheManifestSha256=self.manifest['cacheManifestSha256'],
+                cleanupSha256=digest((run/'cleanup.json').read_bytes()))
+            p.atomic_json(run/'receipt.json',success)
+            return types.SimpleNamespace(returncode=0,stdout=json.dumps(dict(success,receiptPath=str(run/'receipt.json'))))
+        with patch.object(p,'snapshot',return_value=before),patch.object(p,'cleanup_run',return_value=units),patch.object(p,'invoke_admission',side_effect=admit),contextlib.redirect_stdout(io.StringIO()):
             p.administer(args)
         original=p.POLICY.read_bytes()
         args.retire_policy_sha=digest(original)
-        journal=p.BASE/'premerge-journals'/(SHA+'.json')
-        receipt=pathlib.Path(p.read_json(journal)['receiptPath'])
-        history={f:f.read_bytes() for f in (journal,receipt)}
+        j=p.read_json(journal)
+        receipt=pathlib.Path(j['receiptPath'])
+        run=p.EVIDENCE/j['runId']
+        history={f:f.read_bytes() for f in (journal,receipt,run/'receipt.json',run/'cleanup.json')}
         self.assertGreater(p.read_json(p.POLICY)['expiresAt'],time.time())
         with patch.object(p,'cleanup_run',side_effect=RuntimeError('live cgroup')):
             with self.assertRaisesRegex(RuntimeError,'live cgroup'):
                 p.retire_accepted_policy(args)
         self.assertEqual(p.POLICY.read_bytes(),original)
-        with patch.object(p,'cleanup_run',return_value=['fixture-unit']) as quiescent:
+        with patch.object(p,'cleanup_run',return_value=units),patch.object(p,'snapshot',return_value=before):
+            (run/'cleanup.json').write_bytes(b'{}')
+            with self.assertRaisesRegex(RuntimeError,'RUN_EVIDENCE_INVALID'):
+                p.retire_accepted_policy(args)
+            (run/'cleanup.json').write_bytes(history[run/'cleanup.json'])
+        with patch.object(p,'cleanup_run',return_value=units),patch.object(p,'snapshot',return_value={'drift':True}):
+            with self.assertRaisesRegex(RuntimeError,'PRODUCTION_DRIFT'):p.retire_accepted_policy(args)
+        with patch.object(p,'cleanup_run',return_value=units) as quiescent,patch.object(p,'snapshot',return_value=before):
             rename=p.os.rename
             def interrupt(src,dst):
-                if src==p.POLICY:
-                    raise RuntimeError('interrupted before move')
+                if src==p.POLICY:raise RuntimeError('interrupted before move')
                 return rename(src,dst)
             with patch.object(p.os,'rename',side_effect=interrupt):
                 with self.assertRaisesRegex(RuntimeError,'interrupted before move'):
@@ -589,9 +607,11 @@ class Provision(unittest.TestCase):
         self.assertEqual(p.retire_accepted_policy(args),retired)
         self.assertEqual(p.POLICY.read_text(),'new policy')
         self.assertEqual({f:f.read_bytes() for f in history},history)
-        args.signer='SHA256:'+'Z'*43
+        archived=p.BASE/'premerge-retired'/(SHA+'-'+args.retire_policy_sha+'.cleanup.json')
+        archived.write_bytes(b'{}')
         with self.assertRaisesRegex(RuntimeError,'PROVISION_RETIRE_ARCHIVE_MISMATCH'):
             p.retire_accepted_policy(args)
+        self.assertEqual(p.POLICY.read_text(),'new policy')
 
     def test_cleanup_failure_blocks_resume(self):
         import contextlib,io
