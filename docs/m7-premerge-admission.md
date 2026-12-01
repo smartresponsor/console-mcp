@@ -158,6 +158,25 @@ capsule and lease. Older retirement archives without these members are not
 silently upgraded. Reconciliation and root installation require separate review.
 Native quiescence and successor admission must still be independently tested.
 
+## Explicit stale historical policy retirement
+
+If the accepted historical lease has expired and deployment metadata has
+changed, the strict retirement path remains blocked. An administrator may use
+`--retire-policy-sha` with `--inspect-stale-retirement` to verify the same
+historical evidence and native unit quiescence, and obtain a review digest
+binding the entire proposed archive intent to a stable current observation.
+The loaded release and boot/PID/start identity must still equal the historical
+accepted baseline; the controller must be terminal. No archive or policy is
+written during inspection. Only a separate explicit `--retire-stale-review-sha`
+matching that exact digest permits archive publication and retirement of the
+expired policy. The historical receipt and baseline are never rewritten. A
+changed observation, live lease, process replacement or mismatched review pin
+blocks this path. Replay requires the same review pin. This operation is
+revocation of stale evidence-only authority, not validation of the current
+rollback chain, nor approval of successor provisioning or activation. Strict
+admission snapshot checks remain unchanged. A changed production process or
+unrecognized controller state requires separate administrative review.
+
 ## Acceptance boundaries
 
 The guarded client is tool/m7-premerge-client.ps1. It requests evidence-only

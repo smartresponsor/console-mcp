@@ -141,6 +141,18 @@ class FailedValidationIncumbent(unittest.TestCase):
                 archive.write_text(json.dumps({'candidate':candidate}))
                 with self.assertRaisesRegex(RuntimeError,'PROVISION_ROLLBACK_REGISTRY_MISMATCH'):
                     p.snapshot()
+                # A terminal observation of metadata drift is not admissibility.
+                (root/'transaction.json').write_text('{"phase":"committed"}')
+                tx.write_text(json.dumps(dict(failed,state='validated',evidence={'validate':{'ok':True}})))
+                observed=p.retirement_observation()
+                self.assertTrue(observed['observationOnly'])
+                self.assertEqual(observed['loadedRelease'],SHA)
+                self.assertNotIn('failedValidation',observed)
+                with self.assertRaisesRegex(RuntimeError,'PROVISION_ROLLBACK_REGISTRY_MISMATCH'):
+                    p.snapshot()
+                (root/'transaction.json').write_text('{"phase":"pending"}')
+                with self.assertRaisesRegex(RuntimeError,'OBSERVATION_NOT_QUIESCENT'):
+                    p.retirement_observation()
 
 class Artifact(unittest.TestCase):
     def setUp(self):
@@ -550,12 +562,12 @@ class Provision(unittest.TestCase):
             self.assertEqual(p.read_json(p.POLICY)['bundleSha256'],old_policy['bundleSha256'])
             self.assertEqual(p.read_json(pathlib.Path(accepted['receiptPath']))['acceptance'],success)
             self.assertEqual(snap.call_count,4);self.assertEqual(cleanup.call_count,2)
-    def test_retire_accepted_lease_and_recover_interrupted_intent(self):
+    def accepted_retirement_fixture(self,*,expired=False):
         import contextlib
         import io
         import types
         args=self.admin_fixture()
-        before={'fixtureProduction':'unchanged'}
+        before={'fixtureProduction':'unchanged','loadedRelease':'f'*40,'processIdentity':{'bootId':'fixture','pid':'123','startTicks':'456'},'registrySha256':'1'*64,'transactionSha256':'2'*64,'brokerSha256':'3'*64,'brokerPolicySha256':'4'*64}
         units=['cmcp-premerge-'+role+'-'+'a'*12 for role in ('build','proof','source')]
         journal=p.BASE/'premerge-journals'/(SHA+'.json')
         def admit(*unused):
@@ -569,8 +581,11 @@ class Provision(unittest.TestCase):
                 cleanupSha256=digest((run/'cleanup.json').read_bytes()))
             p.atomic_json(run/'receipt.json',success)
             return types.SimpleNamespace(returncode=0,stdout=json.dumps(dict(success,receiptPath=str(run/'receipt.json'))))
-        with patch.object(p,'snapshot',return_value=before),patch.object(p,'cleanup_run',return_value=units),patch.object(p,'invoke_admission',side_effect=admit),contextlib.redirect_stdout(io.StringIO()):
+        with patch.object(p,'snapshot',return_value=before),patch.object(p,'cleanup_run',return_value=units),patch.object(p,'invoke_admission',side_effect=admit),contextlib.redirect_stdout(io.StringIO()),patch.object(p.time,'time',return_value=time.time()-7200 if expired else time.time()):
             p.administer(args)
+        return args,before,units,journal
+    def test_retire_accepted_lease_and_recover_interrupted_intent(self):
+        args,before,units,journal=self.accepted_retirement_fixture()
         original=p.POLICY.read_bytes()
         args.retire_policy_sha=digest(original)
         j=p.read_json(journal)
@@ -612,6 +627,44 @@ class Provision(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,'PROVISION_RETIRE_ARCHIVE_MISMATCH'):
             p.retire_accepted_policy(args)
         self.assertEqual(p.POLICY.read_text(),'new policy')
+
+    def test_stale_retirement_review_is_exact_and_not_admission(self):
+        args,before,units,journal=self.accepted_retirement_fixture(expired=True)
+        original=p.POLICY.read_bytes()
+        args.retire_policy_sha=digest(original)
+        args.inspect_stale_retirement=True
+        args.retire_stale_review_sha=None
+        current=dict(before,registrySha256='5'*64,brokerPolicySha256='6'*64,observationOnly=True)
+        with patch.object(p,'cleanup_run',return_value=units),patch.object(p,'snapshot',side_effect=AssertionError('must not use admission snapshot')) as strict,patch.object(p,'retirement_observation',return_value=current) as observe:
+            review=p.retire_accepted_policy(args)
+            self.assertEqual(review['status'],'M7_STALE_RETIREMENT_REVIEW')
+            self.assertFalse(review['successorAdmissionAuthorized'])
+            self.assertFalse((p.BASE/'premerge-retired').exists())
+            self.assertEqual(p.POLICY.read_bytes(),original)
+            args.inspect_stale_retirement=False
+            args.retire_stale_review_sha='0'*64
+            with self.assertRaisesRegex(RuntimeError,'REVIEW_MISMATCH'):p.retire_accepted_policy(args)
+            self.assertEqual(p.POLICY.read_bytes(),original)
+            args.retire_stale_review_sha=review['reviewSha256']
+            observe.return_value=dict(current,brokerPolicySha256='7'*64)
+            with self.assertRaisesRegex(RuntimeError,'REVIEW_MISMATCH'):p.retire_accepted_policy(args)
+            observe.return_value=dict(current,processIdentity=dict(current['processIdentity'],startTicks='999'))
+            with self.assertRaisesRegex(RuntimeError,'STALE_BASELINE_UNPROVEN'):p.retire_accepted_policy(args)
+            observe.return_value=current
+            with patch.object(p.time,'time',return_value=1):
+                with self.assertRaisesRegex(RuntimeError,'NOT_EXPIRED'):p.retire_accepted_policy(args)
+            self.assertEqual(p.POLICY.read_bytes(),original)
+            result=p.retire_accepted_policy(args)
+            self.assertEqual(result['status'],'M7_ADMIN_STALE_POLICY_RETIRED')
+            self.assertFalse(result['successorAdmissionAuthorized'])
+            self.assertFalse(p.POLICY.exists())
+            intent=p.BASE/'premerge-retired'/(SHA+'-'+args.retire_policy_sha+'.intent.json')
+            self.assertEqual(p.read_json(intent)['staleRetirement']['currentObservation'],current)
+            self.assertEqual(p.read_json(journal)['before'],before)
+            self.assertEqual(p.retire_accepted_policy(args),result)
+            args.retire_stale_review_sha=None
+            with self.assertRaisesRegex(RuntimeError,'REVIEW_MISMATCH'):p.retire_accepted_policy(args)
+            strict.assert_not_called()
 
     def test_cleanup_failure_blocks_resume(self):
         import contextlib,io
