@@ -656,6 +656,37 @@ def transaction_generation_matches(transaction, sha):
         return False
 
 
+def validation_retirement_witness():
+    # No service effects. Execute only the exact installed, registry-pinned
+    # observer bytes; never authorize recovery from PID=0 alone.
+    registry_raw=stable_member(BASE/'registry.json')
+    registry=exact_json(registry_raw)
+    hashes=registry.get('operatorHashes')
+    if type(hashes) is not dict:
+        raise RuntimeError('RELEASE_VALIDATION_RETIREMENT_PIN_MISSING')
+    modules={}
+    for name in ('browsing-pair-release-fence.py','browsing-pair-host-service.py'):
+        member=BASE/name
+        raw=stable_member(member)
+        if hashlib.sha256(raw).hexdigest()!=hashes.get(name):
+            raise RuntimeError('RELEASE_VALIDATION_RETIREMENT_OPERATOR_DRIFT')
+        namespace={'__name__':'broker_validation_retirement','__file__':str(member)}
+        exec(compile(raw,str(member),'exec'),namespace)
+        modules[name]=namespace
+    try:
+        retired=modules['browsing-pair-release-fence.py']['require_retired'](modules['browsing-pair-host-service.py']['empty'])
+    except (OSError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
+        raise RuntimeError('RELEASE_VALIDATION_RETIREMENT_UNVERIFIED') from error
+    if retired is not True:
+        raise RuntimeError('RELEASE_VALIDATION_RETIREMENT_UNVERIFIED')
+    if stable_member(BASE/'registry.json')!=registry_raw:
+        raise RuntimeError('RELEASE_VALIDATION_RETIREMENT_REGISTRY_DRIFT')
+    for name in modules:
+        if hashlib.sha256(stable_member(BASE/name)).hexdigest()!=hashes[name]:
+            raise RuntimeError('RELEASE_VALIDATION_RETIREMENT_OPERATOR_DRIFT')
+    return {'registrySha256':hashlib.sha256(registry_raw).hexdigest(),'unitsRetired':True}
+
+
 def failed_validation_handoff(transaction_id, successor_sha):
     snapshot=read_transaction(transaction_id)
     prior=snapshot.get('transaction') or {}
@@ -676,10 +707,13 @@ def failed_validation_handoff(transaction_id, successor_sha):
             or str(runtime.get('pid'))!=str(binding['oldPid'])
             or runtime.get('loadedRelease')==previous_sha):
         raise RuntimeError('RELEASE_FAILED_VALIDATION_INCUMBENT_CHANGED')
+    retired=validation_retirement_witness()
+    if retired['registrySha256']!=baseline['protectedState'].get('registry.json') or premerge_production_snapshot()!=baseline or not transaction_generation_matches(prior,previous_sha):
+        raise RuntimeError('RELEASE_FAILED_VALIDATION_RETIREMENT_DRIFT')
     prior_digest=hashlib.sha256(json.dumps(prior,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
     return dict(transactionId=transaction_id,priorSha=previous_sha,transactionSha256=prior_digest,
                 checkpoint=binding['rollbackCheckpoint'],incumbent=baseline['processIdentity'],
-                incumbentRelease=runtime['loadedRelease'],protectedState=baseline['protectedState'])
+                incumbentRelease=runtime['loadedRelease'],protectedState=baseline['protectedState'],validationRetirement=retired)
 
 
 def classify_paired_result(expected,sha,result):

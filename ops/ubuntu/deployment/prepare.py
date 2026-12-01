@@ -383,6 +383,23 @@ def admit_sandbox(reg,deploy,gates):
     return result
 
 
+def retire_validation_check(unit, deploy, fence, service):
+    # A restart timeout does not prove that systemd stopped the queued job.
+    # Stop only the exact isolated unit owned by this validation attempt.
+    if unit not in ('console-mcp-candidate-check.service','console-mcp-rollback-check.service'):
+        raise RuntimeError('SANDBOX_RETIREMENT_SCOPE')
+    try:
+        deploy['ctl']('stop',unit)
+    finally:
+        # A failed stop or failed validation must still be independently
+        # witnessed. Never start a successor while either cgroup is populated.
+        try:
+            if fence['require_retired'](service['empty']) is not True:
+                raise RuntimeError('SANDBOX_RETIREMENT_UNVERIFIED')
+        except Exception as error:
+            raise RuntimeError('SANDBOX_RETIREMENT_REVIEW_REQUIRED') from error
+
+
 def validate(sha, deploy, gates, *, admission):
     admission.assert_empty()
     check_pending()
@@ -407,6 +424,11 @@ def validate(sha, deploy, gates, *, admission):
         if checked!=reg:raise RuntimeError('GUARDED_VALIDATE_BINDING_DRIFT')
     else:gates['queue']()
     gates['verify_browser_snapshot'](reg)
+    # Before starting either check, require fresh retirement of both fixed
+    # units. A failed or orphaned prior validation must be reconciled first.
+    fence=runpy.run_path(str(B/'browsing-pair-release-fence.py'),run_name='validation_release_fence')
+    service=runpy.run_path(str(B/'browsing-pair-host-service.py'),run_name='validation_service_witness')
+    fence['require_retired'](service['empty'])
     validation_id=uuid.uuid4().hex
     proofs={}
     # Candidate record is the commit marker for both checks. Invalidate any
@@ -441,8 +463,7 @@ def validate(sha, deploy, gates, *, admission):
                 proof['maintenanceBootstrap']=reg['maintenanceBootstrap']
             proofs[role]=proof
         finally:
-            deploy['ctl']('stop', unit)
-        if gates['show'](unit,'ActiveState')!='inactive' or gates['show'](unit,'MainPID')!='0':raise RuntimeError('SANDBOX_STOP_UNVERIFIED')
+            retire_validation_check(unit,deploy,fence,service)
     deploy['check_pair_generation'](deploy['release'](reg,'candidate'),reg)
     if pair is not None and deploy['pair_runtime_plan'](deploy['release'](reg,'candidate'),pair,gates['show'])!=reg.get('browsingRuntimePlan'):
         raise RuntimeError('PAIR_RUNTIME_PLAN_DRIFT')
@@ -453,8 +474,6 @@ def validate(sha, deploy, gates, *, admission):
         raise RuntimeError('VALIDATE_INCUMBENT_POST_DRIFT')
     # All operator pins were verified above. A stopped MainPID alone is
     # insufficient: require stable idle systemd state and empty cgroups.
-    fence=runpy.run_path(str(B/'browsing-pair-release-fence.py'),run_name='validation_release_fence')
-    service=runpy.run_path(str(B/'browsing-pair-host-service.py'),run_name='validation_service_witness')
     fence['require_retired'](service['empty'])
     admission.assert_empty()
     proofs['candidate']['rollbackProofSha256']=gates['proof_digest'](proofs['rollback'])
