@@ -18,10 +18,14 @@ class Tests(unittest.TestCase):
         self.c=M['verify_binding'](self.cb,self.cs,self.cc);self.b=M['verify_binding'](self.bb,self.bs,self.bc)
         self.temp=tempfile.TemporaryDirectory(prefix='canonical-derivation-fixture-',dir='/tmp');self.addCleanup(self.temp.cleanup)
         self.root=Path(self.temp.name);os.chown(self.root,-1,os.getgid());self.root.chmod(0o700)
-        self.cp=self.root/self.c['signed'];self.bp=self.root/self.b['signed'];self.cp.mkdir();self.bp.mkdir()
+        self.cp=self.root/self.c['signed'];self.bp=self.root/self.b['signed']
+        for root in (self.cp,self.bp):root.mkdir(mode=0o700);root.chmod(0o700)
         for root,names in [(self.cp,['package-lock.json',V['LOCK'],V['SESSION']]),(self.bp,[V['WORKER'],*V['LOCKFILES']])]:
             for name in names:
                 path=root/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(name.encode());path.chmod(0o644)
+            # Intermediate directories may inherit group-write via default ACL.
+            for member in root.rglob('*'):
+                if member.is_dir():member.chmod(0o700)
         cf=V['inventory'](self.cp,os.getuid());bf=V['inventory'](self.bp,os.getuid())
         self.cm=dict(sourceCommit=self.c['signed'],files=cf,buildFingerprint='a'*16,lockfileSha256=cf['package-lock.json'])
         self.cr=M['canonical'](self.cm)
@@ -63,6 +67,9 @@ class Tests(unittest.TestCase):
         for name in (V['WORKER'],'playwright-worker/package.json','playwright-worker/package-lock.json',
                      'playwright-worker/node_modules/express/package.json','playwright-worker/node_modules/@playwright/test/package.json'):
             file=self.cp/name;file.parent.mkdir(parents=True,exist_ok=True);file.write_bytes(('console:'+name).encode());file.chmod(0o644)
+        worker=self.cp/'playwright-worker'
+        for member in (worker,*worker.rglob('*')):
+            if member.is_dir():member.chmod(0o700)
         self.cm['files']=V['inventory'](self.cp,os.getuid())
         self.cr=M['canonical'](self.cm)
         self.bm['console']['manifestSha256']=M['h'](self.cr)
@@ -75,7 +82,7 @@ class Tests(unittest.TestCase):
         cr,br,r=self.derive()
         self.assertEqual(r['workerSource'],'console')
         self.assertEqual(r['workerSha256'],self.cm['files'][V['WORKER']])
-        out=self.root/'stage';out.mkdir(mode=0o700)
+        out=self.root/'stage';out.mkdir(mode=0o700);out.chmod(0o700)
         result=M['_stage'](self.cp,self.bp,out,**self.stage_inputs())
         self.assertEqual(result['pair']['workerSource'],'console')
         self.assertEqual(result['pair']['workerSha256'],self.proof['workerSha256'])
