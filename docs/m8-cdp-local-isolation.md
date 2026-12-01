@@ -1,7 +1,8 @@
 # M8 CDP local transport isolation (Issue #277)
 
 The accepted M7 source is unchanged. This independent branch implements a
-reviewable policy plan and a real network-namespace lab; no live apply action.
+reviewable policy plan, a real network-namespace lab and a separate explicit
+live transition operator. The planner itself has no live apply action.
 
 The native observation established TCP reachability from nobody to 9223,
 9224 and 9230 despite loopback listeners. CDP itself is unauthenticated; the
@@ -32,3 +33,22 @@ approve the exact planned bytes and rollback contract. Do not flush a
 ruleset, replace the maintenance fence, restart browsers, or silently accept
 authorized-UID compromise. The lab does not certify all network namespaces,
 proxy paths, existing connections, or boot persistence.
+
+The separate cdp-local-transition.py operator accepts only the reviewed
+Gold policy SHA256 and planner SHA256 from a protected root-owned staging
+directory. It acquires broker/controller locks and derives the normalized
+kernel representation of the exact exclusive-create batch in a fresh
+network namespace. Before live apply it records root-owned durable intent,
+service/browser start identities, per-allowed-UID /json/version instance
+hashes and existing authorized TCP socket inodes. After apply it verifies
+the kernel representation, positive instance continuity, negative UID
+TCP probes, unchanged release registry/broker policy and preservation of
+existing socket inodes. It does not enumerate tabs or send CDP commands.
+The operator does not configure persistence, restart services or activate a
+release. On an observed post-create failure it deletes only its own
+exact-matching table. If create outcome is unknown, the table differs,
+or the process dies, retain intent and inspect manually; never blindly
+reapply or remove an unrelated table. Administrative firewall writers must
+cooperate; this is not protection against arbitrary root intervention.
+The positive probes are CDP version endpoint observations, not a complete
+authenticated MCP workflow or proof against proxies/forwarding.
