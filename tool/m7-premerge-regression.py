@@ -550,6 +550,49 @@ class Provision(unittest.TestCase):
             self.assertEqual(p.read_json(p.POLICY)['bundleSha256'],old_policy['bundleSha256'])
             self.assertEqual(p.read_json(pathlib.Path(accepted['receiptPath']))['acceptance'],success)
             self.assertEqual(snap.call_count,4);self.assertEqual(cleanup.call_count,2)
+    def test_retire_accepted_lease_and_recover_interrupted_intent(self):
+        import contextlib
+        import io
+        import types
+        args=self.admin_fixture()
+        before={'fixtureProduction':'unchanged'}
+        success=dict(status='RELEASE_PREMERGE_ACCEPTANCE_PASS',sourceSHA=SHA,activationEligible=False,
+                     productionChanged=False,proof={'expectedBaselineVerified':True})
+        with patch.object(p,'snapshot',return_value=before),patch.object(p,'cleanup_run',return_value=['fixture-unit']),patch.object(p,'invoke_admission',return_value=types.SimpleNamespace(returncode=0,stdout=json.dumps(success))),contextlib.redirect_stdout(io.StringIO()):
+            p.administer(args)
+        original=p.POLICY.read_bytes()
+        args.retire_policy_sha=digest(original)
+        journal=p.BASE/'premerge-journals'/(SHA+'.json')
+        receipt=pathlib.Path(p.read_json(journal)['receiptPath'])
+        history={f:f.read_bytes() for f in (journal,receipt)}
+        self.assertGreater(p.read_json(p.POLICY)['expiresAt'],time.time())
+        with patch.object(p,'cleanup_run',side_effect=RuntimeError('live cgroup')):
+            with self.assertRaisesRegex(RuntimeError,'live cgroup'):
+                p.retire_accepted_policy(args)
+        self.assertEqual(p.POLICY.read_bytes(),original)
+        with patch.object(p,'cleanup_run',return_value=['fixture-unit']) as quiescent:
+            rename=p.os.rename
+            def interrupt(src,dst):
+                if src==p.POLICY:
+                    raise RuntimeError('interrupted before move')
+                return rename(src,dst)
+            with patch.object(p.os,'rename',side_effect=interrupt):
+                with self.assertRaisesRegex(RuntimeError,'interrupted before move'):
+                    p.retire_accepted_policy(args)
+            self.assertEqual(p.POLICY.read_bytes(),original)
+            retired=p.retire_accepted_policy(args)
+            self.assertFalse(p.POLICY.exists())
+            self.assertFalse(retired['activationEligible'])
+            self.assertEqual(quiescent.call_count,4)
+            self.assertTrue(all(call.kwargs=={'verify_only':True} for call in quiescent.call_args_list))
+        p.POLICY.write_text('new policy')
+        self.assertEqual(p.retire_accepted_policy(args),retired)
+        self.assertEqual(p.POLICY.read_text(),'new policy')
+        self.assertEqual({f:f.read_bytes() for f in history},history)
+        args.signer='SHA256:'+'Z'*43
+        with self.assertRaisesRegex(RuntimeError,'PROVISION_RETIRE_ARCHIVE_MISMATCH'):
+            p.retire_accepted_policy(args)
+
     def test_cleanup_failure_blocks_resume(self):
         import contextlib,io
         args=self.admin_fixture()
