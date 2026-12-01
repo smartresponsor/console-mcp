@@ -3,7 +3,7 @@
 import ast, pathlib, tempfile, types, threading, fcntl, time, subprocess, copy, unittest, hashlib
 from unittest.mock import patch
 SOURCE=pathlib.Path(__file__).with_name('release-broker.py')
-NAMES={'PolicySnapshot','authorization_lease_failure','dispatch_policy_failure','observe_post_dispatch_authorization','attach_post_dispatch_authorization','leased_phase_authority','transaction_owner_failure','worker','transaction_worker'}
+NAMES={'PolicySnapshot','authorization_lease_failure','dispatch_policy_failure','observe_post_dispatch_authorization','attach_post_dispatch_authorization','leased_phase_authority','managed_phase_failure','transaction_owner_failure','worker','transaction_worker'}
 class Tests(unittest.TestCase):
  def run_worker(self,mode,scenario):
   import math,re

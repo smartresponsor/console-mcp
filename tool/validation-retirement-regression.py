@@ -234,4 +234,38 @@ class OwnerHandoffWitness(unittest.TestCase):
             inventory.side_effect=[{}, {'new':'f'*64}]
             with self.assertRaisesRegex(RuntimeError,'BASELINE_DRIFT'):witness(policy_pin,'one')
 
+class ManagedValidateProvision(unittest.TestCase):
+    def test_broker_witness_and_exact_transaction_pin(self):
+        from types import SimpleNamespace
+        witness=B['owner_validate_witness'];g=witness.__globals__
+        sha='a'*40;txid='b'*32;generation='c'*64
+        import time
+        cfg=B['PolicySnapshot'](dict(schemaVersion=1,authorizedSha=sha,sourcePath='/home/alex/smartresponse/mcp/.worktrees/fixture',
+            enabledOperations=['prepare'],authorizationLease=dict(owner='one',expiresAt=time.time()+120),ownerLifecycle=dict(owner='one',state='held')),generation)
+        authority=B['leased_phase_authority'](cfg,'prepare',sha)
+        tx=dict(transactionId=txid,sha=sha,state='prepared',operation='prepare',
+                releaseOwner={k:authority[k] for k in ('owner','sourcePathSha256','sha')},
+                evidence={'prepare':{'authorizationReviewRequired':False,'dispatchAttempted':True}})
+        read=Mock(return_value={'ok':True,'transaction':tx})
+        seal=Mock();completion=Mock(return_value={'generation':'fixture'})
+        with patch.dict(g,policy=lambda:cfg,read_transaction=read,prepare_evidence_matches=lambda *a:True,
+                        sealed_candidate=seal,_prepare_completion_observation=completion):
+            record=witness(generation,'one',txid)
+            self.assertEqual(record['transactionId'],txid);seal.assert_called_once_with(sha)
+            completion.assert_called_once_with(tx)
+            with self.assertRaisesRegex(RuntimeError,'POLICY_MISMATCH'):witness(generation,'other',txid)
+            tx['evidence']['prepare']['authorizationReviewRequired']=True
+            with self.assertRaisesRegex(RuntimeError,'AUTHORIZATION_UNPROVEN'):witness(generation,'one',txid)
+        validate=dict(cfg,enabledOperations=['validate'],authorizedTransactionId=txid)
+        check=B['managed_phase_failure']
+        self.assertIsNone(check(validate,'validate',txid))
+        self.assertEqual(check(validate,'validate','d'*32),'RELEASE_TRANSACTION_PHASE_PIN_MISMATCH')
+        self.assertEqual(check(dict(validate,enabledOperations=['activate']),'activate',txid),'RELEASE_TRANSACTION_MANAGED_PHASE_NOT_ADMITTED')
+        self.assertEqual(check(dict(validate,authorizationLease=None),'validate',txid),'RELEASE_TRANSACTION_MANAGED_POLICY_INVALID')
+    def test_checkout_entrypoint_not_admitted(self):
+        result=subprocess.run(['/usr/bin/python3','-I','-B',str(D/'release-owner-provision.py'),'inspect-validate'],
+                              capture_output=True,text=True,timeout=10)
+        self.assertNotEqual(result.returncode,0)
+        self.assertIn('OWNER_PROVISION_INSTALLED_ROOT_REQUIRED',result.stderr)
+
 if __name__=='__main__':unittest.main(verbosity=2)

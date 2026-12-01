@@ -538,5 +538,36 @@ class OwnerLifecycleTest(unittest.TestCase):
         next_owner=self.transition('acquire',owner='two',now=132,desired=self.desired)
         self.assertEqual(next_owner['owner'],'two')
 
+    def test_managed_validate_transition(self):
+        first=self.transition('acquire',desired=self.desired)
+        controller=self.base/'controller.lock';controller.touch(mode=0o600)
+        tx='e'*32
+        record=dict(schemaVersion=1,owner='one',policyGeneration=first['generation'],phase='prepared',transactionId=tx,sha=self.desired['authorizedSha'])
+        pin=cas.generation(json.dumps(record,sort_keys=True,separators=(',',':')).encode())
+        def witness(generation,owner,transaction):
+            self.assertEqual((generation,owner,transaction),(first['generation'],'one',tx))
+            for path in (self.lock,controller):
+                with path.open('rb') as lock:
+                    with self.assertRaises(BlockingIOError):cas.fcntl.flock(lock,cas.fcntl.LOCK_EX|cas.fcntl.LOCK_NB)
+            return record
+        def advance(expected_pin=pin,now=110,owner='one'):
+            return cas._advance_owner_validate(self.policy,self.lock,controller,first['generation'],owner,tx,expected_pin,
+                witness,trusted_uid=os.geteuid(),now=now)
+        before=self.policy.read_bytes()
+        with self.assertRaisesRegex(cas.PolicyConflict,'VALIDATE_WITNESS_DRIFT'):advance('f'*64)
+        with self.assertRaisesRegex(cas.PolicyConflict,'LEASE_EXPIRED'):advance(now=131)
+        self.assertEqual(self.policy.read_bytes(),before)
+        receipt=advance()
+        self.assertEqual(receipt['expiresAt'],first['expiresAt'])
+        updated=self.snapshot()['policy']
+        self.assertEqual(updated['enabledOperations'],['validate'])
+        self.assertEqual(updated['authorizedTransactionId'],tx)
+        self.assertEqual(updated['authorizedSha'],self.desired['authorizedSha'])
+        self.assertEqual(updated['ownerLifecycle']['action'],'advance_validate')
+        with self.assertRaisesRegex(cas.PolicyConflict,'GENERATION_CONFLICT'):advance()
+        renewed=self.transition('renew',now=115,seconds=60)
+        self.assertEqual(self.snapshot()['policy']['authorizedTransactionId'],tx)
+        self.assertEqual(renewed['expiresAt'],175)
+
 if __name__ == "__main__":
     unittest.main()

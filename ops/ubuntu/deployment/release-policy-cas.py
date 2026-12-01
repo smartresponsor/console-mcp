@@ -287,6 +287,9 @@ def _replace_if_generation(path: Path, lock_path: Path, expected_generation: str
                 updated=dict(old,enabledOperations=[])
                 updated.pop('authorizationLease',None)
                 expiry=None
+            elif lifecycle=='advance_validate':
+                # A phase transition must not silently renew the current lease.
+                expiry=min(expiry,lease['expiresAt'])
             elif lifecycle=='renew':
                 updated=dict(old)
                 if expiry<=lease['expiresAt']:
@@ -311,7 +314,7 @@ def _replace_if_generation(path: Path, lock_path: Path, expected_generation: str
 
 
 def _check_owner_transition(old,desired,owner,action,now):
-    if action not in ('acquire','renew','release') or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,128}',owner):
+    if action not in ('acquire','renew','release','advance_validate') or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,128}',owner):
         raise ValueError('RELEASE_POLICY_OWNER_ACTION_INVALID')
     if 'premergeAuthorization' in old or 'premergeAuthorization' in desired:
         raise PolicyConflict('RELEASE_POLICY_PREMERGE_REVIEW_REQUIRED')
@@ -320,7 +323,7 @@ def _check_owner_transition(old,desired,owner,action,now):
     if 'ownerLifecycle' in old:
         if (type(marker) is not dict or set(marker)!={'schemaVersion','state','action','owner','previousGeneration','transitionId','attestationSha256'}
                 or type(marker['schemaVersion']) is not int or marker['schemaVersion']!=1
-                or marker['state'] not in ('held','released') or marker['action'] not in ('acquire','renew','release')
+                or marker['state'] not in ('held','released') or marker['action'] not in ('acquire','renew','release','advance_validate')
                 or not isinstance(marker['owner'],str) or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,128}',marker['owner'])
                 or any(not isinstance(marker[k],str) or not re.fullmatch(pattern,marker[k]) for k,pattern in
                     (('previousGeneration','[a-f0-9]{64}'),('transitionId','[a-f0-9]{32}'),('attestationSha256','[a-f0-9]{64}')))
@@ -342,9 +345,15 @@ def _check_owner_transition(old,desired,owner,action,now):
     else:
         if marker is None or marker['state']!='held' or not isinstance(lease,dict) or lease['owner']!=owner:
             raise PolicyConflict('RELEASE_POLICY_OWNER_MISMATCH')
-        if desired!=old:
+        if action=='advance_validate':
+            tx=desired.get('authorizedTransactionId')
+            if (old.get('enabledOperations')!=['prepare'] or 'authorizedTransactionId' in old
+                    or not isinstance(tx,str) or not re.fullmatch('[a-f0-9]{32}',tx)
+                    or desired!=dict(old,enabledOperations=['validate'],authorizedTransactionId=tx)):
+                raise PolicyConflict('RELEASE_POLICY_OWNER_SCOPE_CHANGED')
+        elif desired!=old:
             raise PolicyConflict('RELEASE_POLICY_OWNER_SCOPE_CHANGED')
-        if action=='renew' and lease['expiresAt']<=now:
+        if action in ('renew','advance_validate') and lease['expiresAt']<=now:
             raise PolicyConflict('RELEASE_POLICY_LEASE_EXPIRED')
 
 
@@ -410,6 +419,43 @@ def release_owner_with_witness(expected_generation,owner,expected_witness_sha256
     base=Path('/opt/console-mcp-deploy')
     return _release_owner_with_witness(base/'broker-policy.json',base/'broker.lock',base/'lock',
         expected_generation,owner,expected_witness_sha256,witness,trusted_uid=0)
+
+
+def _advance_owner_validate(path,broker_lock,controller_lock,expected_generation,owner,transaction_id,
+                            expected_witness_sha256,witness,*,trusted_uid,now=None):
+    """Narrow managed prepare -> validate transition, under both existing locks."""
+    if (not isinstance(transaction_id,str) or not re.fullmatch('[a-f0-9]{32}',transaction_id)
+            or not isinstance(expected_witness_sha256,str) or not re.fullmatch('[a-f0-9]{64}',expected_witness_sha256)
+            or not callable(witness)):
+        raise ValueError('RELEASE_POLICY_VALIDATE_WITNESS_INVALID')
+    if controller_lock.parent!=path.parent or controller_lock.name in (path.name,broker_lock.name):
+        raise ValueError('RELEASE_POLICY_HANDOFF_LOCK_SCOPE')
+    snapshot=_inspect(path,trusted_uid)
+    if snapshot['generation']!=expected_generation:raise PolicyConflict('RELEASE_POLICY_GENERATION_CONFLICT')
+    desired=dict(snapshot['policy'],enabledOperations=['validate'],authorizedTransactionId=transaction_id)
+    directory_fd,lock_name=_open_parent(controller_lock,trusted_uid)
+    fd=None
+    try:
+        def attest():
+            nonlocal fd
+            fd=_open_regular_at(directory_fd,lock_name,os.O_RDONLY,trusted_uid)
+            try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            except BlockingIOError as error:raise PolicyConflict('RELEASE_POLICY_CONTROLLER_BUSY') from error
+            if not _same_inode_at(directory_fd,lock_name,fd):raise PolicyConflict('RELEASE_POLICY_CONTROLLER_LOCK_DRIFT')
+            record=witness(expected_generation,owner,transaction_id)
+            if (type(record) is not dict or record.get('schemaVersion')!=1 or record.get('owner')!=owner
+                    or record.get('policyGeneration')!=expected_generation or record.get('transactionId')!=transaction_id
+                    or record.get('sha')!=desired['authorizedSha'] or record.get('phase')!='prepared'):
+                raise RuntimeError('RELEASE_POLICY_VALIDATE_WITNESS_INVALID')
+            pin=generation(json.dumps(record,sort_keys=True,separators=(',',':'),allow_nan=False).encode())
+            if pin!=expected_witness_sha256:raise PolicyConflict('RELEASE_POLICY_VALIDATE_WITNESS_DRIFT')
+            if not _same_inode_at(directory_fd,lock_name,fd):raise PolicyConflict('RELEASE_POLICY_CONTROLLER_LOCK_DRIFT')
+            return pin
+        return _replace_if_generation(path,broker_lock,expected_generation,owner,3600,desired,now,trusted_uid,
+            binding_check=attest,lifecycle='advance_validate')
+    finally:
+        if fd is not None:os.close(fd)
+        os.close(directory_fd)
 
 
 def replace_if_generation(path: Path, lock_path: Path, expected_generation: str,

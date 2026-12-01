@@ -294,7 +294,14 @@ with tempfile.TemporaryDirectory(prefix="cmcp-release-broker-") as temporary:
         assert mod.handle(request)['status']==status
         assert len(transaction_calls)==before
         assert mod.read_transaction(tid)['transaction']==tx
-    mod.policy=lambda:leased('validate',expires=expiry+60)
+    def managed_validate(pin):
+        return fixture_snapshot(dict(leased('validate',expires=expiry+60),
+            ownerLifecycle=dict(owner='fixture-owner',state='held'),authorizedTransactionId=pin))
+    mod.policy=lambda:managed_validate('f'*32)
+    assert mod.handle(request)['status']=='RELEASE_TRANSACTION_PHASE_PIN_MISMATCH'
+    assert len(transaction_calls)==before
+    assert mod.read_transaction(tid)['transaction']==tx
+    mod.policy=lambda:managed_validate(tid)
     accepted=mod.handle(request)
     assert accepted['status']=='RELEASE_TRANSACTION_ACCEPTED',accepted
     validated=wait_for_state(tid,'validated')['transaction']
