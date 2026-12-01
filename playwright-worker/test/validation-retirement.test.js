@@ -11,9 +11,9 @@ test('watchdog maintenance respects existing deployment lock and durable journal
   assert.match(run.stdout,/Observer safety: PASS/);
   console.log(run.stdout.trim());
 });
-for (const path of ['../../tool/validation-retirement-regression.py','../../tool/safed-validation-admission-regression.py','../../ops/ubuntu/deployment/release-broker-regression.py']) {
+for (const path of ['../../tool/validation-retirement-regression.py','../../tool/safed-validation-admission-regression.py','../../ops/ubuntu/deployment/release-broker-regression.py','../../ops/ubuntu/deployment/release-dispatch-revalidation-regression.py','../../ops/ubuntu/deployment/release-policy-cas-regression.py','../../ops/ubuntu/deployment/release-policy-snapshot-regression.py']) {
   test(path.split('/').at(-1), {skip:process.platform!=='linux',timeout:30000}, () => {
-    const run=spawnSync('python3',['-I','-B',fileURLToPath(new URL(path,import.meta.url))],{encoding:'utf8',timeout:25000});
+    const run=spawnSync('python3',['-I','-B',fileURLToPath(new URL(path,import.meta.url))],{env:{...process.env,TMPDIR:'/tmp'},encoding:'utf8',timeout:25000});
     assert.equal(run.status,0,run.error?.message||run.stderr||run.stdout);
     console.log((run.stdout+'\n'+run.stderr).trim());
   });

@@ -172,6 +172,35 @@ def authorization_lease_failure(config, now=None):
     return None
 
 
+def leased_phase_authority(config, operation, sha):
+    """A phase is authorized by the exact freshly accepted root policy."""
+    lease=config.get('authorizationLease')
+    if lease is None:return None
+    if authorization_lease_failure(config):raise RuntimeError('RELEASE_POLICY_LEASE_INVALID')
+    owner=lease['owner'];source=config.get('sourcePath');generation=getattr(config,'generation',None)
+    if (not re.fullmatch(r'[A-Za-z0-9_.:-]{1,128}',owner)
+            or not isinstance(source,str) or not source.startswith('/home/alex/smartresponse/mcp/.worktrees/')
+            or '..' in Path(source).parts or str(Path(source))!=source
+            or not isinstance(generation,str) or not re.fullmatch('[a-f0-9]{64}',generation)
+            or config.get('authorizedSha')!=sha or operation not in config.get('enabledOperations',[])):
+        raise RuntimeError('RELEASE_TRANSACTION_OWNER_BINDING_INVALID')
+    return {'owner':owner,'sourcePathSha256':hashlib.sha256(source.encode()).hexdigest(),
+            'sha':sha,'operation':operation,'policyGeneration':generation,'expiresAt':lease['expiresAt']}
+
+
+def transaction_owner_failure(transaction, authority):
+    # Legacy receipts are readable, but may not be silently adopted by a leased
+    # release track. Conversely a leased transaction cannot fall back to legacy.
+    owner=transaction.get('releaseOwner')
+    if owner is None:
+        return None if authority is None else 'RELEASE_TRANSACTION_OWNER_REVIEW_REQUIRED'
+    if authority is None or type(owner) is not dict:
+        return 'RELEASE_TRANSACTION_OWNER_REVIEW_REQUIRED'
+    expected={k:authority[k] for k in ('owner','sourcePathSha256','sha')}
+    if owner!=expected:return 'RELEASE_TRANSACTION_OWNER_MISMATCH'
+    return None
+
+
 def authorization_denied(sha, config):
     return {
         "ok": False,
@@ -904,6 +933,14 @@ def transaction_worker(transaction_id, operation, sha, config):
                 return
             attempted = False
             denied = dispatch_policy_failure(config, operation, sha)
+            if not denied:
+                try:
+                    authority=leased_phase_authority(config,operation,sha)
+                    denied=transaction_owner_failure(transaction,authority)
+                    if not denied and transaction.get('phaseAuthority')!=authority:
+                        denied='RELEASE_TRANSACTION_PHASE_AUTHORITY_CHANGED'
+                except (RuntimeError,ValueError,TypeError):
+                    denied='RELEASE_TRANSACTION_OWNER_BINDING_INVALID'
             handoff=transaction.get('failedValidationHandoff') if operation=='prepare' else None
             if not denied and handoff is not None:
                 try:
@@ -947,6 +984,8 @@ def transaction_worker(transaction_id, operation, sha, config):
                 result=classify_paired_result(expected,sha,result)
             if attempted:
                 result = attach_post_dispatch_authorization(result, config, operation, sha)
+            if transaction.get('phaseAuthority') is not None:
+                result=dict(result,phaseAuthority=transaction['phaseAuthority'])
             evidence = dict(transaction.get("evidence") or {})
             evidence[operation] = result
             success_states = {"prepare": "prepared", "validate": "validated", "activate": "activated", "rollback": "rolled_back"}
@@ -1034,10 +1073,21 @@ def handle_transaction(request):
         return authorization_denied(sha, config)
     if operation not in config.get("enabledOperations", []):
         return {"ok": False, "status": "RELEASE_OPERATION_NOT_ENABLED"}
+    try:
+        authority=leased_phase_authority(config,operation,sha)
+    except (RuntimeError,ValueError,TypeError):
+        return {'ok':False,'status':'RELEASE_TRANSACTION_OWNER_BINDING_INVALID','authorization':policy_identity(config)}
+    if operation!='prepare':
+        failure=transaction_owner_failure(transaction,authority)
+        if failure:return {'ok':False,'status':failure,'transactionId':transaction_id,'authorization':policy_identity(config)}
     handoff=None
     if "supersedesTransactionId" in request:
         try:
             handoff=failed_validation_handoff(request["supersedesTransactionId"],sha)
+            prior=read_transaction(request['supersedesTransactionId']).get('transaction') or {}
+            prior_owner=prior.get('releaseOwner')
+            if prior_owner is not None and (type(prior_owner) is not dict or authority is None or prior_owner.get('owner')!=authority['owner']):
+                raise RuntimeError('RELEASE_FAILED_VALIDATION_OWNER_MISMATCH')
         except (OSError, ValueError, RuntimeError, KeyError):
             return {"ok":False,"status":"RELEASE_FAILED_VALIDATION_HANDOFF_UNPROVEN"}
     if not BUSY.acquire(blocking=False):
@@ -1050,7 +1100,14 @@ def handle_transaction(request):
             if handoff is not None:
                 transaction["failedValidationHandoff"]=handoff
         else:
+            fresh=read_transaction(transaction_id)
+            if not fresh.get('ok') or fresh.get('transaction')!=transaction:
+                BUSY.release()
+                return {'ok':False,'status':'RELEASE_TRANSACTION_RECEIPT_CHANGED','transactionId':transaction_id}
             transaction.update({"state": operation + "_running", "operation": operation, "updatedAt": time.time()})
+        if authority is not None:
+            transaction['releaseOwner']={k:authority[k] for k in ('owner','sourcePathSha256','sha')}
+            transaction['phaseAuthority']=authority
         write_transaction(transaction_id, transaction)
         threading.Thread(target=transaction_worker, args=(transaction_id, operation, sha, config), daemon=True).start()
     except BaseException:
@@ -1185,6 +1242,9 @@ def handle(request):
         return {"ok": False, "status": "RELEASE_OPERATION_NOT_ENABLED"}
     if not BUSY.acquire(blocking=False):
         return {"ok": False, "status": "RELEASE_OPERATION_BUSY"}
+    if config.get('authorizationLease') is not None:
+        BUSY.release()
+        return {'ok':False,'status':'RELEASE_TRANSACTION_ID_REQUIRED','authorization':policy_identity(config)}
     run_id = uuid.uuid4().hex
     try:
         record(run_id, {"runId": run_id, "operation": operation, "sha": sha,
