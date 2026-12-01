@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { createRequire } from 'node:module';
-import { resolveMcpSiblingRepository } from '../dist/service/mcp-sibling-repository.js';
 import { registerWebDomainBridgeTools, inspectWebDomainDefinitionLoad, consoleWebDomainToolNames } from '../dist/tool/web-domain-bridge.js';
 import { runWithMcpRequestContext } from '../dist/Infrastructure/Diagnostics/RequestContext.js';
 import { classifyWebConsumerOutcome } from '../dist/Consumer/Web/WebOutcomePolicy.js';
@@ -10,7 +9,7 @@ import { classifyWebConsumerOutcome } from '../dist/Consumer/Web/WebOutcomePolic
 const loaded = inspectWebDomainDefinitionLoad();
 assert.equal(loaded.status, 'WEB_DOMAIN_DEFINITIONS_READY', JSON.stringify(loaded));
 assert.equal(loaded.definition_count, consoleWebDomainToolNames.length);
-const definitions = createRequire(import.meta.url)(`${resolveMcpSiblingRepository('browsing')}/mcp-server/src/web-domain-tool-definitions.cjs`).createWebCoreDomainToolDefinitions();
+const definitions = createRequire(import.meta.url)(loaded.path).createWebCoreDomainToolDefinitions();
 assert.deepEqual(new Set(definitions.map(d => d.consoleName)), new Set(consoleWebDomainToolNames));
 for (const d of definitions) {
   assert.match(d.canonicalName, /^web\./);
