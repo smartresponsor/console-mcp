@@ -1,0 +1,184 @@
+"""M4 validation retirement fixture. No live systemd calls or root mutation."""
+import hashlib,json,pathlib,runpy,subprocess,tempfile,unittest
+from unittest.mock import Mock,patch
+D=pathlib.Path(__file__).resolve().parents[1]/'ops/ubuntu/deployment'
+P=runpy.run_path(str(D/'prepare.py'))
+F=runpy.run_path(str(D/'browsing-pair-release-fence.py'))
+B=runpy.run_path(str(D/'release-broker.py'))
+CANDIDATE='console-mcp-candidate-check.service'
+
+class Retirement(unittest.TestCase):
+    def props(self,unit):
+        return dict(LoadState='loaded',ActiveState='inactive',SubState='dead',MainPID='0',
+                    ControlGroup='',Job='',InvocationID='',KillMode='control-group',
+                    Restart='no',NeedDaemonReload='no')
+    def test_stable_empty_units(self):
+        self.assertTrue(F['require_retired'](lambda u:True,self.props))
+        for change in ({'MainPID':'123'},{'Job':'1'},{'ActiveState':'activating'},
+                       {'Restart':'always'},{'ControlGroup':'/wrong'}):
+            with self.assertRaisesRegex(RuntimeError,'RELEASE_CHECK_NOT_RETIRED'):
+                F['require_retired'](lambda u:True,lambda u:dict(self.props(u),**change))
+        with self.assertRaisesRegex(RuntimeError,'RELEASE_CHECK_CGROUP_NOT_EMPTY'):
+            F['require_retired'](lambda u:False,self.props)
+        observations=iter([self.props(CANDIDATE),dict(self.props(CANDIDATE),Job='1')])
+        with self.assertRaisesRegex(RuntimeError,'RELEASE_CHECK_RETIREMENT_DRIFT'):
+            F['require_retired'](lambda u:True,lambda u:next(observations))
+    def test_stop_failure_still_witnessed(self):
+        ctl=Mock(side_effect=subprocess.TimeoutExpired('stop',45))
+        proof=Mock(return_value=True)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            P['retire_validation_check'](CANDIDATE,{'ctl':ctl},{'require_retired':proof},{'empty':lambda u:True})
+        ctl.assert_called_once_with('stop',CANDIDATE)
+        proof.assert_called_once()
+        proof.reset_mock();proof.side_effect=RuntimeError('populated')
+        with self.assertRaisesRegex(RuntimeError,'SANDBOX_RETIREMENT_REVIEW_REQUIRED'):
+            P['retire_validation_check'](CANDIDATE,{'ctl':ctl},{'require_retired':proof},{'empty':lambda u:False})
+        proof.assert_called_once()
+    def test_no_production_stop(self):
+        ctl=Mock();proof=Mock()
+        with self.assertRaisesRegex(RuntimeError,'SANDBOX_RETIREMENT_SCOPE'):
+            P['retire_validation_check']('console-mcp.service',{'ctl':ctl},{'require_retired':proof},{'empty':lambda u:True})
+        ctl.assert_not_called();proof.assert_not_called()
+    def test_broker_exact_operator_pin_and_registry_drift(self):
+        # Exercise the broker byte verification and execution of two inert
+        # observer doubles, not the actual root-owned production paths.
+        witness=B['validation_retirement_witness'];g=witness.__globals__
+        names=('browsing-pair-release-fence.py','browsing-pair-host-service.py')
+        with tempfile.TemporaryDirectory() as temp:
+            root=pathlib.Path(temp)
+            def install(observer):
+                members={names[0]:observer,names[1]:b'def empty(unit): return True\n'}
+                pins={name:hashlib.sha256(raw).hexdigest() for name,raw in members.items()}
+                members['registry.json']=json.dumps({'operatorHashes':pins}).encode()
+                for name,raw in members.items():(root/name).write_bytes(raw)
+                return members
+            members=install(b'def require_retired(empty): return empty("fixture")\n')
+            with patch.dict(g,BASE=root,stable_member=lambda p:p.read_bytes()):
+                self.assertEqual(witness(),{'registrySha256':hashlib.sha256(members['registry.json']).hexdigest(),'unitsRetired':True})
+                (root/names[0]).write_bytes(b'raise AssertionError("must not execute drifted bytes")')
+                with self.assertRaisesRegex(RuntimeError,'RELEASE_VALIDATION_RETIREMENT_OPERATOR_DRIFT'):witness()
+                install(b'def require_retired(empty): return False\n')
+                with self.assertRaisesRegex(RuntimeError,'RELEASE_VALIDATION_RETIREMENT_UNVERIFIED'):witness()
+                install(b'import subprocess\ndef require_retired(empty): raise subprocess.TimeoutExpired("fixture",10)\n')
+                with self.assertRaisesRegex(RuntimeError,'RELEASE_VALIDATION_RETIREMENT_UNVERIFIED'):witness()
+                members=install(b'def require_retired(empty): return True\n')
+                def drift(path):
+                    raw=path.read_bytes()
+                    if path.name==names[1]:(root/'registry.json').write_bytes(b'{}')
+                    return raw
+                with patch.dict(g,stable_member=drift):
+                    with self.assertRaisesRegex(RuntimeError,'RELEASE_VALIDATION_RETIREMENT_REGISTRY_DRIFT'):witness()
+
+class GuardedCheckpointPublication(unittest.TestCase):
+    generation='20261201T030000Z-'+'a'*32
+    def test_atomic_publish_and_exact_recovery(self):
+        module=runpy.run_path(str(D/'browsing-pair-checkpoint.py'))
+        publish=P['publish_guarded_checkpoint']
+        identity={'schemaVersion':1,'candidate':'b'*40,'checkpoint':self.generation,
+                  'incumbent':'c'*40,'processIdentity':{'bootId':'fixture','pid':'123','startTicks':'4'},
+                  'guardedIntentSha256':'d'*64}
+        origin=identity.copy()
+        import os
+        uid=os.getuid()
+        state={'registry':b'original registry','interrupt':False}
+        def capture(generation,pid,*,destination):
+            self.assertEqual(generation,self.generation);self.assertEqual(pid,123)
+            destination.mkdir(mode=0o700)
+            for name in ('dropins','deployment-controller','sandbox-units'):
+                (destination/name).mkdir(mode=0o700)
+            members={'console-mcp.service':b'unit','environment':b'env','process-environment':b'proc',
+                     'dropins/90-versioned-runtime.conf':b'override',
+                     'deployment-controller/registry.json':state['registry']}
+            for name,data in members.items():
+                member=destination/name;member.write_bytes(data);member.chmod(0o600)
+            if state['interrupt']:raise RuntimeError('fixture interrupted copy')
+            return destination
+        with tempfile.TemporaryDirectory(dir='/tmp') as directory:
+            root=pathlib.Path(directory)
+            with patch.dict(publish.__globals__,B=root):
+                final=root/'checkpoints'/self.generation
+                invoke=lambda ident:publish(self.generation,123,module,ident,capture=capture,uid=uid)
+                state['interrupt']=True
+                with self.assertRaisesRegex(RuntimeError,'fixture interrupted copy'):invoke(origin)
+                self.assertFalse(final.exists())
+                self.assertEqual(list(final.parent.iterdir()),[])
+                state['interrupt']=False
+                path,pin,reused=invoke(origin)
+                self.assertEqual(path,final);self.assertFalse(reused)
+                self.assertTrue(module['verify'](path,self.generation,pin,uid))
+                original={f.relative_to(final):f.read_bytes() for f in final.rglob('*') if f.is_file()}
+                ino=final.stat().st_ino
+                self.assertEqual(invoke(origin),(final,pin,True))
+                self.assertEqual(final.stat().st_ino,ino)
+                for changed in (dict(origin,candidate='e'*40),
+                                dict(origin,guardedIntentSha256='f'*64),
+                                dict(origin,processIdentity=dict(origin['processIdentity'],startTicks='5'))):
+                    with self.assertRaisesRegex(RuntimeError,'PREPARE_CHECKPOINT_REVIEW_REQUIRED'):invoke(changed)
+                state['registry']=b'partially published successor'
+                with self.assertRaisesRegex(RuntimeError,'PREPARE_CHECKPOINT_REVIEW_REQUIRED'):invoke(origin)
+                self.assertEqual({f.relative_to(final):f.read_bytes() for f in final.rglob('*') if f.is_file()},original)
+                self.assertEqual(list(final.parent.iterdir()),[final])
+                # A historical directory without a sealed manifest cannot be
+                # adopted or repaired into an apparently valid checkpoint.
+                (final/'checkpoint-manifest.json').unlink()
+                state['registry']=b'original registry'
+                with self.assertRaisesRegex(RuntimeError,'PREPARE_CHECKPOINT_REVIEW_REQUIRED'):invoke(origin)
+                self.assertFalse((final/'checkpoint-manifest.json').exists())
+
+class CompletedPrepareRecovery(unittest.TestCase):
+    def test_only_exact_durable_witness_can_reconcile(self):
+        from types import SimpleNamespace
+        reconcile=B['reconcile_completed_prepare'];g=reconcile.__globals__
+        policy=SimpleNamespace(generation='a'*64)
+        completed={'schemaVersion':1,'transactionId':'b'*32,'sha':'c'*40,'generation':'fixture'}
+        evidence={'dispatchAttempted':True,'authorizationReviewRequired':False,
+                  'authorizationAfterDispatch':{'status':'unchanged','acceptedPolicyGeneration':policy.generation,
+                                                'observedPolicyGeneration':policy.generation}}
+        tx=dict(state='prepare_running',operation='prepare',sha='c'*40,prepareCompletion=completed,evidence={'prepare':evidence})
+        witness=Mock(return_value=completed);authorize=Mock(return_value=None)
+        with patch.dict(g,prepare_completion_witness=witness,dispatch_policy_failure=authorize):
+            self.assertTrue(reconcile(tx,policy))
+            self.assertEqual(authorize.call_count,2)
+            for changed in (dict(tx,state='activate_running'),dict(tx,prepareCompletion=None),dict(tx,operation='validate'),
+                            dict(tx,evidence={'prepare':dict(evidence,authorizationReviewRequired=True)}),
+                            dict(tx,evidence={'prepare':dict(evidence,dispatchAttempted=False)})):
+                self.assertFalse(reconcile(changed,policy))
+            self.assertFalse(reconcile(tx,SimpleNamespace(generation='d'*64)))
+            authorize.return_value='RELEASE_POLICY_LEASE_EXPIRED'
+            self.assertFalse(reconcile(tx,policy))
+            authorize.return_value=None
+            witness.return_value=dict(completed,generation='new')
+            self.assertFalse(reconcile(tx,policy))
+            witness.side_effect=BlockingIOError('controller active')
+            self.assertFalse(reconcile(tx,policy))
+            witness.side_effect=None;witness.return_value=completed
+            authorize.side_effect=[None,'RELEASE_DISPATCH_POLICY_SUPERSEDED']
+            self.assertFalse(reconcile(tx,policy))
+
+    def test_restart_persists_only_witnessed_completion(self):
+        from types import SimpleNamespace
+        recover=B['recover_interrupted'];g=recover.__globals__
+        policy=SimpleNamespace(generation='a'*64)
+        with tempfile.TemporaryDirectory(dir='/tmp') as temp:
+            root=pathlib.Path(temp);runs=root/'runs';transactions=root/'transactions'
+            evidence={'dispatchAttempted':True,'authorizationReviewRequired':False,
+                      'authorizationAfterDispatch':{'status':'unchanged','acceptedPolicyGeneration':policy.generation,
+                                                    'observedPolicyGeneration':policy.generation}}
+            completed={'schemaVersion':1,'transactionId':'b'*32,'sha':'c'*40,'generation':'fixture'}
+            base=dict(schemaVersion=1,state='prepare_running',operation='prepare',sha='c'*40,evidence={'prepare':evidence})
+            with patch.dict(g,RUNS=runs,TRANSACTIONS=transactions,LOCK=root/'broker.lock',protected=lambda path:None,
+                            policy=lambda:policy,dispatch_policy_failure=lambda *args:None,
+                            prepare_completion_witness=lambda tx:completed):
+                B['write_transaction']('b'*32,dict(base,transactionId='b'*32,prepareCompletion=completed))
+                B['write_transaction']('d'*32,dict(base,transactionId='d'*32))
+                B['write_transaction']('e'*32,dict(base,transactionId='e'*32,prepareCompletion=dict(completed,generation='other')))
+                B['write_transaction']('f'*32,dict(base,transactionId='f'*32,operation='activate',state='activate_running'))
+                recover()
+                result=B['read_transaction']('b'*32)['transaction']
+                self.assertEqual(result['state'],'prepared')
+                self.assertIs(result['prepareCompletionRecovered'],True)
+                self.assertEqual(result['evidence'],base['evidence'])
+                for key in ('d','e','f'):
+                    self.assertEqual(B['read_transaction'](key*32)['transaction']['state'],'review_required')
+
+if __name__=='__main__':unittest.main(verbosity=2)

@@ -235,6 +235,8 @@ with tempfile.TemporaryDirectory(prefix="cmcp-release-broker-") as temporary:
     identity={"bootId":"fixture","pid":"123","startTicks":"999"}
     saved_snapshot=mod.premerge_production_snapshot
     saved_identity=mod.premerge_process_identity
+    saved_retirement=mod.validation_retirement_witness
+    mod.validation_retirement_witness=lambda:dict(registrySha256='pin',unitsRetired=True)
     mod.premerge_process_identity=lambda pid: identity
     mod.premerge_production_snapshot=lambda: dict(runtime=dict(transactionPhase="committed",
         runtime=dict(loadedRelease=incumbent,pid="123")),protectedState={"registry.json":"pin"},processIdentity=identity)
@@ -247,6 +249,11 @@ with tempfile.TemporaryDirectory(prefix="cmcp-release-broker-") as temporary:
     mod.write_transaction(prior_id,prior)
     original_prior=(mod.TRANSACTIONS/(prior_id+'.json')).read_bytes()
     planned.update(generation=8,rollback=incumbent)
+    def unretired():raise RuntimeError('RELEASE_CHECK_NOT_RETIRED')
+    mod.validation_retirement_witness=unretired
+    assert mod.handle(request)['status']=='RELEASE_FAILED_VALIDATION_HANDOFF_UNPROVEN'
+    assert (mod.TRANSACTIONS/(prior_id+'.json')).read_bytes()==original_prior
+    mod.validation_retirement_witness=lambda:dict(registrySha256='pin',unitsRetired=True)
     accepted=mod.handle(request)
     assert accepted["status"]=="RELEASE_TRANSACTION_ACCEPTED",accepted
     new=wait_for_state(accepted["transactionId"],"prepared")["transaction"]
@@ -257,6 +264,7 @@ with tempfile.TemporaryDirectory(prefix="cmcp-release-broker-") as temporary:
     assert mod.handle(dict(request,operation="status"))["status"]=="RELEASE_BROKER_REQUEST_INVALID"
     mod.premerge_production_snapshot=saved_snapshot
     mod.premerge_process_identity=saved_identity
+    mod.validation_retirement_witness=saved_retirement
 mod.execute_operation = original_execute_operation
 calls = []
 mod.registry_status = lambda: {"registry": {"candidate": sha, "sourceSHA": sha},
