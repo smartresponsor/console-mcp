@@ -1,6 +1,6 @@
 // The Console-owned kernel lock is the only delegated operation authority.
 // CDP /json/version is an identity locator, not visibility or mutation proof.
-export async function acquireDelegatedAdmission({ port, rootIdentity, readVersion, inspectRoot, acquire }) {
+export async function acquireDelegatedAdmission({ port, rootIdentity, readVersion, inspectRoot, acquire, expectedInstance }) {
   const deny = reason => ({ ok: false, reason });
   if (port !== 9223 || typeof rootIdentity !== 'string' || inspectRoot()?.identity !== rootIdentity)
     return deny('WEB_SHARED_LEASE_ROOT_MISMATCH');
@@ -17,6 +17,7 @@ export async function acquireDelegatedAdmission({ port, rootIdentity, readVersio
   let browserInstance;
   try { browserInstance = await discover(); }
   catch { return deny('WEB_CDP_SESSION_UNAVAILABLE'); }
+  if (expectedInstance !== undefined && expectedInstance !== browserInstance) return deny('WEB_BROWSER_TARGET_STALE');
   const lease = await acquire(JSON.stringify([endpoint,browserInstance]), 'browser', null);
   if (!lease.ok) return deny(lease.reason);
   let admitted = false;

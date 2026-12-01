@@ -2106,7 +2106,7 @@ app.use(async (req, res, next) => {
       inspectLeaseRoot = inspectVisibleProcessLeaseRoot;
       delegatedAdmission = await acquireDelegatedAdmission({
         port, rootIdentity: req.headers['x-console-browser-lease-root'], readVersion: readLocalCdpJson,
-        inspectRoot: inspectLeaseRoot, acquire: acquireVisibleProcessLease
+        inspectRoot: inspectLeaseRoot, acquire: acquireVisibleProcessLease, expectedInstance: req.headers['x-console-browser-instance']
       });
       if (!delegatedAdmission.ok) return res.status(409).json({ok:false,status:delegatedAdmission.reason,mutation_attempted:false,automatic_retry_allowed:false});
       lease = delegatedAdmission.lease;
@@ -2114,6 +2114,12 @@ app.use(async (req, res, next) => {
     const background = port === 9224 && ['/page-capture', '/page-capture-dom', '/page-capture-form'].includes(req.path);
     const preserveActiveTarget = isTargetedReadCapture(req.path, req.body);
     let targetId = req.body?.targetId || req.body?.expectedTargetId;
+    const preflightTarget = delegated ? req.headers['x-console-browser-target'] : undefined;
+    if (delegated && (preflightTarget !== undefined || req.headers['x-console-browser-instance'] !== undefined)) {
+      if (typeof preflightTarget !== 'string' || !/^[a-f0-9]{32}$/i.test(preflightTarget) || typeof req.headers['x-console-browser-instance'] !== 'string' || (targetId && targetId !== preflightTarget))
+        return res.status(409).json({ok:false,status:'WEB_SHARED_LEASE_ADMISSION_LOST',mutation_attempted:false,automatic_retry_allowed:false});
+      targetId = preflightTarget;
+    }
     if (!targetId && page && !page.isClosed()) targetId = await getPageTargetId(page);
     // An exact read-only observation verifies the requested target independently:
     // the shared bound target may belong to another concurrently managed consumer.
@@ -2130,6 +2136,7 @@ app.use(async (req, res, next) => {
     if (delegated) {
       const { endpoint, browserInstance } = before.evidence;
       if (endpoint !== delegatedAdmission.endpoint || browserInstance !== delegatedAdmission.browserInstance ||
+          (preflightTarget && before.evidence.targetId !== preflightTarget) ||
           !lease.isHeld() || inspectLeaseRoot()?.identity !== req.headers['x-console-browser-lease-root'])
         return res.status(409).json({ok:false,status:'WEB_SHARED_LEASE_ADMISSION_LOST',mutation_attempted:false,automatic_retry_allowed:false});
     }

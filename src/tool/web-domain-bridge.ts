@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { classifyWebConsumerOutcome } from "../Consumer/Web/WebOutcomePolicy.js";
 import { lstatSync, realpathSync } from "node:fs";
-import { inspectVisibleProcessLeaseRoot } from "../service/visible-browser-process-lock.js";
+import { inspectVisibleProcessLeaseRoot, getDelegatedAdmissionPin } from "../service/visible-browser-process-lock.js";
 import { resolveMcpSiblingRepository } from "../service/mcp-sibling-repository.js";
 import { request } from "node:http";
 import { createRequire } from "node:module";
@@ -189,6 +189,9 @@ export function registerWebDomainBridgeTools(server: McpServer, authConfig: Cons
       if (requestedSession === "grants" && consoleName === "write.web.browser.bind" && typeof domainInput.targetId === "string") {
         return textResult(await callWebDomainWorker(definition, payload, "grants"));
       }
+      if (consoleName === "write.web.browser.bind" && getDelegatedAdmissionPin()) {
+        return textResult(await callWebDomainWorker(definition, payload, "isolated"));
+      }
       if (consoleName === "write.web.browser.bind" && typeof domainInput.targetId === "string") {
         const targetId = domainInput.targetId;
         const matches: Array<"isolated" | "visible"> = [];
@@ -217,10 +220,10 @@ export function registerWebDomainBridgeTools(server: McpServer, authConfig: Cons
         return textResult(await callWebDomainWorker(definition, payload, matches[0]));
       }
       if (consoleName === "write.web.target.open" && typeof domainInput.targetId === "string") {
-        return textResult(await callWebDomainWorker(definition, { ...(isRecord(payload) ? payload : {}), targetId: domainInput.targetId }, requestedSession === "grants" ? "grants" : "visible"));
+        return textResult(await callWebDomainWorker(definition, { ...(isRecord(payload) ? payload : {}), targetId: domainInput.targetId }, getDelegatedAdmissionPin() ? "isolated" : requestedSession === "grants" ? "grants" : "visible"));
       }
       if (consoleName === "write.web.page.click" && typeof domainInput.expectedTargetId === "string") {
-        return textResult(await callWebDomainWorker(definition, payload, requestedSession === "grants" ? "grants" : "visible"));
+        return textResult(await callWebDomainWorker(definition, payload, rawInput.browserSession === "isolated" ? "isolated" : requestedSession === "grants" ? "grants" : "visible"));
       }
       return textResult(await callWebDomainWorker(definition, payload, requestedSession));
     });
@@ -355,7 +358,9 @@ async function callWebDomainWorker(definition: WebDomainDefinition, payload: unk
       ? resolvePairedWebDispatch(definition.route, definition.access, worker.url, token, inspectVisibleProcessLeaseRoot())
       : {ok: true as const, route: definition.route, leaseIdentity: undefined};
     if (!dispatch.ok) return dispatch;
-    const response = await webWorkerRequest(worker.url, dispatch.route, body, token, timeoutMs, dispatch.leaseIdentity);
+    const pin = getDelegatedAdmissionPin();
+    if (pin && !dispatch.leaseIdentity) return {ok:false,status:"WEB_SHARED_LEASE_ADMISSION_LOST",mutation_attempted:false,automatic_retry_allowed:false};
+    const response = await webWorkerRequest(worker.url, dispatch.route, body, token, timeoutMs, dispatch.leaseIdentity, pin);
     const parsed = parseJsonObject(response.body);
     if (parsed) {
       if (actionEvidenceId && parsed.actionEvidenceId !== undefined && parsed.actionEvidenceId !== actionEvidenceId) {
@@ -454,6 +459,7 @@ function webWorkerRequest(
   token: string,
   timeoutMs: number,
   leaseRootIdentity?: string,
+  pin?: {browserInstance:string;targetId:string},
 ): Promise<{ statusCode: number; body: string }> {
   return new Promise((resolveRequest, rejectRequest) => {
     const basePath = workerUrl.pathname.replace(/\/+$/, "");
@@ -466,6 +472,10 @@ function webWorkerRequest(
       headers.authorization = `Bearer ${token}`;
     }
     if (leaseRootIdentity) headers["x-console-browser-lease-root"] = leaseRootIdentity;
+    if (pin) {
+      headers["x-console-browser-instance"] = pin.browserInstance;
+      headers["x-console-browser-target"] = pin.targetId;
+    }
 
     const req = request({
       protocol: workerUrl.protocol,
