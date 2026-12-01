@@ -193,7 +193,7 @@ def _write_atomic_at(directory_fd: int, target_name: str, encoded: bytes) -> Non
 
 def _replace_if_generation(path: Path, lock_path: Path, expected_generation: str,
                             owner: str, lease_seconds: int, new_policy: dict,
-                            now: float | None, trusted_uid: int, *, binding_check=None) -> dict:
+                            now: float | None, trusted_uid: int, *, binding_check=None, lifecycle=None) -> dict:
     """Update a root-owned policy atomically under a dirfd-anchored CAS lock."""
     if (not isinstance(owner, str) or not owner
             or type(lease_seconds) not in (int, float)
@@ -246,6 +246,13 @@ def _replace_if_generation(path: Path, lock_path: Path, expected_generation: str
             if (isinstance(lease, dict) and lease.get("owner") != owner
                     and lease.get("expiresAt") > now):
                 raise PolicyConflict("RELEASE_POLICY_LEASE_HELD")
+            lifecycle_marker=old.get('ownerLifecycle')
+            if lifecycle is None and ('ownerLifecycle' in old or 'ownerLifecycle' in new_policy):
+                raise PolicyConflict('RELEASE_POLICY_MANAGED_LIFECYCLE_REQUIRED')
+            if lifecycle is not None:
+                if not callable(binding_check):
+                    raise RuntimeError('RELEASE_POLICY_OWNER_ATTESTATION_REQUIRED')
+                _check_owner_transition(old,new_policy,owner,lifecycle,now)
             binding_pin=None
             if binding_check is not None:
                 # Trusted in-process owner attestation, not a caller-supplied
@@ -272,19 +279,87 @@ def _replace_if_generation(path: Path, lock_path: Path, expected_generation: str
                 if not math.isfinite(after+lease_seconds) or after<now:
                     raise RuntimeError("RELEASE_POLICY_CLOCK_INVALID")
                 now=after
+            if lifecycle is not None:
+                _check_owner_transition(old,new_policy,owner,lifecycle,now)
             updated = dict(new_policy)
-            updated["authorizationLease"] = {
-                "owner": owner, "expiresAt": now + lease_seconds}
+            expiry=now+lease_seconds
+            if lifecycle=='release':
+                updated=dict(old,enabledOperations=[])
+                updated.pop('authorizationLease',None)
+                expiry=None
+            elif lifecycle=='renew':
+                updated=dict(old)
+                if expiry<=lease['expiresAt']:
+                    raise PolicyConflict('RELEASE_POLICY_RENEWAL_NOT_EXTENDED')
+            if lifecycle!='release':
+                updated["authorizationLease"]={"owner":owner,"expiresAt":expiry}
+            if lifecycle is not None:
+                updated['ownerLifecycle']={'schemaVersion':1,'state':'released' if lifecycle=='release' else 'held',
+                    'action':lifecycle,'owner':owner,'previousGeneration':expected_generation,
+                    'transitionId':secrets.token_hex(16),'attestationSha256':binding_pin}
             encoded = (json.dumps(updated, indent=2, sort_keys=True, allow_nan=False) + "\n").encode()
             _write_atomic_at(directory_fd, policy_name, encoded)
             receipt={"generation": generation(encoded), "owner": owner,
-                     "expiresAt": now + lease_seconds}
+                     "expiresAt": expiry}
+            if lifecycle is not None:receipt['ownerLifecycle']=updated['ownerLifecycle']
             if binding_pin is not None:receipt["attestationSha256"]=binding_pin
             return receipt
         finally:
             os.close(lock_fd)
     finally:
         os.close(directory_fd)
+
+
+def _check_owner_transition(old,desired,owner,action,now):
+    if action not in ('acquire','renew','release') or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,128}',owner):
+        raise ValueError('RELEASE_POLICY_OWNER_ACTION_INVALID')
+    if 'premergeAuthorization' in old or 'premergeAuthorization' in desired:
+        raise PolicyConflict('RELEASE_POLICY_PREMERGE_REVIEW_REQUIRED')
+    marker=old.get('ownerLifecycle')
+    lease=old.get('authorizationLease')
+    if 'ownerLifecycle' in old:
+        if (type(marker) is not dict or set(marker)!={'schemaVersion','state','action','owner','previousGeneration','transitionId','attestationSha256'}
+                or type(marker['schemaVersion']) is not int or marker['schemaVersion']!=1
+                or marker['state'] not in ('held','released') or marker['action'] not in ('acquire','renew','release')
+                or not isinstance(marker['owner'],str) or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,128}',marker['owner'])
+                or any(not isinstance(marker[k],str) or not re.fullmatch(pattern,marker[k]) for k,pattern in
+                    (('previousGeneration','[a-f0-9]{64}'),('transitionId','[a-f0-9]{32}'),('attestationSha256','[a-f0-9]{64}')))
+                or (marker['state']=='released')!=(marker['action']=='release')
+                or (marker['state']=='held' and (not isinstance(lease,dict) or lease['owner']!=marker['owner']))
+                or (marker['state']=='released' and (lease is not None or old.get('enabledOperations')!=[]))):
+            raise RuntimeError('RELEASE_POLICY_OWNER_STATE_INVALID')
+    if action=='acquire':
+        if lease is not None or (marker is not None and marker['state']!='released'):
+            raise PolicyConflict('RELEASE_POLICY_EXPLICIT_RELEASE_REQUIRED')
+        if old.get('enabledOperations')!=[]:
+            raise PolicyConflict('RELEASE_POLICY_LEGACY_AUTHORIZATION_REVIEW_REQUIRED')
+        if (set(desired)!={'schemaVersion','authorizedSha','sourcePath','enabledOperations'}
+                or desired['enabledOperations']!=['prepare']
+                or not isinstance(desired['sourcePath'],str)
+                or not Path(desired['sourcePath']).is_absolute() or '..' in Path(desired['sourcePath']).parts
+                or str(Path(desired['sourcePath']))!=desired['sourcePath']):
+            raise ValueError('RELEASE_POLICY_ACQUIRE_SCOPE_INVALID')
+    else:
+        if marker is None or marker['state']!='held' or not isinstance(lease,dict) or lease['owner']!=owner:
+            raise PolicyConflict('RELEASE_POLICY_OWNER_MISMATCH')
+        if desired!=old:
+            raise PolicyConflict('RELEASE_POLICY_OWNER_SCOPE_CHANGED')
+        if action=='renew' and lease['expiresAt']<=now:
+            raise PolicyConflict('RELEASE_POLICY_LEASE_EXPIRED')
+
+
+def owner_transition(expected_generation,owner,action,lease_seconds,desired,attest):
+    """Root-only composition primitive; no CLI, caller must admit independent attestation.
+
+    Acquire starts only from disabled/released policy; renew cannot expand scope;
+    release requires independent quiescence attestation even after expiry.
+    """
+    if os.geteuid()!=0:raise PermissionError('RELEASE_POLICY_ROOT_REQUIRED')
+    if action not in ('acquire','renew','release') or not callable(attest):
+        raise ValueError('RELEASE_POLICY_OWNER_ACTION_INVALID')
+    base=Path('/opt/console-mcp-deploy')
+    return _replace_if_generation(base/'broker-policy.json',base/'broker.lock',expected_generation,
+        owner,lease_seconds,desired,now=None,trusted_uid=0,binding_check=attest,lifecycle=action)
 
 
 def replace_if_generation(path: Path, lock_path: Path, expected_generation: str,

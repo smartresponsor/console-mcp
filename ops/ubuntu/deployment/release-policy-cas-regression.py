@@ -438,5 +438,71 @@ class BoundPhaseTest(unittest.TestCase):
         with self.assertRaisesRegex(PermissionError,'ROOT_REQUIRED'):
             cas.replace_bound_phase_if_generation('0'*64,'owner',30,'validate',self.source,self.sha,self.pin(),lambda:self.record)
 
+class OwnerLifecycleTest(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
+        self.base=Path(self.temp.name);self.policy=self.base/'policy';self.lock=self.base/'lock'
+        self.initial=dict(schemaVersion=1,authorizedSha='a'*40,enabledOperations=[])
+        self.policy.write_text(json.dumps(self.initial));self.policy.chmod(0o600)
+        self.desired=dict(schemaVersion=1,authorizedSha='b'*40,sourcePath='/fixture/source',enabledOperations=['prepare'])
+    def snapshot(self):return test_inspect(self.policy)
+    def transition(self,action,owner='one',now=100,seconds=30,desired=None,expected=None,attest=lambda:'c'*64):
+        s=self.snapshot()
+        return cas._replace_if_generation(self.policy,self.lock,expected or s['generation'],owner,seconds,
+            desired if desired is not None else s['policy'],now,os.geteuid(),binding_check=attest,lifecycle=action)
+    def test_expired_owner_cannot_be_stolen_and_explicit_release(self):
+        first=self.transition('acquire',desired=self.desired)
+        self.assertEqual(first['expiresAt'],130)
+        original=self.policy.read_bytes()
+        for now in (101,131):
+            with self.assertRaises(cas.PolicyConflict):self.transition('acquire',owner='two',now=now,desired=self.desired)
+            self.assertEqual(self.policy.read_bytes(),original)
+        with self.assertRaisesRegex(cas.PolicyConflict,'LEASE_EXPIRED'):self.transition('renew',now=131)
+        with self.assertRaisesRegex(cas.PolicyConflict,'OWNER_MISMATCH'):self.transition('release',owner='two',now=131)
+        def busy():raise RuntimeError('QUIESCENCE_UNVERIFIED')
+        with self.assertRaisesRegex(RuntimeError,'QUIESCENCE_UNVERIFIED'):self.transition('release',now=131,attest=busy)
+        self.assertEqual(self.policy.read_bytes(),original)
+        released=self.transition('release',now=131)
+        self.assertIsNone(released['expiresAt']);self.assertEqual(released['ownerLifecycle']['previousGeneration'],first['generation'])
+        self.assertEqual(self.snapshot()['policy']['enabledOperations'],[])
+        self.assertNotIn('authorizationLease',self.snapshot()['policy'])
+        next_owner=self.transition('acquire',owner='two',now=132,desired=self.desired)
+        self.assertEqual(next_owner['owner'],'two')
+        self.assertNotEqual(next_owner['generation'],first['generation'])
+    def test_renew_exact_scope_and_cas(self):
+        first=self.transition('acquire',desired=self.desired)
+        before=self.policy.read_bytes()
+        with self.assertRaisesRegex(cas.PolicyConflict,'SCOPE_CHANGED'):
+            self.transition('renew',now=105,desired=dict(self.snapshot()['policy'],enabledOperations=['activate']))
+        with self.assertRaisesRegex(cas.PolicyConflict,'RENEWAL_NOT_EXTENDED'):self.transition('renew',now=101,seconds=1)
+        self.assertEqual(self.policy.read_bytes(),before)
+        second=self.transition('renew',now=105,seconds=60)
+        self.assertEqual(second['expiresAt'],165)
+        with self.assertRaisesRegex(cas.PolicyConflict,'GENERATION_CONFLICT'):
+            self.transition('release',expected=first['generation'],now=106)
+        with self.assertRaisesRegex(cas.PolicyConflict,'MANAGED_LIFECYCLE_REQUIRED'):
+            test_replace_if_generation(self.policy,self.lock,second['generation'],'one',30,self.desired,now=106)
+    def test_legacy_active_and_forged_marker_denied(self):
+        self.policy.write_text(json.dumps(dict(self.initial,enabledOperations=['prepare'])))
+        with self.assertRaisesRegex(cas.PolicyConflict,'LEGACY_AUTHORIZATION_REVIEW_REQUIRED'):
+            self.transition('acquire',desired=self.desired)
+        self.policy.write_text(json.dumps(self.initial))
+        with self.assertRaisesRegex(cas.PolicyConflict,'MANAGED_LIFECYCLE_REQUIRED'):
+            test_replace_if_generation(self.policy,self.lock,self.snapshot()['generation'],'one',30,dict(self.desired,ownerLifecycle={}),now=100)
+        with self.assertRaisesRegex(RuntimeError,'ATTESTATION_REQUIRED'):
+            self.transition('acquire',desired=self.desired,attest=None)
+    def test_real_lock_and_clock_recheck(self):
+        self.transition('acquire',desired=self.desired)
+        def attest():
+            with self.lock.open('rb') as lock:
+                with self.assertRaises(BlockingIOError):cas.fcntl.flock(lock,cas.fcntl.LOCK_EX|cas.fcntl.LOCK_NB)
+            return 'c'*64
+        old=self.snapshot();before=self.policy.read_bytes()
+        with patch.object(cas.time,'time',side_effect=[120,131]):
+            with self.assertRaisesRegex(cas.PolicyConflict,'LEASE_EXPIRED'):
+                cas._replace_if_generation(self.policy,self.lock,old['generation'],'one',60,old['policy'],
+                    None,os.geteuid(),binding_check=attest,lifecycle='renew')
+        self.assertEqual(self.policy.read_bytes(),before)
+
 if __name__ == "__main__":
     unittest.main()
