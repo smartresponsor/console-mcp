@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, open, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { assertExpectedRevisions } from './revision-contract.js';
 
 const RECEIPT_ID_PATTERN = /^apr_[0-9a-f-]{36}$/i;
 
@@ -103,6 +104,28 @@ export async function consumeApprovalReceipt({
   await rename(tempPath, filePath);
 
   return publicReceipt(consumedRecord);
+}
+
+// Ordinary fill always requires explicit scoped approval and a one-time receipt.
+// Legacy approvalText is accepted as inert metadata, never as authority.
+export function assertFillAuthorization(body) {
+  if (body?.approved !== true) {
+    throw receiptError('WEB_APPROVAL_REQUIRED', 'Explicitly approve the exact field set before filling.');
+  }
+  const id = normalizeReceiptId(body.approvalReceiptId);
+  const expected = { targetId: body.expectedTargetId, pageRevision: body.expectedPageRevision, formRevision: body.expectedFormRevision };
+  if (Object.values(expected).some(value => typeof value !== 'string' || !value.trim())) {
+    throw receiptError('WEB_APPROVAL_REQUIRED', 'Current target, page and form revisions are required for fill.');
+  }
+  return { id, expected };
+}
+
+export async function consumeFillAuthorization({ body, before, root, payloadHash }) {
+  const { id, expected } = assertFillAuthorization(body);
+  assertExpectedRevisions(expected, before, { allowPageRevisionDriftWhenFormStable: true });
+  return consumeApprovalReceipt({ root, id, kind: 'fill', targetId: before.targetId,
+    pageRevision: before.pageRevision, formRevision: before.formRevision, payloadHash,
+    allowPageRevisionDriftWhenFormStable: true });
 }
 
 export function approvalPayloadHash(hashStableJson, value) {
