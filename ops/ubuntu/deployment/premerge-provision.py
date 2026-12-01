@@ -116,9 +116,59 @@ def process_identity(pid):
     if not start.isdecimal():raise ValueError('PROVISION_PID_START')
     return {'bootId':boot,'pid':str(pid),'startTicks':start}
 
+def failed_validation_incumbent(selected, loaded, pid, controller):
+    """Recognize the incumbent of an exact failed generation without changing it."""
+    checkpoint=selected.get('checkpoint')
+    candidate=selected.get('candidate')
+    fingerprint=selected.get('rollbackRegistryFingerprint')
+    if (selected.get('schemaVersion')!=2 or selected.get('rollback')!=loaded or type(selected.get('oldPid')) is not int
+            or str(selected['oldPid'])!=pid or not isinstance(candidate,str) or not SHA.fullmatch(candidate)
+            or selected.get('sourceSHA')!=candidate or not isinstance(checkpoint,str)
+            or not re.fullmatch(r'[0-9]{8}T[0-9]{6}Z-[0-9a-f]{32}',checkpoint)
+            or not isinstance(fingerprint,str) or not fingerprint):
+        raise RuntimeError('PROVISION_LOADED_RELEASE_UNKNOWN')
+    if controller is not None and (not isinstance(controller,dict) or controller.get('phase') not in ('committed','rolled_back')):
+        raise RuntimeError('PROVISION_CONTROLLER_NOT_QUIESCENT')
+    previous=BASE/'checkpoints'/checkpoint/'deployment-controller'/'registry.json'
+    previous_raw=raw(previous,1024*1024)
+    incumbent=json.loads(previous_raw,object_pairs_hook=unique)
+    if not isinstance(incumbent,dict) or incumbent.get('candidate')!=loaded:
+        raise RuntimeError('PROVISION_ROLLBACK_REGISTRY_MISMATCH')
+    directory=protect(BASE/'broker-transactions',True)
+    matches=[]
+    for member in directory.iterdir():
+        if not re.fullmatch(r'[0-9a-f]{32}\.json',member.name):
+            continue
+        transaction_raw=raw(member,1024*1024)
+        transaction=json.loads(transaction_raw,object_pairs_hook=unique)
+        if not isinstance(transaction,dict) or transaction.get('sha')!=candidate:
+            continue
+        binding=transaction.get('deploymentBinding')
+        if not isinstance(binding,dict) or binding.get('deploymentGeneration')!=checkpoint:
+            continue
+        evidence=transaction.get('evidence')
+        validation=evidence.get('validate') if isinstance(evidence,dict) else None
+        if (transaction.get('schemaVersion')!=1 or transaction.get('transactionId')!=member.stem
+                or transaction.get('state')!='validate_failed' or transaction.get('operation')!='validate'
+                or any(binding.get(k)!=v for k,v in dict(candidate=candidate,sourceSHA=candidate,
+                    rollbackCheckpoint=checkpoint,rollbackIdentity=loaded,oldPid=int(pid),
+                    rollbackRegistryFingerprint=fingerprint).items())
+                or not isinstance(validation,dict) or validation.get('ok') is not False):
+            raise RuntimeError('PROVISION_FAILED_VALIDATION_UNPROVEN')
+        matches.append((member.stem,digest(transaction_raw)))
+    if len(matches)!=1:
+        raise RuntimeError('PROVISION_FAILED_VALIDATION_UNPROVEN')
+    transaction_id,transaction_digest=matches[0]
+    return dict(transactionId=transaction_id,transactionSha256=transaction_digest,
+                checkpoint=checkpoint,rollbackRegistrySha256=digest(previous_raw))
+
 def snapshot():
     r=raw(BASE/'registry.json',1024*1024)
     journal=BASE/'transaction.json'
+    def journal_bytes():
+        try:return raw(journal,1024*1024)
+        except FileNotFoundError:return None
+    prior_journal=journal_bytes()
     def runtime():
         state=subprocess.check_output(['/usr/bin/systemctl','show','console-mcp.service','-p','MainPID','-p','ActiveState','-p','BindReadOnlyPaths'],env=ENV,text=True,timeout=10)
         fields=dict(line.split('=',1) for line in state.splitlines() if '=' in line)
@@ -130,11 +180,19 @@ def snapshot():
     for binding in fields['BindReadOnlyPaths'].split():
         parts=binding.split(':')
         if len(parts)>=2 and parts[1]=='/home/alex/smartresponse/mcp/console-mcp/dist':loaded.append(Path(parts[0]).parent.name)
-    if len(loaded)!=1 or not SHA.fullmatch(loaded[0]) or selected.get('candidate')!=loaded[0]:raise RuntimeError('PROVISION_LOADED_RELEASE_UNKNOWN')
+    if len(loaded)!=1 or not SHA.fullmatch(loaded[0]):raise RuntimeError('PROVISION_LOADED_RELEASE_UNKNOWN')
+    failed=None
+    if selected.get('candidate')!=loaded[0]:
+        controller=json.loads(prior_journal,object_pairs_hook=unique) if prior_journal is not None else None
+        failed=failed_validation_incumbent(selected,loaded[0],fields['MainPID'],controller)
     identity=process_identity(fields['MainPID'])
-    result={'registrySha256':digest(r),'transactionSha256':digest(raw(journal,1024*1024)) if journal.exists() else None,'runtime':fields,'processIdentity':identity,'loadedRelease':loaded[0],
+    result={'registrySha256':digest(r),'transactionSha256':digest(prior_journal) if prior_journal is not None else None,'runtime':fields,'processIdentity':identity,'loadedRelease':loaded[0],
             'brokerSha256':digest(raw(BASE/'release-broker.py',1024*1024)),'brokerPolicySha256':digest(raw(BASE/'broker-policy.json',1024*1024))}
-    if runtime()!=fields or process_identity(fields['MainPID'])!=identity or digest(raw(BASE/'registry.json',1024*1024))!=result['registrySha256'] or (digest(raw(journal,1024*1024)) if journal.exists() else None)!=result['transactionSha256']:raise RuntimeError('PROVISION_RUNTIME_RACE')
+    if runtime()!=fields or process_identity(fields['MainPID'])!=identity or digest(raw(BASE/'registry.json',1024*1024))!=result['registrySha256'] or journal_bytes()!=prior_journal:raise RuntimeError('PROVISION_RUNTIME_RACE')
+    if failed is not None:
+        if failed_validation_incumbent(selected,loaded[0],fields['MainPID'],controller)!=failed:
+            raise RuntimeError('PROVISION_RUNTIME_RACE')
+        result['failedValidation']=failed
     return result
 
 def atomic_json(path,value,replace=False):
