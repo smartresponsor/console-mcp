@@ -2,6 +2,35 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
+import {mkdtempSync,mkdirSync,writeFileSync,rmSync} from 'node:fs';
+import {join} from 'node:path';
+
+test('security scanner refuses false-green history receipts', {skip:process.platform!=='linux',timeout:30000}, () => {
+  const root=mkdtempSync('/tmp/security-scan-fixture-');
+  const bin=join(root,'bin'),repo=join(root,'repo');mkdirSync(bin);mkdirSync(repo);
+  try {
+    const git=(args)=>spawnSync('git',args,{cwd:repo,encoding:'utf8'});
+    assert.equal(git(['init','-q']).status,0);
+    assert.equal(git(['-c','user.name=Fixture','-c','user.email=fixture@example.invalid','-c','commit.gpgsign=false','-c','core.hooksPath=/dev/null','commit','--allow-empty','-qm','fixture']).status,0);
+    // Fake scanner process outputs, real disposable Git preflight; no secrets.
+    writeFileSync(join(bin,'gitleaks'),'#!/bin/sh\nprintf "%s\\n" "$FIXTURE_SCAN_OUTPUT"\nexit "$FIXTURE_SCAN_EXIT"\n',{mode:0o700});
+    writeFileSync(join(bin,'semgrep'),'#!/bin/sh\nexit 0\n',{mode:0o700});
+    const script=fileURLToPath(new URL('../../tool/security-scan.ps1',import.meta.url));
+    for(const [output,exit,status,expected] of [
+      ['INF 1 commits scanned',0,'GITLEAKS_PASS',0],
+      ['INF 0 commits scanned',0,'GITLEAKS_SCAN_UNPROVEN',1],
+      ['ERR [git] failure\nINF 1 commits scanned',0,'GITLEAKS_SCAN_UNPROVEN',1],
+      ['INF 1 commits scanned',1,'GITLEAKS_FAILED',1],
+    ]){
+      const run=spawnSync('pwsh',['-NoProfile','-File',script,'-Repository',repo],{encoding:'utf8',timeout:6000,
+        env:{...process.env,PATH:bin+':'+process.env.PATH,FIXTURE_SCAN_OUTPUT:output,FIXTURE_SCAN_EXIT:String(exit)}});
+      assert.equal(run.status,expected,run.error?.message||run.stderr||run.stdout);
+      const result=JSON.parse(run.stdout);
+      assert.equal(result.gitleaks.status,status);assert.equal(result.ok,expected===0);
+    }
+    console.log('SECURITY_SCAN_HISTORY_WITNESS_PASS');
+  } finally {rmSync(root,{recursive:true,force:true});}
+});
 
 test('engine log initialization preserves custody even with group-writable umask', {skip:process.platform!=='linux',timeout:30000}, () => {
   const cwd=fileURLToPath(new URL('../../',import.meta.url));
