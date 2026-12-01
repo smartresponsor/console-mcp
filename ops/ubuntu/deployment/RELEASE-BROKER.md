@@ -36,6 +36,8 @@ Transaction-scoped MCP operations use `write.release.transaction.prepare`, `vali
 
 The transaction wrapper does not replace deployment logic. Candidate sealing, immutable manifest verification, signed rollback identity, pre/post activation gates, browser/CDP continuity checks, protected policy, peer credentials, and serialization remain in the installed release broker and existing prepare/deploy controllers. Transaction records are root-owned under `/opt/console-mcp-deploy/broker-transactions/` and contain bounded controller results, never credentials or browser authentication material.
 
+Guarded paired preparation publishes the checkpoint only after a private staging snapshot has been sealed and verified. A retry of the same owner-approved generation may reuse an already sealed checkpoint only if a fresh pre-effect snapshot has the identical inventory, candidate, incumbent process identity and guarded intent hash, and both isolated check units are independently retired. The prepare receipt reports `checkpointReused` and `checkpointManifestSha256`. A changed administrative baseline, unsealed historical directory or uncertain sandbox state requires explicit operator reconciliation; do not delete, reseal or overwrite the old checkpoint. This recovery path does not grant activation authority or resume an unknown partial controller publication.
+
 Before first production enablement, validate the user/systemd deployment context, timeout and crash recovery with an authorized administrator. Until then leave `enabledOperations` empty.
 
 Physical release storage: `/opt/console-mcp-deploy/releases/<full-sha>/`. The broker socket path is `/run/console-mcp-release/release-broker.sock`; it is not the release store.

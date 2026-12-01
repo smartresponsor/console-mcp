@@ -69,4 +69,60 @@ class Retirement(unittest.TestCase):
                 with patch.dict(g,stable_member=drift):
                     with self.assertRaisesRegex(RuntimeError,'RELEASE_VALIDATION_RETIREMENT_REGISTRY_DRIFT'):witness()
 
+class GuardedCheckpointPublication(unittest.TestCase):
+    generation='20261201T030000Z-'+'a'*32
+    def test_atomic_publish_and_exact_recovery(self):
+        module=runpy.run_path(str(D/'browsing-pair-checkpoint.py'))
+        publish=P['publish_guarded_checkpoint']
+        identity={'schemaVersion':1,'candidate':'b'*40,'checkpoint':self.generation,
+                  'incumbent':'c'*40,'processIdentity':{'bootId':'fixture','pid':'123','startTicks':'4'},
+                  'guardedIntentSha256':'d'*64}
+        origin=identity.copy()
+        import os
+        uid=os.getuid()
+        state={'registry':b'original registry','interrupt':False}
+        def capture(generation,pid,*,destination):
+            self.assertEqual(generation,self.generation);self.assertEqual(pid,123)
+            destination.mkdir(mode=0o700)
+            for name in ('dropins','deployment-controller','sandbox-units'):
+                (destination/name).mkdir(mode=0o700)
+            members={'console-mcp.service':b'unit','environment':b'env','process-environment':b'proc',
+                     'dropins/90-versioned-runtime.conf':b'override',
+                     'deployment-controller/registry.json':state['registry']}
+            for name,data in members.items():
+                member=destination/name;member.write_bytes(data);member.chmod(0o600)
+            if state['interrupt']:raise RuntimeError('fixture interrupted copy')
+            return destination
+        with tempfile.TemporaryDirectory(dir='/tmp') as directory:
+            root=pathlib.Path(directory)
+            with patch.dict(publish.__globals__,B=root):
+                final=root/'checkpoints'/self.generation
+                invoke=lambda ident:publish(self.generation,123,module,ident,capture=capture,uid=uid)
+                state['interrupt']=True
+                with self.assertRaisesRegex(RuntimeError,'fixture interrupted copy'):invoke(origin)
+                self.assertFalse(final.exists())
+                self.assertEqual(list(final.parent.iterdir()),[])
+                state['interrupt']=False
+                path,pin,reused=invoke(origin)
+                self.assertEqual(path,final);self.assertFalse(reused)
+                self.assertTrue(module['verify'](path,self.generation,pin,uid))
+                original={f.relative_to(final):f.read_bytes() for f in final.rglob('*') if f.is_file()}
+                ino=final.stat().st_ino
+                self.assertEqual(invoke(origin),(final,pin,True))
+                self.assertEqual(final.stat().st_ino,ino)
+                for changed in (dict(origin,candidate='e'*40),
+                                dict(origin,guardedIntentSha256='f'*64),
+                                dict(origin,processIdentity=dict(origin['processIdentity'],startTicks='5'))):
+                    with self.assertRaisesRegex(RuntimeError,'PREPARE_CHECKPOINT_REVIEW_REQUIRED'):invoke(changed)
+                state['registry']=b'partially published successor'
+                with self.assertRaisesRegex(RuntimeError,'PREPARE_CHECKPOINT_REVIEW_REQUIRED'):invoke(origin)
+                self.assertEqual({f.relative_to(final):f.read_bytes() for f in final.rglob('*') if f.is_file()},original)
+                self.assertEqual(list(final.parent.iterdir()),[final])
+                # A historical directory without a sealed manifest cannot be
+                # adopted or repaired into an apparently valid checkpoint.
+                (final/'checkpoint-manifest.json').unlink()
+                state['registry']=b'original registry'
+                with self.assertRaisesRegex(RuntimeError,'PREPARE_CHECKPOINT_REVIEW_REQUIRED'):invoke(origin)
+                self.assertFalse((final/'checkpoint-manifest.json').exists())
+
 if __name__=='__main__':unittest.main(verbosity=2)
