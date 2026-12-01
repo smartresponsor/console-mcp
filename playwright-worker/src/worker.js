@@ -66,6 +66,8 @@ import { enumerateFrameTree, resolveFrameByPath } from './frame-path.js';
 import { settleSubmitPostcondition } from './submit-postcondition.js';
 import {
   approvalPayloadHash,
+  assertFillAuthorization,
+  consumeFillAuthorization,
   consumeApprovalReceipt,
   createApprovalReceipt,
   normalizeFillApprovalOperations
@@ -2624,11 +2626,7 @@ app.post('/fill-after-approval', guardedPost(async (req, res) => {
   let fillMutationAttempted = false;
   try {
     const policy = getPolicy();
-    const approved = req.body?.approved === true;
-    const approvalText = String(req.body?.approvalText || '');
-    if (policy.requireApprovalForFill && (!approved || approvalText !== 'APPLY')) {
-      throw revisionError('WEB_APPROVAL_REQUIRED', 'Explicit approvalText=APPLY is required for fill actions.');
-    }
+    assertFillAuthorization(req.body);
 
     const requestedFields = Array.isArray(req.body?.fields) ? req.body.fields : [];
     quotaReservation = fillRateLimiter.reserve({
@@ -2642,24 +2640,12 @@ app.post('/fill-after-approval', guardedPost(async (req, res) => {
     const target = await ensurePage();
     await ensureNotChallenge(target);
     const before = await capturePageArtifact(target, { screenshot: false });
-    assertExpectedRevisions(expectedRevisionsFromBody(req.body), before, {
-      allowPageRevisionDriftWhenFormStable: true,
-    });
     const fields = before.fields;
     const operationSet = normalizeFillApprovalOperations(requestedFields);
     const operationsHash = approvalPayloadHash(hashStableJson, operationSet);
-    const approvalReceipt = policy.requireApprovalReceiptForFill
-      ? await consumeApprovalReceipt({
-          root: policy.approvalReceiptRoot,
-          id: req.body?.approvalReceiptId,
-          kind: 'fill',
-          targetId: before.targetId,
-          pageRevision: before.pageRevision,
-          formRevision: before.formRevision,
-          payloadHash: operationsHash,
-          allowPageRevisionDriftWhenFormStable: true
-        })
-      : null;
+    const approvalReceipt = await consumeFillAuthorization({
+      body: req.body, before, root: policy.approvalReceiptRoot, payloadHash: operationsHash,
+    });
 
     const filled = [];
     for (const item of requestedFields) {
