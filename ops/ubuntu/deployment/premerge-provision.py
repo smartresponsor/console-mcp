@@ -116,9 +116,59 @@ def process_identity(pid):
     if not start.isdecimal():raise ValueError('PROVISION_PID_START')
     return {'bootId':boot,'pid':str(pid),'startTicks':start}
 
+def failed_validation_incumbent(selected, loaded, pid, controller):
+    """Recognize the incumbent of an exact failed generation without changing it."""
+    checkpoint=selected.get('checkpoint')
+    candidate=selected.get('candidate')
+    fingerprint=selected.get('rollbackRegistryFingerprint')
+    if (selected.get('schemaVersion')!=2 or selected.get('rollback')!=loaded or type(selected.get('oldPid')) is not int
+            or str(selected['oldPid'])!=pid or not isinstance(candidate,str) or not SHA.fullmatch(candidate)
+            or selected.get('sourceSHA')!=candidate or not isinstance(checkpoint,str)
+            or not re.fullmatch(r'[0-9]{8}T[0-9]{6}Z-[0-9a-f]{32}',checkpoint)
+            or not isinstance(fingerprint,str) or not fingerprint):
+        raise RuntimeError('PROVISION_LOADED_RELEASE_UNKNOWN')
+    if controller is not None and (not isinstance(controller,dict) or controller.get('phase') not in ('committed','rolled_back')):
+        raise RuntimeError('PROVISION_CONTROLLER_NOT_QUIESCENT')
+    previous=BASE/'checkpoints'/checkpoint/'deployment-controller'/'registry.json'
+    previous_raw=raw(previous,1024*1024)
+    incumbent=json.loads(previous_raw,object_pairs_hook=unique)
+    if not isinstance(incumbent,dict) or incumbent.get('candidate')!=loaded:
+        raise RuntimeError('PROVISION_ROLLBACK_REGISTRY_MISMATCH')
+    directory=protect(BASE/'broker-transactions',True)
+    matches=[]
+    for member in directory.iterdir():
+        if not re.fullmatch(r'[0-9a-f]{32}\.json',member.name):
+            continue
+        transaction_raw=raw(member,1024*1024)
+        transaction=json.loads(transaction_raw,object_pairs_hook=unique)
+        if not isinstance(transaction,dict) or transaction.get('sha')!=candidate:
+            continue
+        binding=transaction.get('deploymentBinding')
+        if not isinstance(binding,dict) or binding.get('deploymentGeneration')!=checkpoint:
+            continue
+        evidence=transaction.get('evidence')
+        validation=evidence.get('validate') if isinstance(evidence,dict) else None
+        if (transaction.get('schemaVersion')!=1 or transaction.get('transactionId')!=member.stem
+                or transaction.get('state')!='validate_failed' or transaction.get('operation')!='validate'
+                or any(binding.get(k)!=v for k,v in dict(candidate=candidate,sourceSHA=candidate,
+                    rollbackCheckpoint=checkpoint,rollbackIdentity=loaded,oldPid=int(pid),
+                    rollbackRegistryFingerprint=fingerprint).items())
+                or not isinstance(validation,dict) or validation.get('ok') is not False):
+            raise RuntimeError('PROVISION_FAILED_VALIDATION_UNPROVEN')
+        matches.append((member.stem,digest(transaction_raw)))
+    if len(matches)!=1:
+        raise RuntimeError('PROVISION_FAILED_VALIDATION_UNPROVEN')
+    transaction_id,transaction_digest=matches[0]
+    return dict(transactionId=transaction_id,transactionSha256=transaction_digest,
+                checkpoint=checkpoint,rollbackRegistrySha256=digest(previous_raw))
+
 def snapshot():
     r=raw(BASE/'registry.json',1024*1024)
     journal=BASE/'transaction.json'
+    def journal_bytes():
+        try:return raw(journal,1024*1024)
+        except FileNotFoundError:return None
+    prior_journal=journal_bytes()
     def runtime():
         state=subprocess.check_output(['/usr/bin/systemctl','show','console-mcp.service','-p','MainPID','-p','ActiveState','-p','BindReadOnlyPaths'],env=ENV,text=True,timeout=10)
         fields=dict(line.split('=',1) for line in state.splitlines() if '=' in line)
@@ -130,11 +180,19 @@ def snapshot():
     for binding in fields['BindReadOnlyPaths'].split():
         parts=binding.split(':')
         if len(parts)>=2 and parts[1]=='/home/alex/smartresponse/mcp/console-mcp/dist':loaded.append(Path(parts[0]).parent.name)
-    if len(loaded)!=1 or not SHA.fullmatch(loaded[0]) or selected.get('candidate')!=loaded[0]:raise RuntimeError('PROVISION_LOADED_RELEASE_UNKNOWN')
+    if len(loaded)!=1 or not SHA.fullmatch(loaded[0]):raise RuntimeError('PROVISION_LOADED_RELEASE_UNKNOWN')
+    failed=None
+    if selected.get('candidate')!=loaded[0]:
+        controller=json.loads(prior_journal,object_pairs_hook=unique) if prior_journal is not None else None
+        failed=failed_validation_incumbent(selected,loaded[0],fields['MainPID'],controller)
     identity=process_identity(fields['MainPID'])
-    result={'registrySha256':digest(r),'transactionSha256':digest(raw(journal,1024*1024)) if journal.exists() else None,'runtime':fields,'processIdentity':identity,'loadedRelease':loaded[0],
+    result={'registrySha256':digest(r),'transactionSha256':digest(prior_journal) if prior_journal is not None else None,'runtime':fields,'processIdentity':identity,'loadedRelease':loaded[0],
             'brokerSha256':digest(raw(BASE/'release-broker.py',1024*1024)),'brokerPolicySha256':digest(raw(BASE/'broker-policy.json',1024*1024))}
-    if runtime()!=fields or process_identity(fields['MainPID'])!=identity or digest(raw(BASE/'registry.json',1024*1024))!=result['registrySha256'] or (digest(raw(journal,1024*1024)) if journal.exists() else None)!=result['transactionSha256']:raise RuntimeError('PROVISION_RUNTIME_RACE')
+    if runtime()!=fields or process_identity(fields['MainPID'])!=identity or digest(raw(BASE/'registry.json',1024*1024))!=result['registrySha256'] or journal_bytes()!=prior_journal:raise RuntimeError('PROVISION_RUNTIME_RACE')
+    if failed is not None:
+        if failed_validation_incumbent(selected,loaded[0],fields['MainPID'],controller)!=failed:
+            raise RuntimeError('PROVISION_RUNTIME_RACE')
+        result['failedValidation']=failed
     return result
 
 def atomic_json(path,value,replace=False):
@@ -205,11 +263,13 @@ def provision(args,m,incoming,journal):
     else:atomic_json(POLICY,policy)
     return dict(status='M7_ADMIN_PROVISION_PASS',sourceSHA=sha,capsuleSha256=args.capsule_sha,activationEligible=False,productionBrokerChanged=False)
 
-def cleanup_run(run_id):
+def cleanup_run(run_id, verify_only=False):
     if run_id is None:return []
     if not re.fullmatch(r'm7-[0-9a-f]{8}',run_id):raise ValueError('PROVISION_RUN_ID')
     run=EVIDENCE/run_id
-    if not os.path.lexists(run):return []
+    if not os.path.lexists(run):
+        if verify_only:raise RuntimeError('PROVISION_RUN_EVIDENCE_MISSING')
+        return []
     protect(run,True)
     cleaned=[];errors=[]
     for marker in sorted(run.glob('unit-*')):
@@ -218,10 +278,14 @@ def cleanup_run(run_id):
             protect(marker)
             if not re.fullmatch(r'cmcp-premerge-(?:source|build|proof)-[0-9a-f]{12}',name):raise ValueError('PROVISION_UNIT_MARKER')
             # Unit names are fixed, randomly generated and durably recorded.
-            subprocess.run(['/usr/bin/systemctl','stop',name],env=ENV,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=20)
-            res=subprocess.run(['/usr/bin/systemctl','show',name,'-p','LoadState','-p','ActiveState','-p','ControlGroup'],env=ENV,capture_output=True,text=True,timeout=10)
+            if not verify_only:
+                subprocess.run(['/usr/bin/systemctl','stop',name],env=ENV,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=20)
+            res=subprocess.run(['/usr/bin/systemctl','show',name,'-p','LoadState','-p','ActiveState','-p','ControlGroup','-p','MainPID','-p','Job'],env=ENV,capture_output=True,text=True,timeout=10)
             fields=dict(x.split('=',1) for x in res.stdout.splitlines() if '=' in x)
             if fields.get('LoadState')!='not-found' and (res.returncode or fields.get('ActiveState') not in ('inactive','failed')):raise RuntimeError('PROVISION_CLEANUP_FAILED')
+            if verify_only and (fields.get('ActiveState') not in ('inactive','failed')
+                                or fields.get('MainPID') not in ('0','') or fields.get('Job')!=''):
+                raise RuntimeError('PROVISION_RETIRE_UNIT_NOT_QUIESCENT')
             cg=fields.get('ControlGroup') or '/system.slice/'+name+'.service'
             if cg!='/system.slice/'+name+'.service':raise RuntimeError('PROVISION_CGROUP_IDENTITY')
             events=Path('/sys/fs/cgroup')/cg.lstrip('/')/'cgroup.events'
@@ -343,6 +407,74 @@ def administer(args,lock_fd=None):
         print(json.dumps(final),flush=True)
         if final['failures']:raise RuntimeError('PROVISION_MANUAL_REVIEW_REQUIRED')
 
+def retire_accepted_policy(args):
+    """Run under the existing exclusive broker lock, without touching production."""
+    sha=args.sha
+    archive=BASE/'premerge-retired'
+    ensure_dir(archive)
+    stem=sha+'-'+args.retire_policy_sha
+    retired=archive/(stem+'.policy.json')
+    intent=archive/(stem+'.intent.json')
+    final=dict(status='M7_ADMIN_POLICY_RETIRED',sourceSHA=sha,policySha256=args.retire_policy_sha,
+               activationEligible=False,productionBrokerChanged=False)
+    if os.path.lexists(retired):
+        historical=read_json(intent)
+        if (historical.get('identity',{}).get('capsuleSha256')!=args.capsule_sha
+                or historical.get('identity',{}).get('signerFingerprint')!=args.signer
+                or digest(raw(retired,1024*1024))!=args.retire_policy_sha
+                or (os.path.lexists(POLICY) and raw(POLICY,1024*1024)==raw(retired,1024*1024))):
+            raise RuntimeError('PROVISION_RETIRE_ARCHIVE_MISMATCH')
+        return final
+    def attest():
+        policy_bytes=raw(POLICY,1024*1024)
+        if digest(policy_bytes)!=args.retire_policy_sha:
+            raise RuntimeError('PROVISION_RETIRE_POLICY_CHANGED')
+        policy=json.loads(policy_bytes,object_pairs_hook=unique)
+        path=BASE/'premerge-journals'/(sha+'.json')
+        journal_bytes=raw(path,1024*1024)
+        journal=json.loads(journal_bytes,object_pairs_hook=unique)
+        identity=journal.get('identity',{})
+        attempt=journal.get('attempt')
+        run_id=journal.get('runId')
+        if (journal.get('phase')!='accepted' or type(attempt) is not int or attempt<1
+                or not isinstance(run_id,str) or not re.fullmatch(r'm7-[0-9a-f]{8}',run_id)
+                or identity.get('sourceSHA')!=sha or identity.get('capsuleSha256')!=args.capsule_sha
+                or identity.get('signerFingerprint')!=args.signer
+                or policy!=dict(identity.get('policy',{}),expiresAt=journal.get('policyExpiresAt'))):
+            raise RuntimeError('PROVISION_RETIRE_JOURNAL_MISMATCH')
+        receipt_path=path.parent/(path.stem+'-attempt-'+str(attempt)+'.json')
+        if journal.get('receiptPath')!=str(receipt_path):
+            raise RuntimeError('PROVISION_RETIRE_RECEIPT_PATH')
+        receipt_bytes=raw(receipt_path,16*1024*1024)
+        receipt=json.loads(receipt_bytes,object_pairs_hook=unique)
+        acceptance=receipt.get('acceptance')
+        if (receipt.get('status')!='M7_ADMIN_ATTEMPT_PASS' or receipt.get('sourceSHA')!=sha
+                or receipt.get('runId')!=run_id or receipt.get('attempt')!=attempt or receipt.get('failures')!=[]
+                or receipt.get('productionChanged') is not False or receipt.get('activationEligible') is not False
+                or receipt.get('before')!=journal.get('before') or receipt.get('after')!=journal.get('before')
+                or not isinstance(acceptance,dict) or acceptance.get('status')!='RELEASE_PREMERGE_ACCEPTANCE_PASS'
+                or acceptance.get('sourceSHA')!=sha or acceptance.get('activationEligible') is not False
+                or acceptance.get('productionChanged') is not False
+                or acceptance.get('proof',{}).get('expectedBaselineVerified') is not True):
+            raise RuntimeError('PROVISION_RETIRE_RECEIPT_INVALID')
+        units=cleanup_run(run_id,verify_only=True)
+        if units!=receipt.get('cleanedUnits'):
+            raise RuntimeError('PROVISION_RETIRE_CLEANUP_MISMATCH')
+        return dict(identity=identity,policySha256=args.retire_policy_sha,journalSha256=digest(journal_bytes),
+                    receiptSha256=digest(receipt_bytes),attempt=attempt,runId=run_id,quiescentUnits=units)
+    evidence=attest()
+    if os.path.lexists(intent):
+        if read_json(intent)!=evidence:
+            raise RuntimeError('PROVISION_RETIRE_INTENT_MISMATCH')
+    else:
+        atomic_json(intent,evidence)
+    if attest()!=evidence:
+        raise RuntimeError('PROVISION_RETIRE_EVIDENCE_CHANGED')
+    os.rename(POLICY,retired)
+    sync(archive)
+    sync(POLICY.parent)
+    return final
+
 def main():
     ap=argparse.ArgumentParser()
     ap.add_argument('--sha',required=True);ap.add_argument('--capsule-sha',required=True)
@@ -350,6 +482,7 @@ def main():
     ap.add_argument('--signer',required=True);ap.add_argument('--lease-seconds',type=int,default=3600)
     ap.add_argument('--accept',action='store_true',help='Explicit isolated admission; never activates')
     ap.add_argument('--resume',action='store_true',help='Resume exact prior journal; never overwrite unrelated state')
+    ap.add_argument('--retire-policy-sha',help='Explicitly retire the exact accepted policy digest; never provisions a successor')
     a=ap.parse_args()
     if os.geteuid()!=0:raise SystemExit('PROVISION_ROOT_REQUIRED')
     if not SHA.fullmatch(a.sha) or not all(DIGEST.fullmatch(x) for x in (a.capsule_sha,a.admission_sha,a.launcher_sha,a.provision_sha)) or not re.fullmatch('SHA256:[A-Za-z0-9+/]{43}',a.signer) or not 900<=a.lease_seconds<=7200:
@@ -358,6 +491,12 @@ def main():
     lock=protect(BASE/'broker.lock')
     with lock.open('rb') as f:
         fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        administer(a,f.fileno())
+        if a.retire_policy_sha:
+            if (a.accept or a.resume or not DIGEST.fullmatch(a.retire_policy_sha)
+                    or digest(raw(Path(__file__)))!=a.provision_sha):
+                raise SystemExit('PROVISION_RETIRE_EXACT_PINS_REQUIRED')
+            print(json.dumps(retire_accepted_policy(a)),flush=True)
+        else:
+            administer(a,f.fileno())
 
 if __name__=='__main__':main()

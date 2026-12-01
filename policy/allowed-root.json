@@ -5,5 +5,9 @@
   },
   "allowedRoots": [
     "D:\\PhpstormProjects\\www\\mcp"
-  ]
+  ],
+  "repositoryRemotes": {
+    "console-mcp-infra-rc1-20261022": "smartresponsor/console-mcp",
+    "mcp/console-mcp-infra-rc1-20261022": "smartresponsor/console-mcp"
+  }
 }

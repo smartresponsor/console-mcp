@@ -7,6 +7,9 @@ def env(pid):return dict(x.split('=',1) for x in pathlib.Path(f'/proc/{pid}/envi
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
  def redirect_request(self,req,fp,code,msg,headers,newurl):return None
+def loopback_opener():
+ return urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
+
 def rpc(pid,port,name,args=None):
  e=env(pid); headers={'Authorization':'Bearer '+e['CONSOLE_MCP_BEARER_TOKEN'],'Content-Type':'application/json','Accept':'application/json, text/event-stream'}
  def request(body):
@@ -14,7 +17,7 @@ def rpc(pid,port,name,args=None):
   method=body['method'];expected=body.get('id')
   budget=30 if name=='write.web.browser.bind' and method=='tools/call' else 10
   req=urllib.request.Request(f'http://127.0.0.1:{port}/mcp',data=json.dumps(body).encode(),headers=headers)
-  opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
+  opener=loopback_opener()
   def expired(signum,frame):raise TimeoutError('MCP RPC deadline')
   previous=signal.getsignal(signal.SIGALRM)
   if signal.getitimer(signal.ITIMER_REAL)!=(0.0,0.0):raise RuntimeError('existing RPC deadline timer')
@@ -131,8 +134,10 @@ def session_targets(targets):
 
 def browser():
  result={'cdp':{},'windows':[],'services':{}}
+ opener=loopback_opener()
  for port in (9223,9224):
-  data=json.load(urllib.request.urlopen(f'http://127.0.0.1:{port}/json/list',timeout=5));ver=json.load(urllib.request.urlopen(f'http://127.0.0.1:{port}/json/version',timeout=5))
+  with opener.open(f'http://127.0.0.1:{port}/json/list',timeout=5) as response:data=json.load(response)
+  with opener.open(f'http://127.0.0.1:{port}/json/version',timeout=5) as response:ver=json.load(response)
   result['cdp'][str(port)]={'targets':session_targets(data),'instance':ver['webSocketDebuggerUrl']}
  w=agent('window-inventory');assert w['ok']
  result['windows']=sorted((x['windowId'],x['pid']) for x in w['windows'] if 'edge' in x.get('wmClass','').lower())
@@ -374,6 +379,16 @@ def pinned_controller(name,reg):
   raise RuntimeError('SANDBOX_OPERATOR_PIN')
  return runpy.run_path(str(path),run_name='sandbox_pinned_controller')
 
+def restart_candidate_check(deploy):
+ unit='console-mcp-candidate-check.service'
+ deploy['ctl']('restart',unit)
+ if show(unit,'ActiveState')!='active':
+  raise RuntimeError('SANDBOX_CANDIDATE_CHECK_INACTIVE')
+ pid=show(unit,'MainPID')
+ if not re.fullmatch('[1-9][0-9]*',pid):
+  raise RuntimeError('SANDBOX_CANDIDATE_CHECK_PID_UNKNOWN')
+ return int(pid)
+
 def main():
  mode=sys.argv[1];pid=int(show('console-mcp.service','MainPID'));reg=json.loads((B/'registry.json').read_text())
  if mode=='rollback':
@@ -407,9 +422,7 @@ def main():
   s=prep['admit_sandbox'](reg,dep,globals())
   # Refresh the actual service sandbox: native visibility and independent inert lease test.
   try:
-   subprocess.run(['/usr/bin/systemctl','restart','console-mcp-candidate-check.service'],check=True,timeout=60,stdout=subprocess.DEVNULL)
-   assert show('console-mcp-candidate-check.service','ActiveState')=='active'
-   probe=int(show('console-mcp-candidate-check.service','MainPID'))
+   probe=restart_candidate_check(dep)
    health=rpc(probe,reg['probePort'],'read_.system.console.health')
    manifest=json.loads((STORE_SELECTOR(B)/reg['candidate']/'release.json').read_text())
    assert manifest['sourceCommit']==reg['sourceSHA'] and health['buildFingerprint']==manifest['buildFingerprint']

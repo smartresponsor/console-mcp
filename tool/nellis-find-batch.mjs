@@ -23,7 +23,7 @@ try {
     const fields=[{controlId:field.controlId,value:code}];
     const preview=await call('write.web.form.proposal.preview',{fields});
     if(!preview.ok){results.push({code,status:preview.status});break;}
-    const filled=await call('write.web.form.fill',{fields,expectedTargetId:id,expectedPageRevision:preview.pageRevision,expectedFormRevision:preview.formRevision,approved:true,approvalText:'APPLY',approvalReceiptId:preview.approvalReceipt?.id});
+    const filled=await call('write.web.form.fill',{fields,expectedTargetId:id,expectedPageRevision:preview.pageRevision,expectedFormRevision:preview.formRevision,approved:true,approvalReceiptId:preview.approvalReceipt?.id});
     if(!filled.ok){results.push({code,status:filled.status,reason:filled.reason});break;}
     await new Promise(resolve=>setTimeout(resolve,1500));
     const capture=await call('read_.web.page.capture.dom',{});

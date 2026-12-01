@@ -37,12 +37,14 @@ Invoke-Expression (Get-FunctionSourceText -Path $watchdogFile -Name 'Get-SystemR
 $ChatgptOrigin = 'https://chatgpt.com'
 $script:BrowserFixture = $null
 
-function Get-WatchdogLoopProcessState { [pscustomobject]@{ running = $true; pid = 4242; pid_file = 'stub'; stale_pid_file = $false } }
+$script:LoopRunning = $true
+$script:TransportOk = $true
+function Get-WatchdogLoopProcessState { [pscustomobject]@{ running = $script:LoopRunning; pid = 4242; pid_file = 'stub'; stale_pid_file = $false } }
 function Get-WatchdogLoopHeartbeatState { param($Loop) [pscustomobject]@{ ok = $true; status = 'HEARTBEAT_FRESH' } }
 function Get-BrowserStackHealthReport { return $script:BrowserFixture }
 function Get-ManagedProcessState { param($Spec) [pscustomobject]@{ running = $true; port_open = $true; port_conflict = $false } }
 function Get-ChatgptSpec { [pscustomobject]@{ Name = 'stub-chatgpt' } }
-function Invoke-ChatgptSmoke { param($Origin, $Label, [switch]$Quiet) [pscustomobject]@{ ok = $true; metadata_ok = $true; mcp_unauthorized = $true; mcp_status = 401 } }
+function Invoke-ChatgptSmoke { param($Origin, $Label, [switch]$Quiet) [pscustomobject]@{ ok = $true; metadata_ok = $script:TransportOk; mcp_unauthorized = $script:TransportOk; mcp_status = 401 } }
 function Get-WatchdogLaunchFailureClassification { param($Loop, $Heartbeat, $Browser, $Oauth) [pscustomobject]@{ reason = 'STUB_CLASSIFICATION'; detail = $null; next_action = 'stub' } }
 
 function New-BrowserFixture {
@@ -95,6 +97,31 @@ Assert-Equal 'CDP_RECOVERY_REQUIRED' $stateB.checks.browser_connected.next_actio
 Assert-True $stateB.browser_visible.ok "scenario (b): browser_visible.ok reflects the (irrelevant, but true) visible window in this fixture"
 Assert-True (-not $stateB.ok) "scenario (b): overall system must be NOT_READY"
 Assert-True (@($stateB.not_ready) -contains 'browser_connected') "scenario (b): browser_connected must be listed in not_ready"
+
+$originalHealthProfile = $env:CONSOLE_MCP_HEALTH_PROFILE
+try {
+    $script:BrowserFixture = New-BrowserFixture
+    $env:CONSOLE_MCP_HEALTH_PROFILE = 'interactive'
+    Assert-Equal 'HEALTHY' (Get-SystemReadyState).operational_health.status 'Healthy interactive profile'
+    $script:LoopRunning = $false
+    $degraded = (Get-SystemReadyState).operational_health
+    Assert-Equal 'DEGRADED' $degraded.status 'Interactive recovery failure'
+    Assert-True $degraded.transport_available 'Transport remains available'
+    Assert-Equal $degraded.alert_key (Get-SystemReadyState).operational_health.alert_key 'Stable alert identity'
+    $env:CONSOLE_MCP_HEALTH_PROFILE = 'remote-only'
+    Assert-Equal 'REMOTE_ONLY' (Get-SystemReadyState).operational_health.status 'Intentional remote-only does not require local recovery'
+    $script:TransportOk = $false
+    Assert-Equal 'FAILED' (Get-SystemReadyState).operational_health.status 'Remote-only still requires measured transport'
+    $script:TransportOk = $true
+    $env:CONSOLE_MCP_HEALTH_PROFILE = 'interactive'
+    $script:BrowserFixture.next_action = 'USE_LINUX_DESKTOP_AGENT'
+    Assert-Equal 'UNKNOWN' (Get-SystemReadyState).operational_health.status 'No Linux proof from legacy watchdog'
+    $script:BrowserFixture = New-BrowserFixture
+    $script:LoopRunning = $true
+    Assert-Equal 'HEALTHY' (Get-SystemReadyState).operational_health.status 'Recovered interactive profile'
+} finally {
+    $env:CONSOLE_MCP_HEALTH_PROFILE = $originalHealthProfile
+}
 
 Write-Output 'Get-SystemReadyState scenarios (a)/(b): PASS'
 

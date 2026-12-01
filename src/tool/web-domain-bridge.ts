@@ -106,7 +106,11 @@ export function registerWebDomainBridgeTools(server: McpServer, authConfig: Cons
         ? " Local secrets use one or two exact password fields sharing a secretRef in the visible session. Never pass credential values. Authorize the complete field set with one receipt; filling never submits and requires local quarantine cleanup afterward."
         : ""),
       inputSchema: typeof (definition.inputSchema as z.ZodObject<z.ZodRawShape>).extend === "function"
-        ? (definition.inputSchema as z.ZodObject<z.ZodRawShape>).extend({ browserSession: browserSessionSchema, ...(["read_.web.page.capture", "write.web.form.proposal.preview", "write.web.target.open"].includes(consoleName) ? { targetId: webZod.string().regex(/^[A-Fa-f0-9]{32}$/).optional() } : {}) })
+        ? (definition.inputSchema as z.ZodObject<z.ZodRawShape>).extend({
+          browserSession: browserSessionSchema,
+          ...(consoleName === "write.web.form.fill" ? { approvalText: webZod.string().optional() } : {}),
+          ...(["read_.web.page.capture", "write.web.form.proposal.preview", "write.web.target.open"].includes(consoleName) ? { targetId: webZod.string().regex(/^[A-Fa-f0-9]{32}$/).optional() } : {}),
+        })
         : definition.inputSchema,
       ...registration,
     }, async (input) => {
@@ -152,6 +156,19 @@ export function registerWebDomainBridgeTools(server: McpServer, authConfig: Cons
         return textResult({ ok: result.ok === true && result.status === "WEB_SECRET_FILL_VERIFIED",
           status: result.ok === true && result.status === "WEB_SECRET_FILL_VERIFIED" ? "WEB_SECRET_FILL_VERIFIED" : "WEB_SECRET_FILL_DENIED",
           outcome_unknown: !preview, automatic_retry_allowed: false, local_cleanup_required: !preview });
+      }
+      if (consoleName === "write.web.form.fill" && domainInput.approvalText === undefined) {
+        const receiptBound = domainInput.approved === true &&
+          ["approvalReceiptId", "expectedTargetId", "expectedPageRevision", "expectedFormRevision"].every(
+            key => typeof domainInput[key] === "string" && (domainInput[key] as string).trim() !== "",
+          );
+        if (!receiptBound || !isRecord(payload)) {
+          return textResult({ ok: false, status: "WEB_APPROVAL_REQUIRED",
+            message: "Explicitly approve the exact field set using its current target, revisions and one-time fill receipt.",
+            automatic_retry_allowed: false });
+        }
+        // Older Browsing workers still check this wire token before consuming the receipt.
+        payload = { ...payload, approvalText: "APPLY" };
       }
       if (requestedSession === "grants" && consoleName === "write.web.browser.bind" && typeof domainInput.targetId === "string") {
         return textResult(await callWebDomainWorker(definition, payload, "grants"));

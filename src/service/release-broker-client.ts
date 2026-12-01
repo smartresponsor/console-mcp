@@ -5,6 +5,7 @@ export type ReleaseTransactionRequest = {
   operation: ReleaseOperation;
   sha?: string;
   transactionId?: string;
+  supersedesTransactionId?: string;
   confirmed?: boolean;
 };
 export const releaseBrokerSocket = "/run/console-mcp-release/release-broker.sock";

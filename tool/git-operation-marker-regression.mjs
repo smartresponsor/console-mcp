@@ -44,6 +44,28 @@ try{
  const rebase=path.resolve(linked,git(linked,'rev-parse','--git-path','rebase-merge'));
  mkdirSync(rebase);assert.equal(isGitOperationInProgress(linked,['rebase-merge']),true);rmSync(rebase,{recursive:true});
  writeFileSync(rebase,'invalid');assert.throws(()=>isGitOperationInProgress(linked,['rebase-merge']),/GIT_OPERATION_STATE_UNVERIFIABLE/);rmSync(rebase);
+ for (const cwd of [repo,linked]) {
+  const other = cwd === repo ? linked : repo;
+  const head = git(cwd,'rev-parse','HEAD');
+  git(cwd,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','--allow-empty','-m','merge source');
+  const source = git(cwd,'rev-parse','HEAD');
+  git(cwd,'reset','--hard',head);
+  git(cwd,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','merge','--no-commit','--no-ff',source);
+  assert.equal(git(cwd,'rev-parse','MERGE_HEAD'),source);
+  assert.equal(isGitOperationInProgress(cwd,['MERGE_HEAD']),true);
+  assert.equal(isGitOperationInProgress(other,['MERGE_HEAD']),false);
+  git(cwd,'merge','--abort');
+  assert.equal(git(cwd,'rev-parse','HEAD'),head);
+  assert.equal(isGitOperationInProgress(cwd,['MERGE_HEAD']),false);
+  for (const marker of ['rebase-apply','CHERRY_PICK_HEAD','REVERT_HEAD']) {
+   const markerPath = path.resolve(cwd,git(cwd,'rev-parse','--git-path',marker));
+   if (marker.startsWith('rebase-')) mkdirSync(markerPath);
+   else writeFileSync(markerPath,source+'\n');
+   assert.equal(isGitOperationInProgress(cwd,[marker]),true);
+   assert.equal(isGitOperationInProgress(other,[marker]),false);
+   rmSync(markerPath,{recursive:true});
+  }
+ }
  if(process.platform==='linux'){
   const fake=path.join(temp,'git-deny'),log=path.join(temp,'probe.log');
   writeFileSync(fake,'#!/bin/sh\nprintf "%s\\n" "$@" > '+JSON.stringify(log)+'\nexit 37\n',{mode:0o700});

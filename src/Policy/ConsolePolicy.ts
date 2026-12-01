@@ -3,6 +3,7 @@ import path from "node:path";
 
 export type AllowedRootPolicy = {
   defaultRoot: string;
+  repositoryRemotes?: Record<string, string>;
   platformRoots?: Partial<Record<NodeJS.Platform, string>>;
   allowedRoots: string[];
 };
@@ -35,6 +36,7 @@ export type ConsolePolicy = {
   port: number;
   workspaceRoot: string;
   allowedRoots: string[];
+  repositoryRemotes?: Readonly<Record<string, string>>;
   deniedPath: DeniedPathPolicy;
   allowedChecks: AllowedCheckPolicy;
   maxFileBytes: number;
@@ -73,6 +75,7 @@ export async function loadConsolePolicy(baseDir: string): Promise<ConsolePolicy>
     port,
     workspaceRoot,
     allowedRoots,
+    repositoryRemotes: allowedRoot.repositoryRemotes,
     deniedPath,
     allowedChecks,
     maxFileBytes,

@@ -47,11 +47,11 @@ export function registerReleaseBrokerTools(server: McpServer, authConfig: Consol
   }, async ({ transactionId }) => textResult(await requestReleaseTransactionBroker({ operation: "status", transactionId })));
 
   server.registerTool("write.release.transaction.prepare", {
-    description: "Create one root-broker transaction for an exact immutable release SHA without switching runtime.",
-    inputSchema: z.object({ sha: shaSchema, confirm: z.boolean().default(false) }).strict(),
+    description: "Create one root-broker transaction for an exact immutable release SHA without switching runtime. Optionally name an exact terminal failed validation to supersede.",
+    inputSchema: z.object({ sha: shaSchema, supersedesTransactionId: transactionIdSchema.optional(), confirm: z.boolean().default(false) }).strict(),
     ...buildConsoleMutationToolRegistration(authConfig),
-  }, async ({ sha, confirm }) => textResult(confirm
-    ? await requestReleaseTransactionBroker({ operation: "prepare", sha, confirmed: true })
+  }, async ({ sha, supersedesTransactionId, confirm }) => textResult(confirm
+    ? await requestReleaseTransactionBroker({ operation: "prepare", sha, supersedesTransactionId, confirmed: true })
     : confirmationRequired("prepare")));
 
   for (const entry of [

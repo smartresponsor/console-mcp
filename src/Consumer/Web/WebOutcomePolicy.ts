@@ -40,7 +40,7 @@ const GRANULAR_SESSION_FAILURES = new Set([
   "WEB_TARGET_SELECTION_AMBIGUOUS", "WEB_BROWSER_TARGET_STALE", "WEB_BROWSER_PROFILE_MISMATCH",
   "WEB_CDP_SESSION_UNAVAILABLE", "WEB_NATIVE_WINDOW_NOT_VISIBLE", "WEB_PAGE_NOT_FOREGROUND", "WEB_DESKTOP_INPUT_UNAVAILABLE",
   "WEB_GUI_SESSION_STATE_UNKNOWN", "WEB_CAUSE_UNDETERMINED",
-  "WEB_VISIBLE_TARGET_IDENTITY_CHANGED", "WEB_VISIBLE_DISCOVERY_CHANGED", "WEB_SESSION_LEASE_BUSY",
+  "WEB_VISIBLE_TARGET_IDENTITY_CHANGED", "WEB_VISIBLE_DISCOVERY_CHANGED", "WEB_VISIBLE_DISCOVERY_TIMEOUT", "WEB_SESSION_LEASE_BUSY",
   "WEB_VISIBLE_BINDING_CAPACITY",
 ]);
 
@@ -79,6 +79,12 @@ export function classifyWebConsumerOutcome(value: unknown, expectedTargetId?: st
     return classification(status, "terminal_uncertain", false, true, true,
       "The operation may already have completed. Reconcile its external postcondition before any further action; never automatically replay.",
       resolveWebFailureReason(result));
+  }
+
+  if (status?.startsWith("WEB_DESKTOP_AGENT_")) {
+    const detail = resolveWebFailureReason(result);
+    if (detail.reasonCode === status) return classification(status, "reinspect", false, true, false,
+      "Check the reported desktop-agent failure and re-inspect the exact target. Do not reconnect the browser or replay the mutation.", detail);
   }
 
   if (status === "WEB_VISIBLE_SESSION_REQUIRED" || (status !== null && GRANULAR_SESSION_FAILURES.has(status))) {

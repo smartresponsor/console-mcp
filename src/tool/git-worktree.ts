@@ -1,5 +1,5 @@
 import path from "node:path";
-import { existsSync, lstatSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { mkdir, realpath } from "node:fs/promises";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
@@ -160,16 +160,28 @@ export async function removeGitWorktree(policy: ConsolePolicy, input: { workspac
   const repoRoot = await realpath(top.stdout.trim());
   const placementRoot = await canonicalWorktreePlacementRoot(policy, repoRoot);
   if (!/^\.worktrees\/[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(input.worktreePath)) throw new Error("GIT_WORKTREE_PATH_MUST_USE_DOT_WORKTREES");
-  const destination = assertAllowedRoot(path.resolve(placementRoot, input.worktreePath), policy.allowedRoots);
+  const requested = path.resolve(placementRoot, input.worktreePath);
+  const destination = assertAllowedRoot(requested, policy.allowedRoots);
   if (!existsSync(destination)) return { ok: false, status: "GIT_WORKTREE_MISSING", destination };
-  const destinationReal = await realpath(destination);
-  if (destinationReal !== destination) return { ok: false, status: "GIT_WORKTREE_SYMLINK_REJECTED", destination };
+  if (path.relative(requested, destination) !== "" ||
+      lstatSync(path.dirname(requested)).isSymbolicLink() || lstatSync(requested).isSymbolicLink()) {
+    return { ok: false, status: "GIT_WORKTREE_SYMLINK_REJECTED", destination };
+  }
   if (isOwnerManagedGitPath(repoRoot)) {
     assertOwnerRepositoryMutationRoot(destination);
     if (await canonicalWorktreePlacementRoot(policy, destination) !== placementRoot) return { ok: false, status: "GIT_WORKTREE_COMMON_DIR_MISMATCH", destination };
   }
   const listing = await listGitWorktrees(policy, repoRoot);
-  const listed = (listing.worktrees as {path:string|null;locked:boolean;branch:string|null}[] | undefined)?.find(item => item.path === destination);
+  const listed = (listing.worktrees as {path:string|null;locked:boolean;branch:string|null}[] | undefined)?.find(item => {
+    if (!item.path || !path.isAbsolute(item.path) || path.relative(item.path, destination) !== "") return false;
+    try {
+      // Native realpath supplies the filesystem spelling on Windows and
+      // distinguishes separate entries in case-sensitive directories.
+      return realpathSync.native(item.path) === destination;
+    } catch {
+      return false;
+    }
+  });
   if (!listing.ok || !listed || listed.locked || !listed.branch) return { ok: false, status: "GIT_WORKTREE_NOT_REGISTERED_OR_LOCKED", destination };
   const status = await runSupervisedCommand(destination, "git", ["status", "--porcelain=v1", "--untracked-files=all", "--ignored=matching"], 15000, 1024 * 1024);
   if (!status.ok || status.stdout.trim()) return { ok: false, status: "GIT_WORKTREE_DIRTY", destination };

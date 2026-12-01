@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID, createHash } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
-import { inspectVisibleTarget, visibleCdpCommand } from '../dist/service/visible-browser-session.js';
+import { inspectVisibleTarget, readLocalCdpJson, visibleCdpCommand } from '../dist/service/visible-browser-session.js';
 import { enforceVisibleBrowserTools } from '../dist/service/visible-browser-tools.js';
 import { runWithMcpRequestContext } from '../dist/Infrastructure/Diagnostics/RequestContext.js';
 import { registerWindowTools } from '../dist/tool/window.js';
@@ -9,9 +9,9 @@ import { registerWebBrowserBridgeTools } from '../dist/tool/web-browser-bridge.j
 
 assert.equal(process.platform,'win32');
 assert.ok(process.argv.includes('--approved-harmless-page'),'Explicit harmless-page authorization required');
-const endpoint='http://127.0.0.1:9223', scope=randomUUID(), observations=[];
-const version=await (await fetch(endpoint+'/json/version')).json();
-const inventory=async()=>await(await fetch(endpoint+'/json/list')).json();
+const scope=randomUUID(), observations=[];
+const version=await readLocalCdpJson(9223,'/json/version');
+const inventory=async()=>readLocalCdpJson(9223,'/json/list');
 const original=(await inventory()).map(t=>t.id);
 const marker='native-parity-'+randomUUID();
 const html=`<!doctype html><title>Console native verification</title><body data-fixture="${marker}"><h1>Windows native verification</h1><button id="harmless" type="button" style="margin:80px;padding:30px" onclick="document.body.dataset.clicks=String(Number(document.body.dataset.clicks||0)+1)">Local counter only</button></body>`;

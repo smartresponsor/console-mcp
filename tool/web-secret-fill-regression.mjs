@@ -104,7 +104,7 @@ try {
   await page.locator('form').evaluate(node => { node.action = 'https://example.invalid'; });
   check(!await fillElement(locator, value, origin));
   await page.locator('form').evaluate(node => { node.action = location.href; });
-  const approval = await import(pathToFileURL(resolve(resolveMcpSiblingRepository('browsing'), 'playwright-worker/src/approval-receipt.js')));
+  const approval = await import(pathToFileURL(process.env.CONSOLE_TEST_APPROVAL_RECEIPT_SOURCE ?? resolve(resolveMcpSiblingRepository('browsing'), 'playwright-worker/src/approval-receipt.js')));
   const routes = new Map();
   const visibleRequest = new AsyncLocalStorage();
   let writes = 0;
@@ -141,7 +141,7 @@ try {
   }
   const proposal = await call('/secret-propose', body);
   check(proposal.ok);
-  const approved = { ...body, approved: true, approvalText: 'APPLY', approvalReceiptId: proposal.approvalReceipt.id };
+  const approved = { ...body, approved: true, approvalReceiptId: proposal.approvalReceipt.id };
   check(!(await call('/secret-fill', { ...approved, approved: false })).ok);
   check(!(await call('/secret-fill', approved, { ...session, visibility_verified: false })).ok);
   check(!(await call('/secret-fill', { ...approved, expectedFormRevision: 'stale' })).ok);
@@ -197,7 +197,7 @@ try {
   async function approvePair() {
     const preview = await call('/secret-propose', pair);
     check(preview.ok);
-    return { ...pair, approved: true, approvalText: 'APPLY', approvalReceiptId: preview.approvalReceipt.id };
+    return { ...pair, approved: true, approvalReceiptId: preview.approvalReceipt.id };
   }
   await page.locator('input').evaluateAll(nodes => nodes.forEach(node => { node.value = ''; }));
   const pairApproved = await approvePair();

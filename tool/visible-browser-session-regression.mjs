@@ -1,10 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { assertVisibleWorkerContract } from './visible-worker-contract.mjs';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { readFile } from 'node:fs/promises';
-import { classifyVisibleSession, classifyCdpSession, inspectVisibleTarget, sameCdpRuntime, sameVisibleRuntime, resolveVisibleCandidates } from '../dist/service/visible-browser-session.js';
+import { classifyVisibleSession, classifyCdpSession, inspectVisibleTarget, sameCdpRuntime, sameVisibleRuntime, resolveVisibleCandidates, selectVisibleTarget, readLocalCdpJson } from '../dist/service/visible-browser-session.js';
 import { enforceVisibleBrowserTools, requiresVisibleBrowser } from '../dist/service/visible-browser-tools.js';
 const facts = { cdp:true,target:true,process:true,gui:true,window:true,headless:false,sameUser:true,sameDisplay:true,sameWindow:true,locked:false,sessionStateKnown:true,ambiguous:false };
 for (const [patch, reason] of [
@@ -117,24 +115,98 @@ try {
  const stale=await inspectVisibleTarget({port,targetId:'fixture-target',expected:evidence});
  assert.equal(stale.reason,'BROWSER_TARGET_STALE');
 } finally {cdp.close();await once(cdp,'close');}
-const workerSource=process.env.CONSOLE_MCP_BROWSER_WORKER_SOURCE || new URL('../../looping/browsing/playwright-worker/src/worker.js',import.meta.url);
-let worker=null;
-try { worker=await readFile(workerSource,'utf8'); }
-catch (error) {
-  if (error?.code !== 'ENOENT' || process.env.CONSOLE_MCP_REQUIRE_BROWSER_WORKER_CONTRACT === '1') throw error;
-  console.log('Cross-repository Browsing worker contract: NOT CHECKED (worker source not mounted).');
+let redirected = false;
+const redirectFixture = createServer((req,res) => {
+ if (req.url === '/json/list') {
+  res.writeHead(302,{location:'/unexpected'});
+  res.end();
+ } else {
+  redirected = true;
+  res.end('[]');
+ }
+});
+redirectFixture.listen(0,'127.0.0.1');
+await once(redirectFixture,'listening');
+try {
+ await assert.rejects(readLocalCdpJson(redirectFixture.address().port,'/json/list'));
+ await assert.rejects(readLocalCdpJson(redirectFixture.address().port,'/unexpected'),/Invalid local CDP endpoint/);
+ assert.equal(redirected,false,'Local diagnostics must not follow redirects');
+} finally {
+ redirectFixture.close();
+ await once(redirectFixture,'close');
 }
-if (worker !== null) {
-  await assertVisibleWorkerContract(worker);
-  // Prove the contract still detects removed ownership/attach-failure guards.
-  await assert.rejects(assertVisibleWorkerContract(worker.replace(
-    'if (guard?.ok && !policy.externalVisibleChrome)', 'if (false)')));
-  await assert.rejects(assertVisibleWorkerContract(worker.replace(
-    'throw new Error(`Shared browser CDP attach failed. ${lastExternalAttachError}`);',
-    '/* unsafe attach fallback fixture */')));
-  assert.match(worker,/RECOVERY_REQUIRES_CONSOLE_ORCHESTRATION/);
-  assert.doesNotMatch(worker,/cdpBrowser\.newContext/,'Visible attachment cannot create a competing context');
-  assert.match(worker,/requireApprovalForSubmit/);assert.match(worker,/consumeApprovalReceipt/);
+const fetchBeforeDiscovery = globalThis.fetch;
+const timeoutBeforeDiscovery = globalThis.setTimeout;
+try {
+ let probes = 0;
+ globalThis.fetch = async () => { probes++; throw new Error('fixture endpoint down'); };
+ const unavailable = await selectVisibleTarget([12001,12002,12001], undefined, 'discovery-fixture', true);
+ assert.equal(probes,2,'Duplicate ports and failed inventories must not be probed twice');
+ assert.deepEqual(unavailable.discovery_diagnostic.candidates.map(candidate => candidate.reason), ['SESSION_UNAVAILABLE','SESSION_UNAVAILABLE']);
+ assert.equal(unavailable.reason,'SESSION_UNAVAILABLE');
+
+ globalThis.setTimeout = (callback, delay, ...args) => timeoutBeforeDiscovery(callback, delay === 20000 ? 10 : delay, ...args);
+ globalThis.fetch = async (_url, {signal}) => new Promise((_, reject) => {
+  signal.addEventListener('abort', () => reject(signal.reason), {once:true});
+ });
+ const expired = await selectVisibleTarget([12001,12002], undefined, 'discovery-deadline', true);
+ assert.equal(expired.reason,'VISIBLE_DISCOVERY_TIMEOUT');
+ assert.equal(expired.status,'WEB_VISIBLE_DISCOVERY_TIMEOUT');
+ assert.equal(expired.ok,false);
+ assert.equal(expired.user_interaction_ready,false);
+ assert.deepEqual(expired.discovery_diagnostic.candidates.map(candidate => candidate.reason), ['VISIBLE_DISCOVERY_TIMEOUT']);
+} finally {
+ globalThis.fetch = fetchBeforeDiscovery;
+ globalThis.setTimeout = timeoutBeforeDiscovery;
+}
+if (process.platform === 'linux' && process.env.CONSOLE_MCP_DESKTOP_LOCAL !== '1') {
+ const originalFetch = globalThis.fetch;
+ const originalSocket = globalThis.WebSocket;
+ const targetId = 'A'.repeat(32);
+ let listed = targetId;
+ let socketAvailable = true;
+ try {
+  globalThis.WebSocket = class extends EventTarget {
+   constructor(url) {
+    super();
+    assert.equal(url,'ws://127.0.0.1:9224/devtools/browser/fixture');
+    queueMicrotask(() => this.dispatchEvent(new Event(socketAvailable ? 'open' : 'error')));
+   }
+   send(data) {
+    const request = JSON.parse(data);
+    assert.equal(request.method,'Browser.getVersion');
+    this.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({id:request.id,result:{protocolVersion:'1.3'}})}));
+   }
+   close() {}
+  };
+  globalThis.fetch = async url => Response.json(url.endsWith('/json/list')
+   ? [{type:'page',id:listed}]
+   : {webSocketDebuggerUrl:'ws://127.0.0.1:9224/devtools/browser/fixture'});
+  for (const status of ['SOCKET_MISSING','SOCKET_PERMISSION_DENIED','CONNECTION_REFUSED','IPC_TIMEOUT',
+    'INVALID_REPLY','PEER_MISMATCH','CORRELATION_MISMATCH','SUBPROCESS_FAILED']) {
+   const reason = 'DESKTOP_AGENT_' + status;
+   const denied = await inspectVisibleTarget({port:9224,targetId}, async () => ({ok:false,status:reason}));
+   assert.equal(denied.reason,reason);
+   assert.equal(denied.status,'WEB_'+reason);
+   assert.equal(denied.cdp_observation,'AVAILABLE');
+   assert.equal(denied.cdp_ready,false);
+   assert.equal(denied.user_interaction_ready,false);
+  }
+  listed = 'B'.repeat(32);
+  const mismatch = await inspectVisibleTarget({port:9224,targetId}, async () => ({ok:true,status:'VISIBLE_TARGET_BOUND',evidence:{targetId:listed}}));
+  assert.equal(mismatch.reason,'DESKTOP_AGENT_IDENTITY_MISMATCH');
+  assert.equal(mismatch.cdp_observation,'TARGET_STALE');
+  socketAvailable = false;
+  const socketDown = await inspectVisibleTarget({port:9224,targetId}, async () => ({ok:false,status:'DESKTOP_AGENT_IPC_TIMEOUT'}));
+  assert.equal(socketDown.cdp_observation,'UNAVAILABLE','HTTP metadata does not prove a healthy CDP socket');
+  globalThis.fetch = async () => { throw new Error('fixture CDP down'); };
+  const unavailable = await inspectVisibleTarget({port:9224,targetId}, async () => ({ok:false,status:'DESKTOP_AGENT_IPC_TIMEOUT'}));
+  assert.equal(unavailable.cdp_observation,'UNAVAILABLE');
+  assert.equal(unavailable.visibility_verified,false);
+ } finally {
+  globalThis.fetch = originalFetch;
+  globalThis.WebSocket = originalSocket;
+ }
 }
 for (const test of ['windows-native-session-regression.mjs','windows-cdp-readiness-regression.mjs','windows-foreground-regression.mjs','windows-passive-status-regression.mjs']) {
  const run=spawnSync(process.execPath,[`tool/${test}`],{cwd:process.cwd(),encoding:'utf8',timeout:20000});

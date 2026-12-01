@@ -119,7 +119,7 @@ export function installWebSecretFill(app, deps) {
         const root = secretRoot();
         const policy = getPolicy();
         if (!policy.requireApprovalForFill || !policy.requireApprovalReceiptForFill) throw denied();
-        if (execute && (req.body.approved !== true || req.body.approvalText !== 'APPLY')) throw denied();
+        if (execute && req.body.approved !== true) throw denied();
         const target = await ensurePage();
         await ensureNotChallenge(target);
         const before = await capturePageArtifact(target, { screenshot: false });

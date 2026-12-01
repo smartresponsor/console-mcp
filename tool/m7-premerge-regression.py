@@ -97,6 +97,51 @@ class Broker(unittest.TestCase):
             self.assertEqual(b.execute_operation(b.PREMERGE_OPERATION,SHA,old)['status'],'RELEASE_PREMERGE_POLICY_CHANGED')
             run.assert_not_called()
 
+class FailedValidationIncumbent(unittest.TestCase):
+    def test_snapshot_preserves_failed_generation_and_incumbent(self):
+        candidate='b'*40
+        checkpoint='20261130T120000Z-'+'c'*32
+        transaction_id='d'*32
+        selected=dict(schemaVersion=2,candidate=candidate,sourceSHA=candidate,rollback=SHA,
+                      oldPid=123,checkpoint=checkpoint,rollbackRegistryFingerprint='e'*64)
+        binding=dict(candidate=candidate,sourceSHA=candidate,rollbackIdentity=SHA,oldPid=123,
+                     deploymentGeneration=checkpoint,rollbackCheckpoint=checkpoint,
+                     rollbackRegistryFingerprint='e'*64)
+        failed=dict(schemaVersion=1,transactionId=transaction_id,sha=candidate,operation='validate',
+                    state='validate_failed',deploymentBinding=binding,evidence={'validate':{'ok':False}})
+        with tempfile.TemporaryDirectory() as directory:
+            root=pathlib.Path(directory)
+            archive=root/'checkpoints'/checkpoint/'deployment-controller'/'registry.json'
+            archive.parent.mkdir(parents=True)
+            store=root/'broker-transactions'
+            store.mkdir()
+            tx=store/(transaction_id+'.json')
+            archive.write_text(json.dumps({'candidate':SHA}))
+            (root/'registry.json').write_text(json.dumps(selected))
+            for name in ('release-broker.py','broker-policy.json'):
+                (root/name).write_text('fixture')
+            tx.write_text(json.dumps(failed))
+            runtime=f'MainPID=123\nActiveState=active\nBindReadOnlyPaths=/fixture/{SHA}/dist:/home/alex/smartresponse/mcp/console-mcp/dist\n'
+            with patch.object(p,'BASE',root),patch.object(p,'protect',side_effect=lambda path,*args:path),patch.object(p.subprocess,'check_output',return_value=runtime),patch.object(p,'process_identity',return_value={'pid':'123','startTicks':'42'}):
+                originals={path:path.read_bytes() for path in (archive,tx,root/'registry.json')}
+                result=p.snapshot()
+                self.assertEqual(result['loadedRelease'],SHA)
+                self.assertEqual(result['failedValidation']['transactionId'],transaction_id)
+                self.assertEqual(result['failedValidation']['checkpoint'],checkpoint)
+                self.assertEqual({path:path.read_bytes() for path in originals},originals)
+                for state in ('validate_running','validated','review_required'):
+                    tx.write_text(json.dumps(dict(failed,state=state)))
+                    with self.assertRaisesRegex(RuntimeError,'PROVISION_FAILED_VALIDATION_UNPROVEN'):
+                        p.snapshot()
+                tx.write_bytes(originals[tx])
+                (root/'transaction.json').write_text('{"phase":"pending"}')
+                with self.assertRaisesRegex(RuntimeError,'PROVISION_CONTROLLER_NOT_QUIESCENT'):
+                    p.snapshot()
+                (root/'transaction.json').unlink()
+                archive.write_text(json.dumps({'candidate':candidate}))
+                with self.assertRaisesRegex(RuntimeError,'PROVISION_ROLLBACK_REGISTRY_MISMATCH'):
+                    p.snapshot()
+
 class Artifact(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup);self.root=pathlib.Path(self.temp.name)
@@ -505,6 +550,49 @@ class Provision(unittest.TestCase):
             self.assertEqual(p.read_json(p.POLICY)['bundleSha256'],old_policy['bundleSha256'])
             self.assertEqual(p.read_json(pathlib.Path(accepted['receiptPath']))['acceptance'],success)
             self.assertEqual(snap.call_count,4);self.assertEqual(cleanup.call_count,2)
+    def test_retire_accepted_lease_and_recover_interrupted_intent(self):
+        import contextlib
+        import io
+        import types
+        args=self.admin_fixture()
+        before={'fixtureProduction':'unchanged'}
+        success=dict(status='RELEASE_PREMERGE_ACCEPTANCE_PASS',sourceSHA=SHA,activationEligible=False,
+                     productionChanged=False,proof={'expectedBaselineVerified':True})
+        with patch.object(p,'snapshot',return_value=before),patch.object(p,'cleanup_run',return_value=['fixture-unit']),patch.object(p,'invoke_admission',return_value=types.SimpleNamespace(returncode=0,stdout=json.dumps(success))),contextlib.redirect_stdout(io.StringIO()):
+            p.administer(args)
+        original=p.POLICY.read_bytes()
+        args.retire_policy_sha=digest(original)
+        journal=p.BASE/'premerge-journals'/(SHA+'.json')
+        receipt=pathlib.Path(p.read_json(journal)['receiptPath'])
+        history={f:f.read_bytes() for f in (journal,receipt)}
+        self.assertGreater(p.read_json(p.POLICY)['expiresAt'],time.time())
+        with patch.object(p,'cleanup_run',side_effect=RuntimeError('live cgroup')):
+            with self.assertRaisesRegex(RuntimeError,'live cgroup'):
+                p.retire_accepted_policy(args)
+        self.assertEqual(p.POLICY.read_bytes(),original)
+        with patch.object(p,'cleanup_run',return_value=['fixture-unit']) as quiescent:
+            rename=p.os.rename
+            def interrupt(src,dst):
+                if src==p.POLICY:
+                    raise RuntimeError('interrupted before move')
+                return rename(src,dst)
+            with patch.object(p.os,'rename',side_effect=interrupt):
+                with self.assertRaisesRegex(RuntimeError,'interrupted before move'):
+                    p.retire_accepted_policy(args)
+            self.assertEqual(p.POLICY.read_bytes(),original)
+            retired=p.retire_accepted_policy(args)
+            self.assertFalse(p.POLICY.exists())
+            self.assertFalse(retired['activationEligible'])
+            self.assertEqual(quiescent.call_count,4)
+            self.assertTrue(all(call.kwargs=={'verify_only':True} for call in quiescent.call_args_list))
+        p.POLICY.write_text('new policy')
+        self.assertEqual(p.retire_accepted_policy(args),retired)
+        self.assertEqual(p.POLICY.read_text(),'new policy')
+        self.assertEqual({f:f.read_bytes() for f in history},history)
+        args.signer='SHA256:'+'Z'*43
+        with self.assertRaisesRegex(RuntimeError,'PROVISION_RETIRE_ARCHIVE_MISMATCH'):
+            p.retire_accepted_policy(args)
+
     def test_cleanup_failure_blocks_resume(self):
         import contextlib,io
         args=self.admin_fixture()
