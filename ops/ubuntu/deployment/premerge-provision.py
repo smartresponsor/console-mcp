@@ -237,8 +237,15 @@ def guarded_validated_incumbent(selected,registry_raw,loaded,pid,controller,iden
             raise RuntimeError('PROVISION_VALIDATED_RECEIPT_INVALID')
         return result
     prepared=successful('prepare');validated=successful('validate')
+    # Historical controllers emitted exactly five prepare receipt fields.
+    # The authenticated transaction binding already pins the registry and
+    # checkpoint manifest; the sealed checkpoint is verified independently
+    # below. An explicit manifest pin must match, never be ignored.
+    legacy_prepare_fields={'prepared','sourceSHA','rollback','checkpoint','productionRestarted'}
+    prepare_pin_valid=(prepared['checkpointManifestSha256']==pin if 'checkpointManifestSha256' in prepared
+                       else set(prepared)==legacy_prepare_fields)
     if (prepared.get('prepared') is not True or prepared.get('checkpoint')!=generation
-            or prepared.get('rollback')!=loaded or prepared.get('checkpointManifestSha256')!=pin
+            or prepared.get('rollback')!=loaded or not prepare_pin_valid
             or validated.get('validated') is not True):
         raise RuntimeError('PROVISION_VALIDATED_RECEIPT_INVALID')
     # Require both durable sandbox records, tied to this exact registry and

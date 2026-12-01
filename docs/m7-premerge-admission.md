@@ -191,7 +191,10 @@ configuration and retired validation units. All three observer bytes are
 verified before loading; the whole observation is repeated. Unknown or
 ambiguous evidence fails closed. The historical sandbox records are not fresh
 activation evidence; this path neither activates a release nor renews the
-validation window. Existing failed-validation admission is unchanged.
+validation window. The exact historical five-field prepare receipt is supported
+without a duplicate manifest pin because the exact transaction binding and
+independent sealed-checkpoint verification remain mandatory. An explicit
+receipt manifest pin must match. Existing failed-validation admission is unchanged.
 
 ## Acceptance boundaries
 

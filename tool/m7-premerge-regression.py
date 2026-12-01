@@ -216,6 +216,19 @@ class GuardedValidatedIncumbent(unittest.TestCase):
                 self.assertFalse(snap['validatedIncumbent']['activationEligible'])
                 self.assertEqual(snap['loadedRelease'],SHA)
                 self.assertEqual({q:q.read_bytes() for q in before},before)
+                # Exact historical prepare contract has no manifest field;
+                # the transaction binding and independent checkpoint remain mandatory.
+                legacy=receipt(prepared=True,rollback=SHA,checkpoint=generation)
+                put(member,dict(tx,evidence=dict(tx['evidence'],prepare=legacy)))
+                self.assertEqual(p.snapshot()['validatedIncumbent']['checkpointManifestSha256'],'2'*64)
+                for invalid in (
+                    receipt(prepared=True,rollback=SHA,checkpoint=generation,checkpointManifestSha256='0'*64),
+                    receipt(prepared=True,rollback=SHA,checkpoint=generation,checkpointManifestSha256=None),
+                    receipt(prepared=True,rollback=SHA,checkpoint=generation,unexpected=True),
+                    receipt(prepared=True,rollback=SHA,checkpoint='wrong')):
+                    put(member,dict(tx,evidence=dict(tx['evidence'],prepare=invalid)))
+                    with self.assertRaisesRegex(RuntimeError,'RECEIPT_INVALID'):p.snapshot()
+                member.write_bytes(tx_raw)
                 put(member,dict(tx,state='validate_running'))
                 with self.assertRaises(RuntimeError):p.snapshot()
                 member.write_bytes(tx_raw)
