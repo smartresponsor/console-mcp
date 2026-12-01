@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, rm, writeFile, readFile } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, writeFile, readFile, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -40,6 +40,24 @@ test("guarded worktree creation preserves source branch and dirty files", async 
   assert.equal(git(["rev-parse","HEAD"]),sha);
   assert.match(git(["status","--porcelain=v1"]),/untracked\.txt/);
   const destination=path.join(fixture,".worktrees","isolation-test");
+  const removal = {workspacePath:source,worktreePath:input.worktreePath,confirmRemove:true};
+  if (process.platform === "win32") {
+   assert.ok(git(["worktree","list","--porcelain"]).split(/\r?\n/).includes(
+    `worktree ${destination.replaceAll(path.sep,"/")}`
+   ));
+  }
+  const unrelated = path.join(fixture,".worktrees","isolation-test-other");
+  await mkdir(unrelated);
+  const other = await removeGitWorktree(policy,{...removal,worktreePath:".worktrees/isolation-test-other"});
+  assert.equal(other.status,"GIT_WORKTREE_NOT_REGISTERED_OR_LOCKED");
+  const alias = path.join(fixture,".worktrees","alias");
+  await symlink(destination,alias,"junction");
+  const linked = await removeGitWorktree(policy,{...removal,worktreePath:".worktrees/alias"});
+  assert.equal(linked.status,"GIT_WORKTREE_SYMLINK_REJECTED");
+  git(["worktree","lock",destination]);
+  const locked = await removeGitWorktree(policy,removal);
+  assert.equal(locked.status,"GIT_WORKTREE_NOT_REGISTERED_OR_LOCKED");
+  git(["worktree","unlock",destination]);
   await writeFile(path.join(destination,"temporary.txt"),"untracked");
   const refused=await removeGitWorktree(policy,{workspacePath:source,worktreePath:".worktrees/isolation-test",confirmRemove:true});
   assert.equal(refused.status,"GIT_WORKTREE_DIRTY");
