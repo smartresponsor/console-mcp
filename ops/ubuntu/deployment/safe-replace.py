@@ -14,7 +14,7 @@ def replace(request):
     # Do not allow a packaged runtime to invoke this helper for mutations.
     if os.environ.get("CONSOLE_MCP_UNSAFE_REPLACE_TEST_ONLY") != "1":
         raise RuntimeError("Atomic replacement prototype is disabled until filesystem confinement is proven")
-    if os.environ.get("CONSOLE_MCP_MANAGED_RUNTIME") == "systemd":
+    if os.environ.get("CONSOLE_MCP_MANAGED_RUNTIME") or os.environ.get("CONSOLE_MCP_DEPLOYMENT_ADMISSION") == "required":
         raise RuntimeError("Atomic replacement prototype is forbidden in managed runtime")
     target = request["path"]
     workspace = request["workspace"]
