@@ -629,7 +629,19 @@ export function enforceVisibleBrowserTools(server: McpServer, probes: {
             if (releases.some(result => result.status === "rejected")) throw new Error("CROSS_PROCESS_LEASE_RELEASE_UNVERIFIED");
           }
         };
-        return (target.registerTool as any).call(target, name, config, guarded);
+        // The guard can replace a worker's success verdict with a denial after
+        // postcondition checks. MCP structuredContent and text must report the
+        // same final verdict, never the original upstream success or secret data.
+        const publish = async (...args: any[]) => {
+          const response = await guarded(...args);
+          if (!/^(write|read_)\.web\./.test(name) && name !== "write.browser.tab.close") return response;
+          if (!Array.isArray(response?.content) || response.content.length !== 1 || response.content[0].type !== "text") return response;
+          let payload: unknown;
+          try { payload = JSON.parse(response.content[0].text); } catch { return response; }
+          if (!payload || typeof payload !== "object" || Array.isArray(payload)) return response;
+          return { ...response, structuredContent: payload, isError: response.isError === true || record(payload).ok === false };
+        };
+        return (target.registerTool as any).call(target, name, config, publish);
       };
     },
   });
