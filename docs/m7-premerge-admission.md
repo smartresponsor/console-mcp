@@ -177,6 +177,22 @@ rollback chain, nor approval of successor provisioning or activation. Strict
 admission snapshot checks remain unchanged. A changed production process or
 unrecognized controller state requires separate administrative review.
 
+## Guarded validated incumbent observation
+
+A guarded, validated but not activated generation can preserve the loaded
+incumbent while the controller registry selects a newer candidate. The prior
+registry stored in its checkpoint is controller history, not a live release
+selector. Admission may observe this topology only when a unique exact broker
+transaction binds the current registry bytes, paired journal binding, prepare
+and validate success receipts, guarded incumbent boot/PID/start identity and
+both linked sandbox records. The installed registry-pinned checkpoint and
+retirement observers verify the sealed rollback inventory, current console
+configuration and retired validation units. All three observer bytes are
+verified before loading; the whole observation is repeated. Unknown or
+ambiguous evidence fails closed. The historical sandbox records are not fresh
+activation evidence; this path neither activates a release nor renews the
+validation window. Existing failed-validation admission is unchanged.
+
 ## Acceptance boundaries
 
 The guarded client is tool/m7-premerge-client.ps1. It requests evidence-only

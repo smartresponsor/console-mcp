@@ -154,6 +154,100 @@ class FailedValidationIncumbent(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError,'OBSERVATION_NOT_QUIESCENT'):
                     p.retirement_observation()
 
+class GuardedValidatedIncumbent(unittest.TestCase):
+    def test_exact_generation_and_native_observer_boundary(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=pathlib.Path(directory)
+            candidate='b'*40; generation='20261201T005122Z-'+'c'*32
+            txid='d'*32; identity={'bootId':'9260d1b5-4499-482b-83a5-a40f6c84663f','pid':'123','startTicks':'42'}
+            def canon(x):return digest(json.dumps(x,sort_keys=True,separators=(',',':'),allow_nan=False).encode())
+            def put(path,obj):
+                path.write_text(json.dumps(obj));return path.read_bytes()
+            cp=root/'checkpoints'/generation/'deployment-controller'
+            cp.mkdir(parents=True)
+            # Actual topology: prior selected candidate was never loaded.
+            put(cp/'registry.json',{'candidate':'e'*40,'rollback':SHA})
+            store=root/'broker-transactions';store.mkdir()
+            operators={
+                'browsing-pair-checkpoint.py':b"def verify_console_config(*args): return not (args[0]/'deny-checkpoint').exists()\n",
+                'browsing-pair-release-fence.py':b"def require_retired(empty): return empty('fixture')\n",
+                'browsing-pair-host-service.py':b"from pathlib import Path\ndef empty(unit): return not Path(__file__).with_name('deny-retired').exists()\n"}
+            for n,raw in operators.items():(root/n).write_bytes(raw)
+            hashes={n:digest(raw) for n,raw in operators.items()}
+            boot=dict(incumbentSHA=SHA,incumbentPid=123,bootId=identity['bootId'],incumbentStartTicks='42',activationApprovalSha256='1'*64)
+            guarded=dict(incumbentSHA=SHA,sourceSHA='f'*40,admissionSha256='1'*64)
+            pair=dict(consoleSHA=candidate,activationEligible=False)
+            plan=dict(pair=pair,activationEligible=False,baseline={'consolePid':123})
+            selected=dict(schemaVersion=2,candidate=candidate,sourceSHA=candidate,rollback=SHA,oldPid=123,
+                          checkpoint=generation,checkpointManifestSha256='2'*64,rollbackRegistryFingerprint='3'*16,
+                          operatorHashes=hashes,maintenanceBootstrap=boot,guardedRollback=guarded,
+                          browsingPair=pair,browsingRuntimePlan=plan)
+            registry=root/'registry.json'
+            reg_raw=put(registry,selected)
+            paired=dict(candidate=candidate,rollback=SHA,sourceSHA=candidate,checkpoint=generation,
+                        checkpointManifestSha256='2'*64,pair=pair,plan=plan,maintenanceBootstrap=boot,guardedRollback=guarded)
+            binding=dict(candidate=candidate,sourceSHA=candidate,deploymentGeneration=generation,rollbackCheckpoint=generation,
+                         rollbackIdentity=SHA,oldPid=123,rollbackRegistryFingerprint='3'*16,browsingPair=pair,
+                         browsingRuntimePlan=plan,pairedJournalBinding=paired,pairedJournalBindingSha256=canon(paired),
+                         registrySha256=digest(reg_raw),operatorHashes=hashes)
+            def receipt(**fields):
+                return dict(ok=True,exitCode=0,status='RELEASE_CONTROLLER_COMPLETED',
+                            output=json.dumps(dict(sourceSHA=candidate,productionRestarted=False,**fields)))
+            tx=dict(schemaVersion=1,transactionId=txid,sha=candidate,state='validated',operation='validate',deploymentBinding=binding,
+                    evidence=dict(prepare=receipt(prepared=True,rollback=SHA,checkpoint=generation,checkpointManifestSha256='2'*64),
+                                  validate=receipt(validated=True)))
+            member=store/(txid+'.json');tx_raw=put(member,tx)
+            inc=dict(release=SHA,pid=123,processIdentity={'bootId':identity['bootId'],'startTicks':'42'},registryFingerprint='3'*16)
+            common=dict(passed=True,sourceSHA=candidate,checkpoint=generation,registrySha256=canon(selected),
+                        authenticatedMcpSmoke=True,incumbent=inc,validationId='4'*32,registryFingerprint='3'*16,
+                        browsingPair=pair,browsingRuntimePlan=plan,guardedRollback=guarded,maintenanceBootstrap=boot)
+            rollback=dict(common,rollback=SHA,runtimeSHA=guarded['sourceSHA'])
+            rollback_path=root/'rollback-sandbox-result.json'
+            rollback_raw=put(rollback_path,rollback)
+            proof=dict(common,candidate=candidate,runtimeSHA=candidate,rollbackProofSha256=canon(rollback))
+            proof_path=root/'sandbox-result.json';proof_raw=put(proof_path,proof)
+            put(root/'transaction.json',{'phase':'committed'})
+            for n in ('release-broker.py','broker-policy.json'):(root/n).write_text('fixture')
+            runtime=f'MainPID=123\nActiveState=active\nBindReadOnlyPaths=/fixture/{SHA}/dist:/home/alex/smartresponse/mcp/console-mcp/dist\n'
+            with patch.object(p,'BASE',root),patch.object(p,'protect',side_effect=lambda path,*args:path),patch.object(p.subprocess,'check_output',return_value=runtime),patch.object(p,'process_identity',return_value=identity):
+                before={q:q.read_bytes() for q in (member,registry,proof_path,rollback_path,cp/'registry.json')}
+                snap=p.snapshot()
+                self.assertEqual(snap['validatedIncumbent']['transactionId'],txid)
+                self.assertFalse(snap['validatedIncumbent']['activationEligible'])
+                self.assertEqual(snap['loadedRelease'],SHA)
+                self.assertEqual({q:q.read_bytes() for q in before},before)
+                put(member,dict(tx,state='validate_running'))
+                with self.assertRaises(RuntimeError):p.snapshot()
+                member.write_bytes(tx_raw)
+                put(member,dict(tx,deploymentBinding=dict(binding,registrySha256='0'*64)))
+                with self.assertRaisesRegex(RuntimeError,'TRANSACTION_BINDING'):p.snapshot()
+                member.write_bytes(tx_raw)
+                put(member,dict(tx,evidence=dict(tx['evidence'],validate=receipt(validated=False))))
+                with self.assertRaisesRegex(RuntimeError,'RECEIPT_INVALID'):p.snapshot()
+                member.write_bytes(tx_raw)
+                put(proof_path,dict(proof,rollbackProofSha256='0'*64))
+                with self.assertRaisesRegex(RuntimeError,'SANDBOX_PAIR'):p.snapshot()
+                proof_path.write_bytes(proof_raw)
+                put(rollback_path,dict(rollback,authenticatedMcpSmoke=False))
+                with self.assertRaisesRegex(RuntimeError,'SANDBOX_BINDING'):p.snapshot()
+                rollback_path.write_bytes(rollback_raw)
+                with patch.object(p,'process_identity',return_value=dict(identity,startTicks='99')):
+                    with self.assertRaisesRegex(RuntimeError,'INCUMBENT_UNPROVEN'):p.snapshot()
+                (store/('5'*32+'.json')).write_bytes(tx_raw)
+                with self.assertRaisesRegex(RuntimeError,'TRANSACTION_AMBIGUOUS'):p.snapshot()
+                (store/('5'*32+'.json')).unlink()
+                (root/'browsing-pair-host-service.py').write_text('raise AssertionError("untrusted")')
+                with self.assertRaisesRegex(RuntimeError,'OPERATOR_PIN'):p.snapshot()
+                (root/'browsing-pair-host-service.py').write_bytes(operators['browsing-pair-host-service.py'])
+                deny=cp.parent/'deny-checkpoint';deny.touch()
+                with self.assertRaisesRegex(RuntimeError,'CHECKPOINT_UNVERIFIED'):p.snapshot()
+                deny.unlink()
+                deny=root/'deny-retired';deny.touch()
+                with self.assertRaisesRegex(RuntimeError,'UNITS_UNVERIFIED'):p.snapshot()
+                deny.unlink()
+                put(root/'transaction.json',{'phase':'pending'})
+                with self.assertRaisesRegex(RuntimeError,'CONTROLLER_NOT_QUIESCENT'):p.snapshot()
+
 class Artifact(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup);self.root=pathlib.Path(self.temp.name)

@@ -162,6 +162,139 @@ def failed_validation_incumbent(selected, loaded, pid, controller):
     return dict(transactionId=transaction_id,transactionSha256=transaction_digest,
                 checkpoint=checkpoint,rollbackRegistrySha256=digest(previous_raw))
 
+def guarded_validated_incumbent(selected,registry_raw,loaded,pid,controller,identity):
+    """Evidence-only baseline for an exact guarded validated generation.
+
+    The checkpoint's prior registry is historical controller metadata, not
+    the loaded release selector. Verify the sealed checkpoint and live
+    rollback configuration instead. Never grant activation from this proof.
+    """
+    pin=selected.get('checkpointManifestSha256')
+    if pin is None:return None
+    candidate=selected.get('candidate')
+    generation=selected.get('checkpoint')
+    if (selected.get('schemaVersion')!=2 or not SHA.fullmatch(str(candidate))
+            or candidate==loaded or selected.get('sourceSHA')!=candidate
+            or selected.get('rollback')!=loaded or type(selected.get('oldPid')) is not int
+            or selected['oldPid']!=int(pid)
+            or not re.fullmatch(r'[0-9]{8}T[0-9]{6}Z-[0-9a-f]{32}',str(generation))
+            or not DIGEST.fullmatch(str(pin))):
+        raise RuntimeError('PROVISION_VALIDATED_BINDING_INVALID')
+    matches=[]
+    directory=protect(BASE/'broker-transactions',True)
+    members=sorted(directory.iterdir())
+    if len(members)>4096:raise RuntimeError('PROVISION_VALIDATED_INVENTORY_LIMIT')
+    for member in members:
+        if not re.fullmatch('[0-9a-f]{32}[.]json',member.name):continue
+        data=raw(member,1024*1024)
+        tx=json.loads(data,object_pairs_hook=unique)
+        if not isinstance(tx,dict) or tx.get('sha')!=candidate:continue
+        binding=tx.get('deploymentBinding')
+        if isinstance(binding,dict) and binding.get('deploymentGeneration')==generation:
+            matches.append((member,tx,data,binding))
+    if not any(tx.get('state')=='validated' for _,tx,_,_ in matches):return None
+    if len(matches)!=1:raise RuntimeError('PROVISION_VALIDATED_TRANSACTION_AMBIGUOUS')
+    member,tx,data,binding=matches[0]
+    if not isinstance(controller,dict) or controller.get('phase') not in ('committed','rolled_back'):
+        raise RuntimeError('PROVISION_CONTROLLER_NOT_QUIESCENT')
+    hashes=selected.get('operatorHashes')
+    bootstrap=selected.get('maintenanceBootstrap')
+    guarded=selected.get('guardedRollback')
+    pair=selected.get('browsingPair')
+    plan=selected.get('browsingRuntimePlan')
+    if (not all(type(x) is dict for x in (hashes,bootstrap,guarded,pair,plan))
+            or bootstrap.get('incumbentSHA')!=loaded or bootstrap.get('incumbentPid')!=int(pid)
+            or bootstrap.get('bootId')!=identity.get('bootId')
+            or bootstrap.get('incumbentStartTicks')!=identity.get('startTicks')
+            or guarded.get('incumbentSHA')!=loaded or not SHA.fullmatch(str(guarded.get('sourceSHA')))
+            or not DIGEST.fullmatch(str(guarded.get('admissionSha256')))
+            or bootstrap.get('activationApprovalSha256')!=guarded.get('admissionSha256')
+            or pair.get('consoleSHA')!=candidate or pair.get('activationEligible') is not False
+            or plan.get('pair')!=pair or plan.get('activationEligible') is not False
+            or plan.get('baseline',{}).get('consolePid')!=int(pid)):
+        raise RuntimeError('PROVISION_VALIDATED_INCUMBENT_UNPROVEN')
+    def canonical(value):
+        return digest(json.dumps(value,sort_keys=True,separators=(',',':'),allow_nan=False).encode())
+    paired=dict(candidate=candidate,rollback=loaded,sourceSHA=candidate,checkpoint=generation,
+                checkpointManifestSha256=pin,pair=pair,plan=plan,maintenanceBootstrap=bootstrap,guardedRollback=guarded)
+    expected=dict(candidate=candidate,sourceSHA=candidate,deploymentGeneration=generation,rollbackCheckpoint=generation,
+                  rollbackIdentity=loaded,oldPid=int(pid),rollbackRegistryFingerprint=selected.get('rollbackRegistryFingerprint'),
+                  browsingPair=pair,browsingRuntimePlan=plan,pairedJournalBinding=paired,
+                  pairedJournalBindingSha256=canonical(paired),registrySha256=digest(registry_raw),operatorHashes=hashes)
+    if (tx.get('schemaVersion')!=1 or tx.get('transactionId')!=member.stem or tx.get('operation')!='validate'
+            or binding!=expected or not isinstance(expected['rollbackRegistryFingerprint'],str)
+            or not expected['rollbackRegistryFingerprint']):
+        raise RuntimeError('PROVISION_VALIDATED_TRANSACTION_BINDING')
+    evidence=tx.get('evidence')
+    def successful(name):
+        e=evidence.get(name) if isinstance(evidence,dict) else None
+        if (not isinstance(e,dict) or e.get('ok') is not True or type(e.get('exitCode')) is not int
+                or e['exitCode']!=0 or e.get('status')!='RELEASE_CONTROLLER_COMPLETED'
+                or not isinstance(e.get('output'),str) or len(e['output'])>8192):
+            raise RuntimeError('PROVISION_VALIDATED_RECEIPT_INVALID')
+        result=json.loads(e['output'],object_pairs_hook=unique)
+        if not isinstance(result,dict) or result.get('sourceSHA')!=candidate or result.get('productionRestarted') is not False:
+            raise RuntimeError('PROVISION_VALIDATED_RECEIPT_INVALID')
+        return result
+    prepared=successful('prepare');validated=successful('validate')
+    if (prepared.get('prepared') is not True or prepared.get('checkpoint')!=generation
+            or prepared.get('rollback')!=loaded or prepared.get('checkpointManifestSha256')!=pin
+            or validated.get('validated') is not True):
+        raise RuntimeError('PROVISION_VALIDATED_RECEIPT_INVALID')
+    # Require both durable sandbox records, tied to this exact registry and
+    # original incumbent. They are historical evidence, not fresh activation proof.
+    records={}
+    for role,name in (('candidate','sandbox-result.json'),('rollback','rollback-sandbox-result.json')):
+        raw_record=raw(BASE/name,1024*1024)
+        proof=json.loads(raw_record,object_pairs_hook=unique)
+        inc=proof.get('incumbent') if isinstance(proof,dict) else None
+        if (not isinstance(inc,dict) or proof.get('passed') is not True
+                or proof.get('sourceSHA')!=candidate or proof.get('checkpoint')!=generation
+                or proof.get('registrySha256')!=canonical(selected)
+                or proof.get(role)!=selected[role] or proof.get('authenticatedMcpSmoke') is not True
+                or inc.get('release')!=loaded or inc.get('pid')!=int(pid)
+                or inc.get('processIdentity')!={'bootId':identity['bootId'],'startTicks':identity['startTicks']}
+                or inc.get('registryFingerprint')!=expected['rollbackRegistryFingerprint']
+                or any(proof.get(k)!=selected[k] for k in ('browsingPair','browsingRuntimePlan','guardedRollback','maintenanceBootstrap'))
+                or proof.get('runtimeSHA')!=(candidate if role=='candidate' else guarded['sourceSHA'])):
+            raise RuntimeError('PROVISION_VALIDATED_SANDBOX_BINDING')
+        records[role]=(proof,digest(raw_record))
+    c,r=records['candidate'][0],records['rollback'][0]
+    if (not re.fullmatch('[0-9a-f]{32}',str(c.get('validationId'))) or r.get('validationId')!=c['validationId']
+            or c.get('incumbent')!=r.get('incumbent') or c.get('rollbackProofSha256')!=canonical(r)
+            or r.get('registryFingerprint')!=expected['rollbackRegistryFingerprint']):
+        raise RuntimeError('PROVISION_VALIDATED_SANDBOX_PAIR')
+    # All three installed observers must match the authenticated registry
+    # before any is executed. Never load from the candidate checkout.
+    names=('browsing-pair-checkpoint.py','browsing-pair-release-fence.py','browsing-pair-host-service.py')
+    pinned={}
+    for name in names:
+        content=raw(BASE/name,1024*1024)
+        if digest(content)!=hashes.get(name):raise RuntimeError('PROVISION_VALIDATED_OPERATOR_PIN')
+        pinned[name]=content
+    compiled={name:compile(content,str(BASE/name),'exec') for name,content in pinned.items()}
+    modules={}
+    for name,code in compiled.items():
+        namespace={'__name__':'premerge_validated_observer','__file__':str(BASE/name)}
+        exec(code,namespace)
+        modules[name]=namespace
+    checkpoint=BASE/'checkpoints'/generation
+    if modules[names[0]]['verify_console_config'](checkpoint,generation,pin,
+            Path('/etc/systemd/system/console-mcp.service'),Path('/etc/systemd/system/console-mcp.service.d'),
+            Path('/etc/console-mcp/console-mcp.env')) is not True:
+        raise RuntimeError('PROVISION_VALIDATED_CHECKPOINT_UNVERIFIED')
+    if modules[names[1]]['require_retired'](modules[names[2]]['empty']) is not True:
+        raise RuntimeError('PROVISION_VALIDATED_UNITS_UNVERIFIED')
+    previous_raw=raw(checkpoint/'deployment-controller'/'registry.json',1024*1024)
+    if (raw(member,1024*1024)!=data or any(raw(BASE/name,1024*1024)!=content for name,content in pinned.items())
+            or digest(raw(BASE/'sandbox-result.json',1024*1024))!=records['candidate'][1]
+            or digest(raw(BASE/'rollback-sandbox-result.json',1024*1024))!=records['rollback'][1]):
+        raise RuntimeError('PROVISION_VALIDATED_EVIDENCE_DRIFT')
+    return dict(transactionId=member.stem,transactionSha256=digest(data),checkpoint=generation,
+                checkpointManifestSha256=pin,rollbackRegistrySha256=digest(previous_raw),
+                candidateSandboxSha256=records['candidate'][1],rollbackSandboxSha256=records['rollback'][1],
+                validationUnitsRetired=True,activationEligible=False)
+
 def snapshot():
     return _snapshot(require_admissible=True)
 
@@ -189,16 +322,17 @@ def _snapshot(*,require_admissible):
         parts=binding.split(':')
         if len(parts)>=2 and parts[1]=='/home/alex/smartresponse/mcp/console-mcp/dist':loaded.append(Path(parts[0]).parent.name)
     if len(loaded)!=1 or not SHA.fullmatch(loaded[0]):raise RuntimeError('PROVISION_LOADED_RELEASE_UNKNOWN')
-    failed=None
+    failed=None;validated=None
+    identity=process_identity(fields['MainPID'])
     controller=json.loads(prior_journal,object_pairs_hook=unique) if prior_journal is not None and (not require_admissible or selected.get('candidate')!=loaded[0]) else None
     if require_admissible and selected.get('candidate')!=loaded[0]:
-        failed=failed_validation_incumbent(selected,loaded[0],fields['MainPID'],controller)
+        validated=guarded_validated_incumbent(selected,r,loaded[0],fields['MainPID'],controller,identity)
+        if validated is None:failed=failed_validation_incumbent(selected,loaded[0],fields['MainPID'],controller)
     if not require_admissible:
         if not isinstance(controller,dict) or controller.get('phase') not in ('committed','rolled_back'):
             raise RuntimeError('PROVISION_RETIRE_OBSERVATION_NOT_QUIESCENT')
         if selected.get('candidate')!=loaded[0] and (selected.get('schemaVersion')!=2 or selected.get('rollback')!=loaded[0] or selected.get('oldPid')!=int(fields['MainPID'])):
             raise RuntimeError('PROVISION_RETIRE_OBSERVATION_INCUMBENT_UNKNOWN')
-    identity=process_identity(fields['MainPID'])
     result={'registrySha256':digest(r),'transactionSha256':digest(prior_journal) if prior_journal is not None else None,'runtime':fields,'processIdentity':identity,'loadedRelease':loaded[0],
             'brokerSha256':digest(raw(BASE/'release-broker.py',1024*1024)),'brokerPolicySha256':digest(raw(BASE/'broker-policy.json',1024*1024))}
     if runtime()!=fields or process_identity(fields['MainPID'])!=identity or digest(raw(BASE/'registry.json',1024*1024))!=result['registrySha256'] or journal_bytes()!=prior_journal:raise RuntimeError('PROVISION_RUNTIME_RACE')
@@ -206,11 +340,17 @@ def _snapshot(*,require_admissible):
         if failed_validation_incumbent(selected,loaded[0],fields['MainPID'],controller)!=failed:
             raise RuntimeError('PROVISION_RUNTIME_RACE')
         result['failedValidation']=failed
-    if not require_admissible:
+    if validated is not None:
+        if guarded_validated_incumbent(selected,r,loaded[0],fields['MainPID'],controller,identity)!=validated:
+            raise RuntimeError('PROVISION_RUNTIME_RACE')
+        if runtime()!=fields or process_identity(fields['MainPID'])!=identity or raw(BASE/'registry.json',1024*1024)!=r or journal_bytes()!=prior_journal:
+            raise RuntimeError('PROVISION_RUNTIME_RACE')
+        result['validatedIncumbent']=validated
+    if not require_admissible or validated is not None:
         if (digest(raw(BASE/'release-broker.py',1024*1024))!=result['brokerSha256']
                 or digest(raw(BASE/'broker-policy.json',1024*1024))!=result['brokerPolicySha256']):
             raise RuntimeError('PROVISION_RETIRE_OBSERVATION_DRIFT')
-        result['observationOnly']=True
+        if not require_admissible:result['observationOnly']=True
     return result
 
 def atomic_json(path,value,replace=False):
