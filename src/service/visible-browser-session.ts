@@ -93,19 +93,23 @@ async function command(bin: string, args: string[], env = process.env): Promise<
   return (await exec(bin, args, { timeout: 2500, maxBuffer: 1024 * 1024, env })).stdout.trim();
 }
 const properties = (text: string): Record<string, string> => Object.fromEntries(text.split("\n").map(line => { const i = line.indexOf("="); return [line.slice(0, i), line.slice(i + 1)]; }));
-async function json(endpoint: string, route: string): Promise<any> {
-  const response = await fetch(endpoint + route, { signal: AbortSignal.timeout(2500), redirect: "error" });
+async function json(endpoint: string, route: string, signal?: AbortSignal): Promise<any> {
+  const timeout = AbortSignal.timeout(2500);
+  const response = await fetch(endpoint + route, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: "error" });
   if (!response.ok) throw new Error("CDP unavailable");
   return response.json();
 }
-export async function visibleCdpCommand(url: string, method: string, params: Record<string, unknown> = {}, nativeFocus = false): Promise<any> {
+export async function visibleCdpCommand(url: string, method: string, params: Record<string, unknown> = {}, nativeFocus = false, signal?: AbortSignal): Promise<any> {
+  signal?.throwIfAborted();
   const parsed = new URL(url);
   if (parsed.protocol !== "ws:" || !["127.0.0.1", "localhost", "[::1]"].includes(parsed.hostname)) throw new Error("Cross-host CDP is not authorized");
   return new Promise((resolve, reject) => {
     const socket = new WebSocket(url);
     let settled = false;
     const timer = setTimeout(() => finish(new Error("CDP verification timeout")), 2500);
-    const finish = (error?: Error, value?: unknown) => { if (settled) return; settled = true; clearTimeout(timer); socket.close(); error ? reject(error) : resolve(value); };
+    const finish = (error?: Error, value?: unknown) => { if (settled) return; settled = true; clearTimeout(timer); signal?.removeEventListener("abort", abort); socket.close(); error ? reject(error) : resolve(value); };
+    const abort = () => finish(new Error("CDP verification cancelled"));
+    signal?.addEventListener("abort", abort, { once: true });
     socket.addEventListener("open", () => socket.send(JSON.stringify(nativeFocus
       ? { id: 0, method: "Emulation.setFocusEmulationEnabled", params: { enabled: false } }
       : { id: 1, method, params })));
@@ -242,7 +246,7 @@ async function windowsEvidence(port: number, e: VisibleSessionEvidence, f: Visib
   // HWND ambiguity is a native denial; listener/process ownership is shared.
   f.ambiguous = !cdpOnly && proof.reason === "AMBIGUOUS_VISIBLE_SESSIONS";
 }
-export async function inspectVisibleTarget(options: { port: number; targetId?: string; correlationId?: string; expected?: VisibleSessionEvidence; background?: boolean; capability?: BrowserCapability; passiveObservation?: boolean }): Promise<VisibleSessionResult> {
+export async function inspectVisibleTarget(options: { port: number; targetId?: string; correlationId?: string; expected?: VisibleSessionEvidence; background?: boolean; capability?: BrowserCapability; passiveObservation?: boolean; signal?: AbortSignal }): Promise<VisibleSessionResult> {
   const capability = options.capability ?? (platform() === "win32" ? "cdp" : "native-gui");
   const cdpOnly = capability === "cdp";
   if(options.passiveObservation && (platform()!=="linux"||process.env.CONSOLE_MCP_DESKTOP_LOCAL!=="1"||process.getuid?.()!==1000||options.port!==9224||options.background||cdpOnly))throw new Error("PASSIVE_OBSERVATION_NOT_ADMITTED");
@@ -251,12 +255,13 @@ export async function inspectVisibleTarget(options: { port: number; targetId?: s
   const e: VisibleSessionEvidence = { host: hostname(), os: platform(), runtimeOwner: "console-mcp", interactiveUser: null, userId: null, guiSessionId: null, browserPid: null, processStartedAt: null, profile: null, display: null, windowId: null, cdpWindowId: null, endpoint: `http://127.0.0.1:${options.port}`, browserInstance: null, targetId: options.targetId ?? null, verifiedAt: null };
   const f: VisibleFacts = { cdp: false, target: false, process: false, gui: false, window: false, headless: false, sameUser: false, sameDisplay: false, sameWindow: false, locked: false, sessionStateKnown: false, ambiguous: false };
   try {
+    options.signal?.throwIfAborted();
     if (!cdpOnly && platform() === "linux" && options.port === 9224 && process.env.CONSOLE_MCP_DESKTOP_LOCAL !== "1") {
       const helper = fileURLToPath(new URL("../../ops/ubuntu/script/desktop-agent-client.py", import.meta.url));
       if (!options.targetId || !/^[A-Fa-f0-9]{32}$/.test(options.targetId)) return result(e, f, correlationId, capability);
       const request = JSON.stringify({ version: 1, operation: options.background ? "verify-background" : "verify", requestId: correlationId, targetId: options.targetId });
       const reply = await new Promise<string>((resolve, reject) => {
-        const child = execFile("/usr/bin/python3", [helper], { timeout: 16000, maxBuffer: 65536 }, (error, stdout) => error ? reject(error) : resolve(stdout));
+        const child = execFile("/usr/bin/python3", [helper], { timeout: 16000, maxBuffer: 65536, signal: options.signal }, (error, stdout) => error ? reject(error) : resolve(stdout));
         child.stdin?.end(request);
       });
       const verified = JSON.parse(reply) as VisibleSessionResult;
@@ -288,10 +293,11 @@ export async function inspectVisibleTarget(options: { port: number; targetId?: s
       if (browsers.length !== 1 || browsers[0].id !== e.browserPid) { f.process = false; f.window = false; }
     }
     if (!options.passiveObservation && !cdpOnly && !options.background && classifyVisibleSession(f) === null) {
+      options.signal?.throwIfAborted();
       e.verificationStage = "PAGE_VISIBILITY_PROBE";
       const foreground = await visibleCdpCommand(candidates[0].webSocketDebuggerUrl, "Runtime.evaluate", {
         expression: "document.visibilityState === 'visible'", returnByValue: true,
-      }, true);
+      }, true, options.signal);
       const value = foreground.result?.value;
       e.verificationStage = value === true ? "NATIVE_REVALIDATION" : "PAGE_NOT_VISIBLE";
       if (typeof value === "boolean") f.pageVisible = value;
@@ -355,9 +361,6 @@ export async function inspectVisibleTarget(options: { port: number; targetId?: s
       reason:observed?"ACTIVE_TAB_NOT_VERIFIED":observation.reason,visibility_verified:false,user_interaction_ready:false,native_gui_ready:false};
   }
   const base = result(e, f, correlationId, capability);
-  if (options.background && !base.ok) {
-    base.reason = `${base.reason}:process=${f.process},gui=${f.gui},sameUser=${f.sameUser},sameDisplay=${f.sameDisplay},locked=${f.locked},window=${f.window}`;
-  }
   const verdict = !cdpOnly && options.background && base.ok ? { ...base, status: "BACKGROUND_TARGET_BOUND", states: base.states.filter(s => s !== "VISIBLE_WINDOW_VERIFIED" && s !== "USER_INTERACTION_READY"), native_gui_ready: false, visibility_verified: false, user_interaction_ready: false } : base;
   if (verdict.ok && (!e.processStartedAt || (!cdpOnly && (!e.profile || !e.guiSessionId)))) return invalidate(verdict, "VISIBILITY_UNKNOWN");
   if (verdict.ok && options.expected && !(cdpOnly ? sameCdpRuntime : sameVisibleRuntime)(options.expected, e)) return invalidate(verdict, "TARGET_BELONGS_TO_ANOTHER_SESSION");
@@ -369,14 +372,69 @@ export async function inspectVisibleTarget(options: { port: number; targetId?: s
 }
 export async function selectVisibleTarget(ports: number[], targetId?: string, correlationId?: string, background = false, capability?: BrowserCapability): Promise<VisibleSessionResult> {
   const probes: VisibleSessionResult[] = [];
-  for (const port of [...new Set(ports)]) {
-    let ids = targetId ? [targetId] : [];
-    if (!targetId) { try { ids = (await json(`http://127.0.0.1:${port}`, "/json/list")).filter((t: any) => t.type === "page").map((t: any) => t.id); } catch { /* down */ } }
-    if (!ids.length) probes.push(await inspectVisibleTarget({ port, targetId, correlationId, background, capability }));
-    for (const id of ids) probes.push(await inspectVisibleTarget({ port, targetId: id, correlationId, background, capability }));
+  const correlation = correlationId ?? randomUUID();
+  const mode = capability ?? (platform() === "win32" ? "cdp" : "native-gui");
+  const controller = new AbortController();
+  const signal = controller.signal;
+  const unknown = (port?: number, id?: string): VisibleSessionResult => ({
+    ok: false, status: "WEB_CDP_SESSION_UNAVAILABLE", reason: "SESSION_UNAVAILABLE", states: [],
+    evidence: { host: hostname(), os: platform(), runtimeOwner: "console-mcp", endpoint: port === undefined ? "" : `http://127.0.0.1:${port}`,
+      targetId: id ?? null, interactiveUser: null, userId: null, guiSessionId: null, browserPid: null,
+      processStartedAt: null, profile: null, display: null, windowId: null, cdpWindowId: null, browserInstance: null, verifiedAt: null },
+    capability: mode, correlationId: correlation, visibility_verified: false, user_interaction_ready: false, page_authentication_observation: "NOT_CHECKED",
+  });
+  let pending = unknown(ports[0], targetId);
+  const scan = async () => {
+    for (const port of new Set(ports)) {
+      if (signal.aborted) return;
+      pending = unknown(port, targetId);
+      let ids = targetId ? [targetId] : [];
+      if (!targetId) {
+        try {
+          const targets = await json(pending.evidence.endpoint, "/json/list", signal);
+          ids = [...new Set<string>(targets.filter((target: any) => target.type === "page" && typeof target.id === "string").map((target: any) => target.id))];
+        } catch {
+          if (signal.aborted) return;
+          probes.push(pending);
+          continue;
+        }
+      }
+      for (const id of ids.length ? ids : [undefined]) {
+        if (signal.aborted) return;
+        pending = unknown(port, id);
+        const probe = await inspectVisibleTarget({ port, targetId: id, correlationId: correlation, background, capability: mode, signal });
+        if (signal.aborted) return;
+        probes.push(probe);
+      }
+    }
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<void>(resolve => {
+    timer = setTimeout(() => { controller.abort(); resolve(); }, 20000);
+  });
+  try {
+    await Promise.race([scan(), deadline]);
+    const fallback = probes.find(probe => probe.states.includes("CDP_CONNECTED")) ?? probes[0] ?? pending;
+    if (signal.aborted) {
+      const expired = invalidate(pending, "VISIBLE_DISCOVERY_TIMEOUT");
+      return withDiscoveryDiagnostic(expired, [...probes, expired]);
+    }
+    return withDiscoveryDiagnostic(resolveVisibleCandidates(probes, fallback, targetId), probes);
+  } finally {
+    clearTimeout(timer);
   }
-  const fallback = probes.find(p => p.states.includes("CDP_CONNECTED")) ?? await inspectVisibleTarget({ port: ports[0], targetId, correlationId, capability });
-  return resolveVisibleCandidates(probes, fallback, targetId);
+}
+
+function withDiscoveryDiagnostic(session: VisibleSessionResult, probes: VisibleSessionResult[]): VisibleSessionResult {
+  const eligible = probes.filter(probe => probe.ok);
+  return { ...session, discovery_diagnostic: {
+    inspected_count: probes.length, eligible_count: eligible.length,
+    distinct_window_ids: [...new Set(eligible.map(probe => probe.evidence.windowId))],
+    distinct_cdp_window_ids: [...new Set(eligible.map(probe => probe.evidence.cdpWindowId))],
+    candidates: probes.map(probe => ({ target_id: probe.evidence.targetId, endpoint: probe.evidence.endpoint,
+      window_id: probe.evidence.windowId, cdp_window_id: probe.evidence.cdpWindowId,
+      verified_at: probe.evidence.verifiedAt, accepted: probe.ok, reason: probe.reason })),
+  } };
 }
 
 // A scan is a sequence of native observations, not an atomic desktop snapshot.
@@ -394,16 +452,9 @@ export function resolveVisibleCandidates(probes: VisibleSessionResult[], fallbac
     const changed = !targetId && first.evidence.os === "linux" &&
       eligible.every(candidate => sameVisibleRuntime(candidate.evidence, first.evidence)) &&
       new Set(eligible.map(candidate => candidate.evidence.windowId)).size > 1;
-    return { ...invalidate(fallback, changed ? "VISIBLE_DISCOVERY_CHANGED" : "AMBIGUOUS_VISIBLE_SESSIONS"),
+    return withDiscoveryDiagnostic({ ...invalidate(fallback, changed ? "VISIBLE_DISCOVERY_CHANGED" : "AMBIGUOUS_VISIBLE_SESSIONS"),
       resolution_candidates: eligible.map(({ reason, evidence }) => ({ reason, evidence })),
-      discovery_diagnostic: {
-        inspected_count: probes.length, eligible_count: eligible.length,
-        distinct_window_ids: [...new Set(eligible.map(p => p.evidence.windowId))],
-        distinct_cdp_window_ids: [...new Set(eligible.map(p => p.evidence.cdpWindowId))],
-        candidates: probes.map(p => ({ target_id: p.evidence.targetId, endpoint: p.evidence.endpoint,
-          window_id: p.evidence.windowId, cdp_window_id: p.evidence.cdpWindowId,
-          verified_at: p.evidence.verifiedAt, accepted: p.ok, reason: p.reason }))
-      } };
+    }, probes);
   }
   return fallback;
 }

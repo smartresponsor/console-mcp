@@ -60,11 +60,14 @@ function Get-SystemReadyState {
     $loopAlive = [bool]($loop.running -and $heartbeat.ok)
 
     $browser = Get-BrowserStackHealthReport
+    $legacyNotApplicable = $browser.next_action -eq 'USE_LINUX_DESKTOP_AGENT'
     $browserCdpOk = [bool]($browser.cdp_9223.ok -eq $true)
     $browserChatgptTargetOk = [bool]($browser.target_inventory.chatgpt_target_count -gt 0)
     $browserActiveConsoleOk = [bool]($browser.active_console.has_active_console -eq $true)
     $browserConnected = [bool]($browserCdpOk -and $browserChatgptTargetOk -and $browserActiveConsoleOk)
-    $browserConnectedNextAction = if ($browserConnected) {
+    $browserConnectedNextAction = if ($legacyNotApplicable) {
+        'USE_LINUX_DESKTOP_AGENT'
+    } elseif ($browserConnected) {
         'none'
     } elseif (-not $browserCdpOk) {
         'CDP_RECOVERY_REQUIRED'
@@ -99,13 +102,15 @@ function Get-SystemReadyState {
     $notReady = @($checks.Keys | Where-Object { -not $checks[$_].ok })
     $ok = [bool]($notReady.Count -eq 0)
     $classification = $null
-    if (-not $ok) {
+    if ($legacyNotApplicable) {
+        $classification = [pscustomobject]@{ reason = 'UNKNOWN'; detail = $null; next_action = 'USE_LINUX_DESKTOP_AGENT' }
+    } elseif (-not $ok) {
         $classification = Get-WatchdogLaunchFailureClassification -Loop $loop -Heartbeat $heartbeat -Browser $browser -Oauth ([pscustomobject]@{ ok = $oauthReady })
     }
 
     $browserVisible = [pscustomobject]@{
-        ok = $browserVisibleOk
-        status = if ($browserVisibleOk) { 'EDGE_WINDOW_VISIBLE' } else { 'EDGE_WINDOW_NOT_VISIBLE' }
+        ok = if ($legacyNotApplicable) { $null } else { $browserVisibleOk }
+        status = if ($legacyNotApplicable) { 'UNKNOWN' } elseif ($browserVisibleOk) { 'EDGE_WINDOW_VISIBLE' } else { 'EDGE_WINDOW_NOT_VISIBLE' }
         repair_required = $false
         visible_window_count = $browser.microsoft_edge.visible_window_count
         detected_via = if ($browser.microsoft_edge.local_visible_window_detected) { 'local' } elseif ($browser.microsoft_edge.desktop_snapshot_visible_detected) { 'desktop_snapshot' } else { 'none' }

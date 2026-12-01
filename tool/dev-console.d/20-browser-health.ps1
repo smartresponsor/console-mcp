@@ -1,8 +1,19 @@
 function Get-InteractiveConsoleSessionReport {
     if (-not $IsWindows) {
-        return [pscustomobject]@{ raw = $null; has_active_console = $false; status = 'WINDOWS_CONSOLE_QUERY_NOT_APPLICABLE'; authoritative_source = 'linux_desktop_agent'; visibility_verified = $false; user_interaction_ready = $false }
+        return [pscustomobject]@{ raw = $null; has_active_console = $null; status = 'WINDOWS_CONSOLE_QUERY_NOT_APPLICABLE'; authoritative_source = 'linux_desktop_agent'; visibility_verified = $false; user_interaction_ready = $false }
     } try { $raw = (query user 2>&1 | Out-String).Trim(); return [pscustomobject]@{ raw = Sanitize-Text $raw; has_active_console = [bool]($raw -match 'console' -and $raw -match '(Active|Активно)') } } catch { return [pscustomobject]@{ raw = Sanitize-Text $_.Exception.Message; has_active_console = $false } } }
 function Get-BrowserStackHealthReport {
+    if (-not $IsWindows) {
+        return [pscustomobject]@{
+            ok = $false
+            status = 'UNKNOWN'
+            next_action = 'USE_LINUX_DESKTOP_AGENT'
+            active_console = Get-InteractiveConsoleSessionReport
+            microsoft_edge = [pscustomobject]@{ interactive_process_count = $null; visible_window_count = $null; visible_window_detected = $null }
+            cdp_9223 = [pscustomobject]@{ ok = $null }
+            target_inventory = [pscustomobject]@{ ok = $null; chatgpt_target_count = $null }
+        }
+    }
     $markerFile = Join-Path (Split-Path -Parent $Root) 'browser\log\startup-edge-marker.txt'
     $marker = if (Test-Path -LiteralPath $markerFile -PathType Leaf) { Sanitize-Text ((Get-Content -LiteralPath $markerFile -Raw).Trim()) } else { $null }
     $markerJson = $null

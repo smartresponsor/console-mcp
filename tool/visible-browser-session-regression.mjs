@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { classifyVisibleSession, classifyCdpSession, inspectVisibleTarget, sameCdpRuntime, sameVisibleRuntime, resolveVisibleCandidates } from '../dist/service/visible-browser-session.js';
+import { classifyVisibleSession, classifyCdpSession, inspectVisibleTarget, sameCdpRuntime, sameVisibleRuntime, resolveVisibleCandidates, selectVisibleTarget } from '../dist/service/visible-browser-session.js';
 import { enforceVisibleBrowserTools, requiresVisibleBrowser } from '../dist/service/visible-browser-tools.js';
 const facts = { cdp:true,target:true,process:true,gui:true,window:true,headless:false,sameUser:true,sameDisplay:true,sameWindow:true,locked:false,sessionStateKnown:true,ambiguous:false };
 for (const [patch, reason] of [
@@ -115,6 +115,30 @@ try {
  const stale=await inspectVisibleTarget({port,targetId:'fixture-target',expected:evidence});
  assert.equal(stale.reason,'BROWSER_TARGET_STALE');
 } finally {cdp.close();await once(cdp,'close');}
+const fetchBeforeDiscovery = globalThis.fetch;
+const timeoutBeforeDiscovery = globalThis.setTimeout;
+try {
+ let probes = 0;
+ globalThis.fetch = async () => { probes++; throw new Error('fixture endpoint down'); };
+ const unavailable = await selectVisibleTarget([12001,12002,12001], undefined, 'discovery-fixture', true);
+ assert.equal(probes,2,'Duplicate ports and failed inventories must not be probed twice');
+ assert.deepEqual(unavailable.discovery_diagnostic.candidates.map(candidate => candidate.reason), ['SESSION_UNAVAILABLE','SESSION_UNAVAILABLE']);
+ assert.equal(unavailable.reason,'SESSION_UNAVAILABLE');
+
+ globalThis.setTimeout = (callback, delay, ...args) => timeoutBeforeDiscovery(callback, delay === 20000 ? 10 : delay, ...args);
+ globalThis.fetch = async (_url, {signal}) => new Promise((_, reject) => {
+  signal.addEventListener('abort', () => reject(signal.reason), {once:true});
+ });
+ const expired = await selectVisibleTarget([12001,12002], undefined, 'discovery-deadline', true);
+ assert.equal(expired.reason,'VISIBLE_DISCOVERY_TIMEOUT');
+ assert.equal(expired.status,'WEB_VISIBLE_DISCOVERY_TIMEOUT');
+ assert.equal(expired.ok,false);
+ assert.equal(expired.user_interaction_ready,false);
+ assert.deepEqual(expired.discovery_diagnostic.candidates.map(candidate => candidate.reason), ['VISIBLE_DISCOVERY_TIMEOUT']);
+} finally {
+ globalThis.fetch = fetchBeforeDiscovery;
+ globalThis.setTimeout = timeoutBeforeDiscovery;
+}
 for (const test of ['windows-native-session-regression.mjs','windows-cdp-readiness-regression.mjs','windows-foreground-regression.mjs','windows-passive-status-regression.mjs']) {
  const run=spawnSync(process.execPath,[`tool/${test}`],{cwd:process.cwd(),encoding:'utf8',timeout:20000});
  assert.equal(run.status,0,`${test} failed:\\n${run.stdout}\\n${run.stderr}`);

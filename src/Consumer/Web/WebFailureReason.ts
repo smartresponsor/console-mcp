@@ -25,6 +25,7 @@ const REASONS: Readonly<Record<string, { code: string; actor: WebRecoveryActor; 
   VISIBILITY_UNKNOWN: { code: "WEB_VISIBILITY_PROOF_UNDETERMINED", actor: "browser_supervisor", action: "INSPECT_NATIVE_WINDOW_EVIDENCE" },
   AMBIGUOUS_VISIBLE_SESSIONS: { code: "WEB_TARGET_SELECTION_AMBIGUOUS", actor: "console_mcp", action: "BIND_EXACT_TARGET" },
   VISIBLE_DISCOVERY_CHANGED: { code: "WEB_VISIBLE_DISCOVERY_CHANGED", actor: "console_mcp", action: "REINSPECT_EXACT_TARGET" },
+  VISIBLE_DISCOVERY_TIMEOUT: { code: "WEB_VISIBLE_DISCOVERY_TIMEOUT", actor: "console_mcp", action: "REINSPECT_EXACT_TARGET" },
   VISIBLE_SESSION_BUSY: { code: "WEB_SESSION_LEASE_BUSY", actor: "console_mcp", action: "WAIT_FOR_LEASE_RELEASE" },
   BROWSER_TARGET_STALE: { code: "WEB_BROWSER_TARGET_STALE", actor: "console_mcp", action: "REINSPECT_EXACT_TARGET" },
   TARGET_BELONGS_TO_ANOTHER_SESSION: { code: "WEB_BROWSER_PROFILE_MISMATCH", actor: "browser_supervisor", action: "VERIFY_BROWSER_PROFILE_OWNERSHIP" },
