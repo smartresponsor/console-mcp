@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 """Atomic root-owned broker policy CAS using no-follow dirfd operations."""
+import errno
 import fcntl
 import copy
 import hashlib
@@ -19,6 +20,15 @@ class PolicyConflict(RuntimeError):
 
 def generation(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
+
+
+def _require_no_acl(fd):
+    for name in ('system.posix_acl_access','system.posix_acl_default'):
+        try:os.getxattr(fd,name)
+        except OSError as error:
+            if error.errno!=errno.ENODATA:
+                raise RuntimeError('RELEASE_POLICY_ACL_UNVERIFIED') from error
+        else:raise RuntimeError('RELEASE_POLICY_EXTENDED_ACL')
 
 
 def _trusted_directory_stat(metadata: os.stat_result, trusted_uid: int = 0) -> bool:
@@ -48,6 +58,7 @@ def _open_directory_chain(path: Path, trusted_uid: int = 0) -> int:
     try:
         if not _trusted_directory_stat(os.fstat(fd), trusted_uid):
             raise RuntimeError("RELEASE_POLICY_UNTRUSTED_DIRECTORY:/")
+        _require_no_acl(fd)
         for component in path.parts[1:]:
             if component in ("", "."):
                 continue
@@ -55,6 +66,7 @@ def _open_directory_chain(path: Path, trusted_uid: int = 0) -> int:
             try:
                 if not _trusted_directory_stat(os.fstat(child), trusted_uid):
                     raise RuntimeError(f"RELEASE_POLICY_UNTRUSTED_DIRECTORY:{component}")
+                _require_no_acl(child)
             except BaseException:
                 os.close(child)
                 raise
@@ -79,6 +91,9 @@ def _open_regular_at(directory_fd: int, name: str, flags: int, trusted_uid: int 
             or metadata.st_mode & 0o077 or metadata.st_nlink != 1):
         os.close(fd)
         raise RuntimeError("RELEASE_POLICY_UNTRUSTED_PATH")
+    try:_require_no_acl(fd)
+    except BaseException:
+        os.close(fd);raise
     return fd
 
 
@@ -222,7 +237,9 @@ def _replace_if_generation(path: Path, lock_path: Path, expected_generation: str
             if (not stat.S_ISREG(lock_metadata.st_mode) or lock_metadata.st_uid != trusted_uid
                     or lock_metadata.st_mode & 0o077):
                 raise RuntimeError("RELEASE_POLICY_UNTRUSTED_PATH")
+            _require_no_acl(lock_fd)
             fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            _require_no_acl(lock_fd)
             fixed_now=now
             now = time.time() if now is None else now
             if not math.isfinite(now + lease_seconds):
@@ -301,6 +318,8 @@ def _replace_if_generation(path: Path, lock_path: Path, expected_generation: str
                     'action':lifecycle,'owner':owner,'previousGeneration':expected_generation,
                     'transitionId':secrets.token_hex(16),'attestationSha256':binding_pin}
             encoded = (json.dumps(updated, indent=2, sort_keys=True, allow_nan=False) + "\n").encode()
+            _require_no_acl(directory_fd)
+            _require_no_acl(lock_fd)
             _write_atomic_at(directory_fd, policy_name, encoded)
             receipt={"generation": generation(encoded), "owner": owner,
                      "expiresAt": expiry}

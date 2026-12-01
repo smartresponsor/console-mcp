@@ -569,5 +569,16 @@ class OwnerLifecycleTest(unittest.TestCase):
         self.assertEqual(self.snapshot()['policy']['authorizedTransactionId'],tx)
         self.assertEqual(renewed['expiresAt'],175)
 
+    def test_acl_custody_fails_closed(self):
+        import errno
+        before=self.policy.read_bytes()
+        with patch.object(cas.os,'getxattr',return_value=b'extended ACL'):
+            with self.assertRaisesRegex(RuntimeError,'EXTENDED_ACL'):
+                self.transition('acquire',desired=self.desired)
+        with patch.object(cas.os,'getxattr',side_effect=OSError(errno.EACCES,'unverified')):
+            with self.assertRaisesRegex(RuntimeError,'ACL_UNVERIFIED'):
+                self.transition('acquire',desired=self.desired)
+        self.assertEqual(self.policy.read_bytes(),before)
+
 if __name__ == "__main__":
     unittest.main()

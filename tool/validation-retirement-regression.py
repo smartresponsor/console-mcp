@@ -268,4 +268,40 @@ class ManagedValidateProvision(unittest.TestCase):
         self.assertNotEqual(result.returncode,0)
         self.assertIn('OWNER_PROVISION_INSTALLED_ROOT_REQUIRED',result.stderr)
 
+class ProvisionOperatorCustody(unittest.TestCase):
+    def test_exact_bytes_and_alias_denials(self):
+        import os
+        module=runpy.run_path(str(D/'release-owner-provision.py'))
+        read=module['read_pinned'];load=module['load_verified']
+        with tempfile.TemporaryDirectory(dir='/tmp') as temp:
+            root=pathlib.Path(temp);path=root/'release-broker.py'
+            raw=b'VALUE=42\n';path.write_bytes(raw);path.chmod(0o600)
+            digest=hashlib.sha256(raw).hexdigest()
+            fd=os.open(root,os.O_DIRECTORY|os.O_RDONLY)
+            try:
+                self.assertEqual(read(fd,path.name,digest,trusted_uid=os.geteuid()),raw)
+                self.assertEqual(load(path.name,raw).VALUE,42)
+                with self.assertRaisesRegex(RuntimeError,'PIN_MISMATCH'):
+                    read(fd,path.name,'f'*64,trusted_uid=os.geteuid())
+                with self.assertRaisesRegex(ValueError,'PIN_INVALID'):
+                    read(fd,'arbitrary.py',digest,trusted_uid=os.geteuid())
+                alias=root/'alias';os.link(path,alias)
+                with self.assertRaisesRegex(RuntimeError,'CUSTODY'):
+                    read(fd,path.name,digest,trusted_uid=os.geteuid())
+                alias.unlink();path.chmod(0o666)
+                with self.assertRaisesRegex(RuntimeError,'CUSTODY'):
+                    read(fd,path.name,digest,trusted_uid=os.geteuid())
+                path.chmod(0o600);path.rename(alias);path.symlink_to(alias)
+                with self.assertRaises(OSError):
+                    read(fd,path.name,digest,trusted_uid=os.geteuid())
+            finally:os.close(fd)
+    def test_both_pins_before_module_execution(self):
+        import ast
+        tree=ast.parse((D/'release-owner-provision.py').read_text())
+        main=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='main')
+        reads=sorted(n.lineno for n in ast.walk(main) if isinstance(n,ast.Call) and isinstance(n.func,ast.Name) and n.func.id=='read_pinned')
+        loads=sorted(n.lineno for n in ast.walk(main) if isinstance(n,ast.Call) and isinstance(n.func,ast.Name) and n.func.id=='load_verified')
+        self.assertEqual(len(reads),2);self.assertEqual(len(loads),2)
+        self.assertLess(max(reads),min(loads))
+
 if __name__=='__main__':unittest.main(verbosity=2)

@@ -37,20 +37,23 @@ def open_base():
     except BaseException:
         os.close(fd);raise
 
-def load_pinned(fd,name,expected):
+def read_pinned(fd,name,expected,*,trusted_uid=0):
     if name not in ('release-broker.py','release-policy-cas.py') or not re.fullmatch('[a-f0-9]{64}',expected):
         raise ValueError('OWNER_PROVISION_OPERATOR_PIN_INVALID')
     def stamp(s):return (s.st_dev,s.st_ino,s.st_mode,s.st_uid,s.st_nlink,s.st_size,s.st_mtime_ns,s.st_ctime_ns)
     member=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC,dir_fd=fd)
     with os.fdopen(member,'rb') as stream:
         s=os.fstat(stream.fileno())
-        if not stat.S_ISREG(s.st_mode) or s.st_uid!=0 or s.st_mode&0o022 or s.st_nlink!=1 or s.st_size>1024*1024:
+        if not stat.S_ISREG(s.st_mode) or s.st_uid!=trusted_uid or s.st_mode&0o022 or s.st_nlink!=1 or s.st_size>1024*1024:
             raise RuntimeError('OWNER_PROVISION_OPERATOR_CUSTODY')
         no_acl(stream.fileno())
         raw=stream.read(s.st_size+1)
         if len(raw)!=s.st_size or stamp(s)!=stamp(os.fstat(stream.fileno())) or stamp(s)!=stamp(os.stat(name,dir_fd=fd,follow_symlinks=False)):
             raise RuntimeError('OWNER_PROVISION_OPERATOR_DRIFT')
         if hashlib.sha256(raw).hexdigest()!=expected:raise RuntimeError('OWNER_PROVISION_OPERATOR_PIN_MISMATCH')
+    return raw
+
+def load_verified(name,raw):
     module=types.ModuleType('owner_provision_'+name.replace('-','_').replace('.py',''))
     module.__file__=str(BASE/name)
     exec(compile(raw,module.__file__,'exec'),module.__dict__)
@@ -93,8 +96,10 @@ def main():
         s=os.stat('release-owner-provision.py',dir_fd=fd,follow_symlinks=False)
         if not stat.S_ISREG(s.st_mode) or s.st_uid!=0 or s.st_nlink!=1 or s.st_mode&0o022:
             raise RuntimeError('OWNER_PROVISION_SELF_CUSTODY')
-        broker=load_pinned(fd,'release-broker.py',args.broker_sha256)
-        cas=load_pinned(fd,'release-policy-cas.py',args.cas_sha256)
+        broker_raw=read_pinned(fd,'release-broker.py',args.broker_sha256)
+        cas_raw=read_pinned(fd,'release-policy-cas.py',args.cas_sha256)
+        broker=load_verified('release-broker.py',broker_raw)
+        cas=load_verified('release-policy-cas.py',cas_raw)
         if args.action=='inspect-validate':
             result=inspect_validate(cas,broker,args.generation,args.owner,args.transaction)
         else:
