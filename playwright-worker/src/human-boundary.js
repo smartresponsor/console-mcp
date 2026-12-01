@@ -80,7 +80,7 @@ export function classifyHumanBoundary({
 
   const normalizedConsent = String(consentText || '');
   const consentContext = /\b(cookies?|privacy preferences?|tracking consent|consent preferences?)\b/i.test(normalizedConsent);
-  const consentAction = /\b(accept|agree|allow|reject|manage preferences?|save preferences?)\b/i.test(normalizedConsent);
+  const consentAction = /\b(accept|agree|allow|reject|decline|manage preferences?|save preferences?|(?:only necessary|necessary cookies only|essential cookies only))\b/i.test(normalizedConsent);
   if (consentContext && consentAction) {
     return {
       type: 'consent_required',
