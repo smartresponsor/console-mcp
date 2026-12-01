@@ -39,10 +39,12 @@ $script:BrowserFixture = $null
 
 $script:LoopRunning = $true
 $script:TransportOk = $true
+$script:HeartbeatStatus = 'HEARTBEAT_FRESH'
+$script:PortOpen = $true
 function Get-WatchdogLoopProcessState { [pscustomobject]@{ running = $script:LoopRunning; pid = 4242; pid_file = 'stub'; stale_pid_file = $false } }
-function Get-WatchdogLoopHeartbeatState { param($Loop) [pscustomobject]@{ ok = $true; status = 'HEARTBEAT_FRESH' } }
+function Get-WatchdogLoopHeartbeatState { param($Loop) [pscustomobject]@{ ok = ($script:HeartbeatStatus -eq 'HEARTBEAT_FRESH'); status = $script:HeartbeatStatus } }
 function Get-BrowserStackHealthReport { return $script:BrowserFixture }
-function Get-ManagedProcessState { param($Spec) [pscustomobject]@{ running = $true; port_open = $true; port_conflict = $false } }
+function Get-ManagedProcessState { param($Spec) [pscustomobject]@{ running = $true; port_open = $script:PortOpen; port_conflict = $false } }
 function Get-ChatgptSpec { [pscustomobject]@{ Name = 'stub-chatgpt' } }
 function Invoke-ChatgptSmoke { param($Origin, $Label, [switch]$Quiet) [pscustomobject]@{ ok = $true; metadata_ok = $script:TransportOk; mcp_unauthorized = $script:TransportOk; mcp_status = 401 } }
 function Get-WatchdogLaunchFailureClassification { param($Loop, $Heartbeat, $Browser, $Oauth) [pscustomobject]@{ reason = 'STUB_CLASSIFICATION'; detail = $null; next_action = 'stub' } }
@@ -103,6 +105,35 @@ try {
     $script:BrowserFixture = New-BrowserFixture
     $env:CONSOLE_MCP_HEALTH_PROFILE = 'interactive'
     Assert-Equal 'HEALTHY' (Get-SystemReadyState).operational_health.status 'Healthy interactive profile'
+    $healthy = (Get-SystemReadyState).operational_health
+    Assert-Equal 'local_metadata_and_authentication_challenge' $healthy.transport_evidence_scope 'Scope is not authenticated tool proof'
+    Assert-True (-not $healthy.authenticated_tool_invocation_verified) 'No authenticated invocation inferred'
+    Assert-True (-not $healthy.remote_tunnel_verified) 'No remote tunnel inferred'
+    Assert-True ($healthy.required_capabilities -contains 'native_browser') 'Interactive profile requires native browser'
+    $script:BrowserFixture = New-BrowserFixture -CdpOk $false -VisibleWindow $true
+    $badCdp = (Get-SystemReadyState).operational_health
+    Assert-Equal 'DEGRADED' $badCdp.status 'Visible window cannot establish working CDP'
+    Assert-Equal $false $badCdp.native_browser_available 'Native capability requires automation'
+    $script:BrowserFixture = New-BrowserFixture -ChatgptTargetCount 0
+    Assert-Equal 'DEGRADED' (Get-SystemReadyState).operational_health.status 'Missing target is degraded'
+    $script:BrowserFixture = New-BrowserFixture
+    $script:BrowserFixture.target_inventory.ok = $false
+    $script:BrowserFixture.target_inventory.chatgpt_target_count = $null
+    $unknownBrowser = (Get-SystemReadyState).operational_health
+    Assert-Equal 'UNKNOWN' $unknownBrowser.status 'Unobserved target inventory is unknown'
+    Assert-True ($null -eq $unknownBrowser.native_browser_available) 'Do not coerce unknown browser to false'
+    $script:BrowserFixture = New-BrowserFixture
+    $script:HeartbeatStatus = 'HEARTBEAT_NEVER_OBSERVED'
+    Assert-Equal 'UNKNOWN' (Get-SystemReadyState).operational_health.status 'Unobserved heartbeat is unknown'
+    $script:HeartbeatStatus = 'HEARTBEAT_STALE'
+    Assert-Equal 'DEGRADED' (Get-SystemReadyState).operational_health.status 'Stale heartbeat is degraded'
+    $script:HeartbeatStatus = 'HEARTBEAT_FRESH'
+    $script:TransportOk = $null
+    Assert-Equal 'UNKNOWN' (Get-SystemReadyState).operational_health.status 'Missing transport evidence is unknown'
+    $script:TransportOk = $true
+    $script:PortOpen = $false
+    Assert-Equal 'FAILED' (Get-SystemReadyState).operational_health.status 'Observed closed transport port is failed'
+    $script:PortOpen = $true
     $script:LoopRunning = $false
     $degraded = (Get-SystemReadyState).operational_health
     Assert-Equal 'DEGRADED' $degraded.status 'Interactive recovery failure'

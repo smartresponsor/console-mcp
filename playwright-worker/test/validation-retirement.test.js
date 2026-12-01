@@ -5,6 +5,14 @@ import {fileURLToPath} from 'node:url';
 import {mkdtempSync,mkdirSync,writeFileSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 
+test('operational health preserves observed failures, unknowns and browser boundaries', {timeout:30000}, () => {
+  const script=fileURLToPath(new URL('../../tool/system-ready-browser-visible-regression.ps1',import.meta.url));
+  const run=spawnSync('pwsh',['-NoProfile','-File',script],{encoding:'utf8',timeout:25000});
+  assert.equal(run.status,0,run.error?.message||run.stderr||run.stdout);
+  assert.match(run.stdout,/SYSTEM_READY_BROWSER_VISIBLE_REGRESSION_GREEN/);
+  console.log(run.stdout.trim());
+});
+
 test('security scanner refuses false-green history receipts', {skip:process.platform!=='linux',timeout:30000}, () => {
   const root=mkdtempSync('/tmp/security-scan-fixture-');
   const bin=join(root,'bin'),repo=join(root,'repo');mkdirSync(bin);mkdirSync(repo);
