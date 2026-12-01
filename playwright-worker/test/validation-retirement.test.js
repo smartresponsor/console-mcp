@@ -14,7 +14,7 @@ test('security scanner refuses false-green history receipts', {skip:process.plat
     assert.equal(git(['-c','user.name=Fixture','-c','user.email=fixture@example.invalid','-c','commit.gpgsign=false','-c','core.hooksPath=/dev/null','commit','--allow-empty','-qm','fixture']).status,0);
     // Fake scanner process outputs, real disposable Git preflight; no secrets.
     writeFileSync(join(bin,'gitleaks'),'#!/bin/sh\nprintf "%s\\n" "$FIXTURE_SCAN_OUTPUT"\nexit "$FIXTURE_SCAN_EXIT"\n',{mode:0o700});
-    writeFileSync(join(bin,'semgrep'),'#!/bin/sh\nexit 0\n',{mode:0o700});
+    writeFileSync(join(bin,'semgrep'),'#!/bin/sh\nprintf "%s\\n" "$FIXTURE_SEMGREP_OUTPUT"\nexit "$FIXTURE_SEMGREP_EXIT"\n',{mode:0o700});
     const script=fileURLToPath(new URL('../../tool/security-scan.ps1',import.meta.url));
     for(const [output,exit,status,expected] of [
       ['INF 1 commits scanned',0,'GITLEAKS_PASS',0],
@@ -23,13 +23,58 @@ test('security scanner refuses false-green history receipts', {skip:process.plat
       ['INF 1 commits scanned',1,'GITLEAKS_FAILED',1],
     ]){
       const run=spawnSync('pwsh',['-NoProfile','-File',script,'-Repository',repo],{encoding:'utf8',timeout:6000,
-        env:{...process.env,PATH:bin+':'+process.env.PATH,FIXTURE_SCAN_OUTPUT:output,FIXTURE_SCAN_EXIT:String(exit)}});
+        env:{...process.env,PATH:bin+':'+process.env.PATH,FIXTURE_SCAN_OUTPUT:output,FIXTURE_SCAN_EXIT:String(exit),FIXTURE_SEMGREP_OUTPUT:JSON.stringify({results:[],errors:[],paths:{scanned:['fixture']}}),FIXTURE_SEMGREP_EXIT:'0'}});
       assert.equal(run.status,expected,run.error?.message||run.stderr||run.stdout);
       const result=JSON.parse(run.stdout);
       assert.equal(result.gitleaks.status,status);assert.equal(result.ok,expected===0);
     }
+    const finding={check_id:'fixture.rule',path:'fixture.py',start:{line:7},extra:{severity:'ERROR'}};
+    for(const [report,observed,count,errors,expected] of [
+      ['not json',false,0,0,1],
+      [JSON.stringify({results:[],errors:[],paths:{scanned:[]}}),false,0,0,1],
+      [JSON.stringify({results:[finding],errors:[],paths:{scanned:['fixture.py']}}),true,1,0,1],
+      [JSON.stringify({results:[],errors:[{type:'ParseError'}],paths:{scanned:['fixture.py']}}),true,0,1,1],
+    ]){
+      const run=spawnSync('pwsh',['-NoProfile','-File',script,'-Repository',repo],{encoding:'utf8',timeout:6000,
+        env:{...process.env,PATH:bin+':'+process.env.PATH,FIXTURE_SCAN_OUTPUT:'INF 1 commits scanned',FIXTURE_SCAN_EXIT:'0',FIXTURE_SEMGREP_OUTPUT:report,FIXTURE_SEMGREP_EXIT:'0'}});
+      assert.equal(run.status,expected,run.error?.message||run.stderr||run.stdout);
+      const result=JSON.parse(run.stdout);
+      assert.equal(result.semgrep.observed,observed);
+      assert.equal(result.semgrep.finding_count,count);
+      assert.equal(result.semgrep.error_count,errors);
+      assert.equal(result.ok,false);
+      if(count)assert.equal(result.semgrep.findings[0].rule,'fixture.rule');
+    }
     console.log('SECURITY_SCAN_HISTORY_WITNESS_PASS');
+    console.log('SECURITY_SCAN_STRUCTURED_EVIDENCE_PASS');
   } finally {rmSync(root,{recursive:true,force:true});}
+});
+
+test('operator DOM diagnostic rejects unbound CDP sockets before connecting', {timeout:30000}, () => {
+  const script=new URL('../../tool/m5-dom-selector-readonly.mjs',import.meta.url).href;
+  const target='a'.repeat(32),chat='12345678-1234-1234-1234-123456789abc';
+  const good={id:target,url:'https://chatgpt.com/c/'+chat,webSocketDebuggerUrl:'ws://127.0.0.1:9224/devtools/page/'+target};
+  for(const [entries,reason] of [
+    [[{...good,webSocketDebuggerUrl:'ws://example.invalid/devtools/page/'+target}],'CDP_TARGET_SOCKET_MISMATCH'],
+    [[{...good,webSocketDebuggerUrl:'ws://127.0.0.1:9224/devtools/page/'+'b'.repeat(32)}],'CDP_TARGET_SOCKET_MISMATCH'],
+    [[{...good,url:'https://example.invalid/c/'+chat}],'TARGET_CHAT_BINDING_MISMATCH'],
+    [[good,good],'TARGET_CHAT_BINDING_MISMATCH'],
+    [[good],'FIXTURE_BOUND_SOCKET'],
+  ]){
+    const code=`
+      import assert from 'node:assert/strict';
+      process.argv=['node','fixture',${JSON.stringify(target)},${JSON.stringify(chat)}];
+      globalThis.fetch=async(url,options)=>{
+        assert.equal(url,'http://127.0.0.1:9224/json/list');assert.equal(options.redirect,'error');
+        return {ok:true,json:async()=>${JSON.stringify(entries)}};
+      };
+      globalThis.WebSocket=class { constructor(url) { assert.equal(url,${JSON.stringify(good.webSocketDebuggerUrl)});throw Error('FIXTURE_BOUND_SOCKET'); } };
+      await assert.rejects(import(${JSON.stringify(script)}),new RegExp(${JSON.stringify(reason)}));
+    `;
+    const run=spawnSync(process.execPath,['--input-type=module','-e',code],{encoding:'utf8',timeout:5000});
+    assert.equal(run.status,0,run.error?.message||run.stderr||run.stdout);
+  }
+  console.log('CDP_DIAGNOSTIC_SOCKET_BINDING_PASS');
 });
 
 test('engine log initialization preserves custody even with group-writable umask', {skip:process.platform!=='linux',timeout:30000}, () => {

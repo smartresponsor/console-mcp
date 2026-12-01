@@ -36,14 +36,36 @@ try {
         status = if (-not $gitPreflight) { 'GIT_HISTORY_UNAVAILABLE' } elseif ($scanError -or (-not $NoHistory -and -not $historyObserved)) { 'GITLEAKS_SCAN_UNPROVEN' } elseif ($gitleaksExit -ne 0) { 'GITLEAKS_FAILED' } else { 'GITLEAKS_PASS' }
         output = (($gitleaksOutput | Select-Object -Last 80) -join "`n")
     }
-    $semgrepOutput = & $semgrep.Source scan --config p/security-audit --metrics=off --error --exclude .git --exclude .venv --exclude vendor --exclude node_modules --exclude var --exclude dist --exclude build --exclude tmp . 2>&1
+    # Report compact rule/location evidence, not source snippets or a truncated
+    # human-readable tail. Malformed or incomplete scan evidence is a failure.
+    $semgrepOutput = & $semgrep.Source scan --json --config p/security-audit --metrics=off --error --exclude .git --exclude .venv --exclude vendor --exclude node_modules --exclude var --exclude dist --exclude build --exclude tmp . 2>&1
     $semgrepExit = $LASTEXITCODE
-    $result.semgrep = [ordered]@{
-        ok = ($semgrepExit -eq 0)
-        exit_code = $semgrepExit
-        output = (($semgrepOutput | Select-Object -Last 120) -join "`n")
+    $report = $null
+    try {
+        $report = (($semgrepOutput | Where-Object { $_ -is [string] }) -join "`n") | ConvertFrom-Json -Depth 100 -ErrorAction Stop
+    } catch { }
+    $observed = ($null -ne $report -and $null -ne $report.results -and $null -ne $report.errors -and $null -ne $report.paths -and @($report.paths.scanned).Count -gt 0)
+    $findings = @()
+    $errorCount = 0
+    if ($observed) {
+        $findings = @($report.results | ForEach-Object {
+            [ordered]@{ rule = $_.check_id; path = $_.path; line = $_.start.line; severity = $_.extra.severity }
+        })
+        $errorCount = @($report.errors).Count
     }
-    $result.ok = ($gitleaksOk -and $semgrepExit -eq 0)
+    $semgrepOk = ($semgrepExit -eq 0 -and $observed -and $errorCount -eq 0 -and $findings.Count -eq 0)
+    $result.semgrep = [ordered]@{
+        ok = $semgrepOk
+        exit_code = $semgrepExit
+        observed = $observed
+        scanned_count = if ($observed) { @($report.paths.scanned).Count } else { 0 }
+        error_count = $errorCount
+        errors = if ($observed) { @($report.errors | Select-Object -First 20 | ForEach-Object { [ordered]@{ type = $_.type; code = $_.code; level = $_.level; path = $_.path } }) } else { @() }
+        finding_count = $findings.Count
+        findings_truncated = ($findings.Count -gt 200)
+        findings = @($findings | Select-Object -First 200)
+    }
+    $result.ok = ($gitleaksOk -and $semgrepOk)
 } finally { Pop-Location }
-$result | ConvertTo-Json -Depth 6
+$result | ConvertTo-Json -Depth 8 -Compress
 if (-not $result.ok) { exit 1 }
