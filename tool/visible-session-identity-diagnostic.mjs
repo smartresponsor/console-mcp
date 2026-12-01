@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readdir,readFile,stat } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { enforceVisibleBrowserTools } from '../dist/service/visible-browser-tools.js';
-import { visibleCdpCommand } from '../dist/service/visible-browser-session.js';
+import { readLocalCdpJson, visibleCdpCommand } from '../dist/service/visible-browser-session.js';
 import { runWithMcpRequestContext } from '../dist/Infrastructure/Diagnostics/RequestContext.js';
 const targetId=process.argv[2];
 if(!/^[A-Fa-f0-9]{32}$/.test(targetId??'')) throw new Error('Exact target ID required');
@@ -29,7 +29,7 @@ for(const name of (await readdir(directory)).filter(n=>/\.(json|ndjson)$/.test(n
  if(name.endsWith('.ndjson'))for(const line of raw.split('\n').slice(-300)){try{collect(JSON.parse(line))}catch{}}
  else {try{collect(JSON.parse(raw))}catch{}}
 }
-const inventory=async()=>((await(await fetch('http://127.0.0.1:9224/json/list')).json()).map(t=>t.id).sort());
+const inventory=async()=>((await readLocalCdpJson(9224,'/json/list')).map(t=>t.id).sort());
 const before=await inventory();
 async function call(name,input) {
  const handlers=new Map();
@@ -37,7 +37,7 @@ async function call(name,input) {
  // Staged native guard acceptance: read-only CDP observations, not worker authorization.
  server.registerTool(name,{},async args=>{
   if(name!=='write.web.browser.bind') {
-   const pages=await(await fetch('http://127.0.0.1:9224/json/list')).json();
+   const pages=await readLocalCdpJson(9224,'/json/list');
    const page=pages.find(p=>p.id===args.targetId);
    assert.ok(page,'Guard must supply an existing exact target');
    const observed=await visibleCdpCommand(page.webSocketDebuggerUrl,'Runtime.evaluate',{

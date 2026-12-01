@@ -99,6 +99,12 @@ async function json(endpoint: string, route: string, signal?: AbortSignal): Prom
   if (!response.ok) throw new Error("CDP unavailable");
   return response.json();
 }
+export function readLocalCdpJson(port: number, route: "/json/list" | "/json/version"): Promise<unknown> {
+  if (!Number.isInteger(port) || port < 1024 || port > 65535 || !["/json/list", "/json/version"].includes(route)) {
+    return Promise.reject(new Error("Invalid local CDP endpoint"));
+  }
+  return json(`http://127.0.0.1:${port}`, route);
+}
 export async function visibleCdpCommand(url: string, method: string, params: Record<string, unknown> = {}, nativeFocus = false, signal?: AbortSignal): Promise<any> {
   signal?.throwIfAborted();
   const parsed = new URL(url);

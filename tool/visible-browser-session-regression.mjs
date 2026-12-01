@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { classifyVisibleSession, classifyCdpSession, inspectVisibleTarget, sameCdpRuntime, sameVisibleRuntime, resolveVisibleCandidates, selectVisibleTarget } from '../dist/service/visible-browser-session.js';
+import { classifyVisibleSession, classifyCdpSession, inspectVisibleTarget, sameCdpRuntime, sameVisibleRuntime, resolveVisibleCandidates, selectVisibleTarget, readLocalCdpJson } from '../dist/service/visible-browser-session.js';
 import { enforceVisibleBrowserTools, requiresVisibleBrowser } from '../dist/service/visible-browser-tools.js';
 const facts = { cdp:true,target:true,process:true,gui:true,window:true,headless:false,sameUser:true,sameDisplay:true,sameWindow:true,locked:false,sessionStateKnown:true,ambiguous:false };
 for (const [patch, reason] of [
@@ -115,6 +115,26 @@ try {
  const stale=await inspectVisibleTarget({port,targetId:'fixture-target',expected:evidence});
  assert.equal(stale.reason,'BROWSER_TARGET_STALE');
 } finally {cdp.close();await once(cdp,'close');}
+let redirected = false;
+const redirectFixture = createServer((req,res) => {
+ if (req.url === '/json/list') {
+  res.writeHead(302,{location:'/unexpected'});
+  res.end();
+ } else {
+  redirected = true;
+  res.end('[]');
+ }
+});
+redirectFixture.listen(0,'127.0.0.1');
+await once(redirectFixture,'listening');
+try {
+ await assert.rejects(readLocalCdpJson(redirectFixture.address().port,'/json/list'));
+ await assert.rejects(readLocalCdpJson(redirectFixture.address().port,'/unexpected'),/Invalid local CDP endpoint/);
+ assert.equal(redirected,false,'Local diagnostics must not follow redirects');
+} finally {
+ redirectFixture.close();
+ await once(redirectFixture,'close');
+}
 const fetchBeforeDiscovery = globalThis.fetch;
 const timeoutBeforeDiscovery = globalThis.setTimeout;
 try {
