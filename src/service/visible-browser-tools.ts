@@ -254,17 +254,47 @@ export function enforceVisibleBrowserTools(server: McpServer, probes = { select:
           if (pins.length > 1) return blocked({ ok: false, status: "WEB_TARGET_SELECTION_AMBIGUOUS", reason: "AMBIGUOUS_VISIBLE_SESSIONS",
             evidence: pins[0], resolution_candidates: pins.map(evidence => ({ reason: "BOUND_SESSION", evidence })), states: [], correlationId, page_authentication_observation: "NOT_CHECKED", visibility_verified: false, user_interaction_ready: false });
           const pin = pins[0];
+          const pinnedLease = pin?.browserInstance ? `${pin.endpoint}:${pin.browserInstance}` : null;
+          let pinReserved = false;
+          let pinnedProcessLease: ProcessLease | undefined;
           const inspected: VisibleSessionResult[] = [];
           if (pin) {
-            const candidate = await probes.inspect({ port: Number(new URL(pin.endpoint).port), targetId: pin.targetId ?? undefined, expected: pin, correlationId, background, capability });
-            // Keep the exact window identity as well as the process/instance pin. A tab moved
-            // to another native window needs an explicit rebind, never an implicit redirect.
-            if (candidate.ok && (!sameVisibleRuntime(pin, candidate.evidence) || candidate.evidence.targetId !== pin.targetId ||
-                (candidate.evidence.cdpWindowId !== pin.cdpWindowId || (!cdpOnly && !background && candidate.evidence.windowId !== pin.windowId)))) {
-              return blocked({ ...candidate, ok: false, status: "WEB_VISIBLE_TARGET_IDENTITY_CHANGED", reason: "VISIBLE_TARGET_IDENTITY_CHANGED", visibility_verified: false, user_interaction_ready: false });
+            const denyPin = (reason: string) => blocked({
+              ok: false, status: resolveWebFailureReason({ reason }).reasonCode, reason, states: [], evidence: pin,
+              correlationId, page_authentication_observation: "NOT_CHECKED", visibility_verified: false, user_interaction_ready: false,
+            });
+            if (!pinnedLease) return denyPin("CROSS_PROCESS_LEASE_UNAVAILABLE");
+            if (visibleOperations.has(pinnedLease)) return denyPin("VISIBLE_SESSION_BUSY");
+            visibleOperations.add(pinnedLease);
+            visibleOperationOwners.set(pinnedLease, { correlationId, tool: name, acquiredAt: Date.now() });
+            pinReserved = true;
+            let verifiedPin = false;
+            try {
+              if (osLeasesRequired() && process.platform === "linux" && !workerOwnsLease(name, pin.endpoint)) {
+                pinnedProcessLease = await acquireVisibleProcessLease(instanceKey(pin.endpoint, pin.browserInstance), "browser", null);
+                if (!pinnedProcessLease.ok) return denyPin(pinnedProcessLease.reason);
+                if (!pinnedProcessLease.isHeld()) return denyPin("CROSS_PROCESS_LEASE_UNAVAILABLE");
+              }
+              const signal = AbortSignal.timeout(20000);
+              const candidate = await probes.inspect({ port: Number(new URL(pin.endpoint).port), targetId: pin.targetId ?? undefined,
+                expected: pin, correlationId, background, capability, signal });
+              if (signal.aborted) return denyPin("VISIBLE_DISCOVERY_TIMEOUT");
+              if (pinnedProcessLease?.ok && !pinnedProcessLease.isHeld()) return denyPin("CROSS_PROCESS_LEASE_UNAVAILABLE");
+              // Keep the exact window identity as well as the process/instance pin. A tab moved
+              // to another native window needs an explicit rebind, never an implicit redirect.
+              if (candidate.ok && (!sameVisibleRuntime(pin, candidate.evidence) || candidate.evidence.targetId !== pin.targetId ||
+                  (candidate.evidence.cdpWindowId !== pin.cdpWindowId || (!cdpOnly && !background && candidate.evidence.windowId !== pin.windowId)))) {
+                return blocked({ ...candidate, ok: false, status: "WEB_VISIBLE_TARGET_IDENTITY_CHANGED", reason: "VISIBLE_TARGET_IDENTITY_CHANGED", visibility_verified: false, user_interaction_ready: false });
+              }
+              if (!candidate.ok) return blocked(candidate);
+              inspected.push(candidate);
+              verifiedPin = true;
+            } finally {
+              if (!verifiedPin) {
+                try { if (pinnedProcessLease?.ok) await pinnedProcessLease.release(); }
+                finally { visibleOperationOwners.delete(pinnedLease); visibleOperations.delete(pinnedLease); }
+              }
             }
-            if (!candidate.ok) return blocked(candidate);
-            inspected.push(candidate);
           }
           for (const port of pin ? [] : candidates) {
             const candidate = await probes.select([port], targetId, correlationId, background, capability);
@@ -284,7 +314,7 @@ export function enforceVisibleBrowserTools(server: McpServer, probes = { select:
             return blocked({ ...before, ok: false, status: "WEB_VISIBLE_BINDING_CAPACITY", reason: "VISIBLE_BINDING_CAPACITY_REACHED", visibility_verified: false, user_interaction_ready: false });
           if (!before.ok) return blocked(before);
           const lease = `${before.evidence.endpoint}:${before.evidence.browserInstance}`;
-          if (visibleOperations.has(lease)) {
+          if (!pinReserved && visibleOperations.has(lease)) {
              const owner = visibleOperationOwners.get(lease);
              const denial = blocked({ ...before, ok: false, status: "WEB_SESSION_LEASE_BUSY", reason: "VISIBLE_SESSION_BUSY", visibility_verified: false, user_interaction_ready: false });
              const item = (denial as { content: { type: string; text: string }[] }).content[0];
@@ -294,12 +324,14 @@ export function enforceVisibleBrowserTools(server: McpServer, probes = { select:
              } : { holder_unknown: true } });
              return denial;
            }
-          visibleOperations.add(lease);
-          visibleOperationOwners.set(lease, { correlationId, tool: name, acquiredAt: Date.now() });
-          let processLease: ProcessLease | undefined;
+          if (!pinReserved) {
+            visibleOperations.add(lease);
+            visibleOperationOwners.set(lease, { correlationId, tool: name, acquiredAt: Date.now() });
+          }
+          let processLease = pinnedProcessLease;
           const leaseDenied = (reason: string) => blocked({ ...before, ok: false, status: "WEB_SESSION_LEASE_BUSY", reason, visibility_verified: false, user_interaction_ready: false });
           try {
-            if (osLeasesRequired() && process.platform === "linux" && !workerOwnsLease(name, before.evidence.endpoint)) {
+            if (!processLease && osLeasesRequired() && process.platform === "linux" && !workerOwnsLease(name, before.evidence.endpoint)) {
               if (!before.evidence.browserInstance) return leaseDenied("CROSS_PROCESS_LEASE_UNAVAILABLE");
               processLease = await acquireVisibleProcessLease(instanceKey(before.evidence.endpoint, before.evidence.browserInstance), "browser", null);
               if (!processLease.ok) return leaseDenied(processLease.reason);
