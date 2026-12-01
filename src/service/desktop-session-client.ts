@@ -1,3 +1,6 @@
+import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { fileURLToPath } from "node:url";
 
 export type DesktopAgentStatus = {
   ok: boolean;
@@ -7,34 +10,47 @@ export type DesktopAgentStatus = {
   userInteractionReady: false;
 };
 
-/**
- * Status-only IPC probe. Transport reachability never proves GUI visibility.
- * The system-service caller must have independently authorized socket access.
- */
-export async function inspectDesktopSessionAgent(uid: number, timeoutMs = 1000): Promise<DesktopAgentStatus> {
-  const unavailable = (status: string): DesktopAgentStatus => ({
-    ok: false, status, desktopEligible: false,
-    visibilityVerified: false, userInteractionReady: false,
-  });
-  if (!Number.isSafeInteger(uid) || uid <= 0 || uid > 2147483647) return unavailable("DESKTOP_AGENT_INVALID_UID");
-  if (!Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 3000) return unavailable("DESKTOP_AGENT_INVALID_TIMEOUT");
+export const desktopAgentTransportFailures = new Set([
+  "DESKTOP_AGENT_SOCKET_MISSING", "DESKTOP_AGENT_SOCKET_PERMISSION_DENIED", "DESKTOP_AGENT_CONNECTION_REFUSED",
+  "DESKTOP_AGENT_IPC_TIMEOUT", "DESKTOP_AGENT_IPC_FAILED", "DESKTOP_AGENT_INVALID_REPLY",
+  "DESKTOP_AGENT_PEER_MISMATCH", "DESKTOP_AGENT_CORRELATION_MISMATCH", "DESKTOP_AGENT_SUBPROCESS_FAILED",
+  "DESKTOP_AGENT_IDENTITY_MISMATCH",
+]);
 
+type DesktopAgentOperation = "status" | "verify" | "verify-background";
+
+export async function requestDesktopSessionAgent(operation: DesktopAgentOperation, timeoutMs: number, targetId?: string, requestId: string = randomUUID(), signal?: AbortSignal): Promise<Record<string, unknown>> {
+  const failure = (status: string) => ({ ok: false, status, requestId });
   try {
-    const { execFile } = await import("node:child_process");
-    const { fileURLToPath } = await import("node:url");
-    const { randomUUID } = await import("node:crypto");
-    if (uid !== 1000) return unavailable("DESKTOP_AGENT_INVALID_UID");
     const stdout = await new Promise<string>((resolve, reject) => {
       const child = execFile("/usr/bin/python3", [fileURLToPath(new URL("../../ops/ubuntu/script/desktop-agent-client.py", import.meta.url))],
-        { timeout: timeoutMs, maxBuffer: 65536 }, (error, output) => error ? reject(error) : resolve(output));
-      child.stdin?.end(JSON.stringify({ version: 1, operation: "status", requestId: randomUUID() }));
+        { timeout: timeoutMs, maxBuffer: 65536, signal }, (error, output) => {
+          if (error) reject(error);
+          else resolve(output);
+        });
+      child.stdin?.on("error", reject);
+      child.stdin?.end(JSON.stringify({ version: 1, operation, requestId, targetId, budgetMs: Math.min(15000, Math.max(100, timeoutMs - 100)) }));
     });
-    const body = JSON.parse(stdout);
-    const eligible = body.ok === true && body.status === "DESKTOP_SESSION_ELIGIBLE";
-    return { ok: eligible, status: body.status, desktopEligible: eligible, visibilityVerified: false, userInteractionReady: false };
-  } catch { return unavailable("DESKTOP_AGENT_UNAVAILABLE"); }
+    let body;
+    try { body = JSON.parse(stdout); } catch { return failure("DESKTOP_AGENT_INVALID_REPLY"); }
+    if (!body || typeof body !== "object" || Array.isArray(body) || typeof body.ok !== "boolean" || typeof body.status !== "string") {
+      return failure("DESKTOP_AGENT_INVALID_REPLY");
+    }
+    if (body.requestId !== requestId) return failure("DESKTOP_AGENT_CORRELATION_MISMATCH");
+    return body;
+  } catch (error) {
+    if (signal?.aborted || (error as { killed?: boolean }).killed) return failure("DESKTOP_AGENT_IPC_TIMEOUT");
+    return failure("DESKTOP_AGENT_SUBPROCESS_FAILED");
+  }
 }
 
+/** Status-only IPC never proves GUI visibility. */
+export async function inspectDesktopSessionAgent(uid: number, timeoutMs = 1000): Promise<DesktopAgentStatus> {
+  const body = uid !== 1000 ? {status: "DESKTOP_AGENT_INVALID_UID", ok: false} : !Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 3000 ? {status: "DESKTOP_AGENT_INVALID_TIMEOUT", ok: false} : await requestDesktopSessionAgent("status", timeoutMs);
+  const status = String(body.status);
+  const eligible = body.ok === true && status === "DESKTOP_SESSION_ELIGIBLE";
+  return { ok: eligible, status, desktopEligible: eligible, visibilityVerified: false, userInteractionReady: false };
+}
 type PassiveRequest={version:2;operation:"observe-passive";requestId:string;targetId:string;budgetMs:number};
 type PassiveTransport=(request:PassiveRequest,timeout:number)=>Promise<unknown>;
 function passiveDenied(reason:string){return {ok:false,status:"PASSIVE_NATIVE_OBSERVATION_UNAVAILABLE",reason,visibility_verified:false,user_interaction_ready:false,execution_authorized:false};}

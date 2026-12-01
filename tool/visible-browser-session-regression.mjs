@@ -159,6 +159,36 @@ try {
  globalThis.fetch = fetchBeforeDiscovery;
  globalThis.setTimeout = timeoutBeforeDiscovery;
 }
+if (process.platform === 'linux' && process.env.CONSOLE_MCP_DESKTOP_LOCAL !== '1') {
+ const originalFetch = globalThis.fetch;
+ const targetId = 'A'.repeat(32);
+ let listed = targetId;
+ try {
+  globalThis.fetch = async url => Response.json(url.endsWith('/json/list')
+   ? [{type:'page',id:listed}]
+   : {webSocketDebuggerUrl:'ws://127.0.0.1:9224/devtools/browser/fixture'});
+  for (const status of ['SOCKET_MISSING','SOCKET_PERMISSION_DENIED','CONNECTION_REFUSED','IPC_TIMEOUT',
+    'INVALID_REPLY','PEER_MISMATCH','CORRELATION_MISMATCH','SUBPROCESS_FAILED']) {
+   const reason = 'DESKTOP_AGENT_' + status;
+   const denied = await inspectVisibleTarget({port:9224,targetId}, async () => ({ok:false,status:reason}));
+   assert.equal(denied.reason,reason);
+   assert.equal(denied.status,'WEB_'+reason);
+   assert.equal(denied.cdp_observation,'AVAILABLE');
+   assert.equal(denied.cdp_ready,false);
+   assert.equal(denied.user_interaction_ready,false);
+  }
+  listed = 'B'.repeat(32);
+  const mismatch = await inspectVisibleTarget({port:9224,targetId}, async () => ({ok:true,status:'VISIBLE_TARGET_BOUND',evidence:{targetId:listed}}));
+  assert.equal(mismatch.reason,'DESKTOP_AGENT_IDENTITY_MISMATCH');
+  assert.equal(mismatch.cdp_observation,'TARGET_STALE');
+  globalThis.fetch = async () => { throw new Error('fixture CDP down'); };
+  const unavailable = await inspectVisibleTarget({port:9224,targetId}, async () => ({ok:false,status:'DESKTOP_AGENT_IPC_TIMEOUT'}));
+  assert.equal(unavailable.cdp_observation,'UNAVAILABLE');
+  assert.equal(unavailable.visibility_verified,false);
+ } finally {
+  globalThis.fetch = originalFetch;
+ }
+}
 for (const test of ['windows-native-session-regression.mjs','windows-cdp-readiness-regression.mjs','windows-foreground-regression.mjs','windows-passive-status-regression.mjs']) {
  const run=spawnSync(process.execPath,[`tool/${test}`],{cwd:process.cwd(),encoding:'utf8',timeout:20000});
  assert.equal(run.status,0,`${test} failed:\\n${run.stdout}\\n${run.stderr}`);

@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 
 import { resolveWebFailureReason } from "../Consumer/Web/WebFailureReason.js";
 import { proveWindowsWindow, type WindowsWindowProof } from "./windows-window-proof.js";
+import { desktopAgentTransportFailures, requestDesktopSessionAgent } from "./desktop-session-client.js";
 import { inspectIsolatedCdpSocket } from "./isolated-cdp-socket-proof.js";
 
 const exec = promisify(execFile);
@@ -24,6 +25,7 @@ export type VisibleSessionResult = {
   capability?: BrowserCapability; cdp_ready?: boolean; native_gui_ready?: boolean;
   ok: boolean; status: string; reason: string; states: string[]; evidence: VisibleSessionEvidence;
   correlationId: string; visibility_verified: boolean; user_interaction_ready: boolean;
+  cdp_observation?: "AVAILABLE" | "UNAVAILABLE" | "TARGET_STALE";
   resolution_candidates?: { reason: string; evidence: VisibleSessionEvidence }[];
   discovery_diagnostic?: { inspected_count: number; eligible_count: number; distinct_window_ids: (string | null)[]; distinct_cdp_window_ids: (number | null)[]; candidates: { target_id: string | null; endpoint: string; window_id: string | null; cdp_window_id: number | null; verified_at: string | null; accepted: boolean; reason: string }[] };
   page_authentication_observation: "LOGIN_UI_PRESENT" | "MFA_UI_PRESENT" | "CAPTCHA_UI_PRESENT" | "NOT_DETECTED" | "NOT_CHECKED";
@@ -252,7 +254,7 @@ async function windowsEvidence(port: number, e: VisibleSessionEvidence, f: Visib
   // HWND ambiguity is a native denial; listener/process ownership is shared.
   f.ambiguous = !cdpOnly && proof.reason === "AMBIGUOUS_VISIBLE_SESSIONS";
 }
-export async function inspectVisibleTarget(options: { port: number; targetId?: string; correlationId?: string; expected?: VisibleSessionEvidence; background?: boolean; capability?: BrowserCapability; passiveObservation?: boolean; signal?: AbortSignal }): Promise<VisibleSessionResult> {
+export async function inspectVisibleTarget(options: { port: number; targetId?: string; correlationId?: string; expected?: VisibleSessionEvidence; background?: boolean; capability?: BrowserCapability; passiveObservation?: boolean; signal?: AbortSignal }, requestAgent = requestDesktopSessionAgent): Promise<VisibleSessionResult> {
   const capability = options.capability ?? (platform() === "win32" ? "cdp" : "native-gui");
   const cdpOnly = capability === "cdp";
   if(options.passiveObservation && (platform()!=="linux"||process.env.CONSOLE_MCP_DESKTOP_LOCAL!=="1"||process.getuid?.()!==1000||options.port!==9224||options.background||cdpOnly))throw new Error("PASSIVE_OBSERVATION_NOT_ADMITTED");
@@ -263,18 +265,38 @@ export async function inspectVisibleTarget(options: { port: number; targetId?: s
   try {
     options.signal?.throwIfAborted();
     if (!cdpOnly && platform() === "linux" && options.port === 9224 && process.env.CONSOLE_MCP_DESKTOP_LOCAL !== "1") {
-      const helper = fileURLToPath(new URL("../../ops/ubuntu/script/desktop-agent-client.py", import.meta.url));
       if (!options.targetId || !/^[A-Fa-f0-9]{32}$/.test(options.targetId)) return result(e, f, correlationId, capability);
-      const request = JSON.stringify({ version: 1, operation: options.background ? "verify-background" : "verify", requestId: correlationId, targetId: options.targetId });
-      const reply = await new Promise<string>((resolve, reject) => {
-        const child = execFile("/usr/bin/python3", [helper], { timeout: 16000, maxBuffer: 65536, signal: options.signal }, (error, stdout) => error ? reject(error) : resolve(stdout));
-        child.stdin?.end(request);
-      });
-      const verified = JSON.parse(reply) as VisibleSessionResult;
-      if (!verified.evidence || verified.evidence.endpoint !== e.endpoint || verified.evidence.targetId !== options.targetId || verified.evidence.userId !== 1000) return result(e, f, correlationId, capability);
-      verified.correlationId = correlationId;
-      if (verified.ok && options.expected && !sameVisibleRuntime(options.expected, verified.evidence)) return invalidate(verified, "TARGET_BELONGS_TO_ANOTHER_SESSION");
-      return verified;
+      const reply = await requestAgent(options.background ? "verify-background" : "verify", 16000, options.targetId, correlationId, options.signal);
+      const verified = reply as unknown as VisibleSessionResult;
+      const exactEndpoint = verified.evidence?.endpoint === e.endpoint && verified.evidence.targetId === options.targetId;
+      const nativeReply = exactEndpoint && Array.isArray(verified.states) && typeof verified.reason === "string";
+      if (nativeReply && verified.evidence.userId === 1000 &&
+          (!verified.ok || (verified.visibility_verified && verified.user_interaction_ready) ||
+            (options.background && verified.status === "BACKGROUND_TARGET_BOUND"))) {
+        verified.correlationId = correlationId;
+        if (verified.ok && options.expected && !sameVisibleRuntime(options.expected, verified.evidence)) return invalidate(verified, "TARGET_BELONGS_TO_ANOTHER_SESSION");
+        return verified;
+      }
+      const reason = desktopAgentTransportFailures.has(verified.status) ? verified.status
+        : verified.reason === "CHILD_TIMEOUT" ? "DESKTOP_AGENT_IPC_TIMEOUT"
+        : verified.reason === "CHILD_EXIT_NONZERO" ? "DESKTOP_AGENT_SUBPROCESS_FAILED"
+        : nativeReply && !verified.ok && verified.evidence.userId === null ? verified.reason
+        : verified.evidence ? "DESKTOP_AGENT_IDENTITY_MISMATCH" : "DESKTOP_AGENT_INVALID_REPLY";
+      let observation: VisibleSessionResult["cdp_observation"] = "UNAVAILABLE";
+      if (!options.signal?.aborted) {
+        try {
+          const [version, targets] = await Promise.all([
+            json(e.endpoint, "/json/version", options.signal), json(e.endpoint, "/json/list", options.signal),
+          ]);
+          const socket = new URL(version.webSocketDebuggerUrl);
+          if (socket.protocol !== "ws:" || !["127.0.0.1", "localhost", "[::1]"].includes(socket.hostname) ||
+              Number(socket.port) !== options.port || !Array.isArray(targets)) throw new Error("CDP observation invalid");
+          f.cdp = true;
+          f.target = targets.filter(target => target.type === "page" && target.id === options.targetId).length === 1;
+          observation = f.target ? "AVAILABLE" : "TARGET_STALE";
+        } catch { /* Native evidence remains unknown. */ }
+      }
+      return { ...invalidate(result(e, f, correlationId, capability), reason), cdp_observation: observation };
     }
     if (!Number.isInteger(options.port) || options.port < 1024 || options.port > 65535) return result(e, f, correlationId, capability);
     const version = await json(e.endpoint, "/json/version"); f.cdp = true;

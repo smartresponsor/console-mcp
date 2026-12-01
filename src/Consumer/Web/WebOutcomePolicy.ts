@@ -81,6 +81,12 @@ export function classifyWebConsumerOutcome(value: unknown, expectedTargetId?: st
       resolveWebFailureReason(result));
   }
 
+  if (status?.startsWith("WEB_DESKTOP_AGENT_")) {
+    const detail = resolveWebFailureReason(result);
+    if (detail.reasonCode === status) return classification(status, "reinspect", false, true, false,
+      "Check the reported desktop-agent failure and re-inspect the exact target. Do not reconnect the browser or replay the mutation.", detail);
+  }
+
   if (status === "WEB_VISIBLE_SESSION_REQUIRED" || (status !== null && GRANULAR_SESSION_FAILURES.has(status))) {
     const reason = typeof result.reason === "string" ? result.reason : null;
     const detail = resolveWebFailureReason(result);
