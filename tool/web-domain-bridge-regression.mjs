@@ -150,20 +150,33 @@ try {
   process.env.BROWSER_MCP_BROWSER_WORKER_URL = `http://127.0.0.1:${worker.address().port}`;
   const callStart = calls.length;
   const implicitVisible = JSON.parse((await registered.get('write.web.form.fill').handler({
-    expectedTargetId: 'target-fixture',
+    expectedTargetId: 'target-fixture', approved: true, approvalReceiptId: 'receipt-fixture',
+    expectedPageRevision: 'page-fixture', expectedFormRevision: 'form-fixture',
   })).content[0].text);
   assert.equal(implicitVisible.status, 'WEB_BROWSER_WORKER_CONFIGURATION_INVALID',
     'An exact-target form write defaults to the pinned visible worker');
   assert.equal(calls.length, callStart, 'Visible configuration failure must not fall back to isolated');
   assert.equal(visibleCalls.length, 0, 'A non-pinned visible fixture endpoint must not receive requests');
+  const ordinaryFill = registered.get('write.web.form.fill');
+  const approvedFill = {browserSession:'isolated',approved:true,approvalReceiptId:'receipt-fixture',
+    expectedTargetId:'target-fixture',expectedPageRevision:'page-fixture',expectedFormRevision:'form-fixture',
+    fields:[{controlId:'fixture:field',value:'test value'}]};
+  assert.equal(ordinaryFill.config.inputSchema.parse(approvedFill).approvalText,undefined);
+  for (const patch of [{approved:false},{approvalReceiptId:undefined},{expectedFormRevision:undefined}]) {
+    const refused = JSON.parse((await ordinaryFill.handler({...approvedFill,...patch})).content[0].text);
+    assert.equal(refused.status,'WEB_APPROVAL_REQUIRED');
+    assert.doesNotMatch(JSON.stringify(refused),/APPLY/);
+  }
+  assert.equal(calls.length,callStart,'Unapproved or unbound fills never reach the worker');
   const quota = JSON.parse((await registered.get('write.web.form.fill').handler({
     browserSession: 'isolated',
-    approved: true, approvalText: 'APPLY',
+    approved: true,
     approvalReceiptId: 'quota-fixture-receipt',
-    expectedTargetId: 'target-fixture',
+    expectedTargetId: 'target-fixture', expectedPageRevision: 'page-fixture', expectedFormRevision: 'form-fixture',
     fields: [{ controlId: 'fixture:field', value: 'test value' }],
   })).content[0].text);
   assert.equal(quota.status, 'WEB_RATE_LIMITED');
+  assert.equal(calls.at(-1).body.approvalText, 'APPLY');
   assert.equal(quota.ok, false, 'Rate denial is not a successful fill.');
   assert.equal(quota.evidence.windowSeconds, 60);
   assert.equal(quota.evidence.retryAfterSeconds, 12);

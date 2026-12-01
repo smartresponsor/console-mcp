@@ -40,7 +40,7 @@ acceptance tests.
 2. Preview the complete field array using `browserSession: "visible"` and the
    exact `targetId`. Preview reads the policy, never the credential file.
 3. Obtain explicit authorization for the origin, reference and complete field set.
-4. Fill with the identical array, `approved: true`, `approvalText: "APPLY"`,
+4. Fill with the identical array, `approved: true`,
    `approvalReceiptId`, `expectedTargetId`, `expectedPageRevision` and
    `expectedFormRevision` from the preview.
 
