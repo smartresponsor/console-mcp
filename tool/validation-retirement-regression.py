@@ -125,4 +125,60 @@ class GuardedCheckpointPublication(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError,'PREPARE_CHECKPOINT_REVIEW_REQUIRED'):invoke(origin)
                 self.assertFalse((final/'checkpoint-manifest.json').exists())
 
+class CompletedPrepareRecovery(unittest.TestCase):
+    def test_only_exact_durable_witness_can_reconcile(self):
+        from types import SimpleNamespace
+        reconcile=B['reconcile_completed_prepare'];g=reconcile.__globals__
+        policy=SimpleNamespace(generation='a'*64)
+        completed={'schemaVersion':1,'transactionId':'b'*32,'sha':'c'*40,'generation':'fixture'}
+        evidence={'dispatchAttempted':True,'authorizationReviewRequired':False,
+                  'authorizationAfterDispatch':{'status':'unchanged','acceptedPolicyGeneration':policy.generation,
+                                                'observedPolicyGeneration':policy.generation}}
+        tx=dict(state='prepare_running',operation='prepare',sha='c'*40,prepareCompletion=completed,evidence={'prepare':evidence})
+        witness=Mock(return_value=completed);authorize=Mock(return_value=None)
+        with patch.dict(g,prepare_completion_witness=witness,dispatch_policy_failure=authorize):
+            self.assertTrue(reconcile(tx,policy))
+            self.assertEqual(authorize.call_count,2)
+            for changed in (dict(tx,state='activate_running'),dict(tx,prepareCompletion=None),dict(tx,operation='validate'),
+                            dict(tx,evidence={'prepare':dict(evidence,authorizationReviewRequired=True)}),
+                            dict(tx,evidence={'prepare':dict(evidence,dispatchAttempted=False)})):
+                self.assertFalse(reconcile(changed,policy))
+            self.assertFalse(reconcile(tx,SimpleNamespace(generation='d'*64)))
+            authorize.return_value='RELEASE_POLICY_LEASE_EXPIRED'
+            self.assertFalse(reconcile(tx,policy))
+            authorize.return_value=None
+            witness.return_value=dict(completed,generation='new')
+            self.assertFalse(reconcile(tx,policy))
+            witness.side_effect=BlockingIOError('controller active')
+            self.assertFalse(reconcile(tx,policy))
+            witness.side_effect=None;witness.return_value=completed
+            authorize.side_effect=[None,'RELEASE_DISPATCH_POLICY_SUPERSEDED']
+            self.assertFalse(reconcile(tx,policy))
+
+    def test_restart_persists_only_witnessed_completion(self):
+        from types import SimpleNamespace
+        recover=B['recover_interrupted'];g=recover.__globals__
+        policy=SimpleNamespace(generation='a'*64)
+        with tempfile.TemporaryDirectory(dir='/tmp') as temp:
+            root=pathlib.Path(temp);runs=root/'runs';transactions=root/'transactions'
+            evidence={'dispatchAttempted':True,'authorizationReviewRequired':False,
+                      'authorizationAfterDispatch':{'status':'unchanged','acceptedPolicyGeneration':policy.generation,
+                                                    'observedPolicyGeneration':policy.generation}}
+            completed={'schemaVersion':1,'transactionId':'b'*32,'sha':'c'*40,'generation':'fixture'}
+            base=dict(schemaVersion=1,state='prepare_running',operation='prepare',sha='c'*40,evidence={'prepare':evidence})
+            with patch.dict(g,RUNS=runs,TRANSACTIONS=transactions,LOCK=root/'broker.lock',protected=lambda path:None,
+                            policy=lambda:policy,dispatch_policy_failure=lambda *args:None,
+                            prepare_completion_witness=lambda tx:completed):
+                B['write_transaction']('b'*32,dict(base,transactionId='b'*32,prepareCompletion=completed))
+                B['write_transaction']('d'*32,dict(base,transactionId='d'*32))
+                B['write_transaction']('e'*32,dict(base,transactionId='e'*32,prepareCompletion=dict(completed,generation='other')))
+                B['write_transaction']('f'*32,dict(base,transactionId='f'*32,operation='activate',state='activate_running'))
+                recover()
+                result=B['read_transaction']('b'*32)['transaction']
+                self.assertEqual(result['state'],'prepared')
+                self.assertIs(result['prepareCompletionRecovered'],True)
+                self.assertEqual(result['evidence'],base['evidence'])
+                for key in ('d','e','f'):
+                    self.assertEqual(B['read_transaction'](key*32)['transaction']['state'],'review_required')
+
 if __name__=='__main__':unittest.main(verbosity=2)

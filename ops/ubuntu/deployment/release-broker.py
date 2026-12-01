@@ -687,6 +687,71 @@ def validation_retirement_witness():
     return {'registrySha256':hashlib.sha256(registry_raw).hexdigest(),'unitsRetired':True}
 
 
+def prepare_completion_witness(transaction):
+    """Read-only paired completion proof under the existing controller lock."""
+    sha=transaction.get('sha')
+    binding=transaction.get('deploymentBinding',{})
+    if not isinstance(sha,str) or not SHA.fullmatch(sha) or 'pairedJournalBinding' not in binding or not prepare_evidence_matches(transaction,sha):
+        raise RuntimeError('RELEASE_PREPARE_COMPLETION_UNPROVEN')
+    path=BASE/'lock'
+    protected(path)
+    with os.fdopen(os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb') as lock:
+        a=os.fstat(lock.fileno());b=path.lstat()
+        if not stat.S_ISREG(a.st_mode) or a.st_uid!=0 or a.st_nlink!=1 or a.st_mode&0o022 or (a.st_dev,a.st_ino)!=(b.st_dev,b.st_ino):
+            raise RuntimeError('RELEASE_PREPARE_COMPLETION_LOCK')
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        if not transaction_generation_matches(transaction,sha):
+            raise RuntimeError('RELEASE_PREPARE_COMPLETION_GENERATION')
+        baseline=premerge_production_snapshot()
+        runtime=baseline['runtime']['runtime']
+        if (baseline['runtime'].get('transactionPhase') not in (None,'committed','rolled_back')
+                or runtime.get('loadedRelease')!=binding['rollbackIdentity'] or str(runtime.get('pid'))!=str(binding['oldPid'])
+                or runtime.get('loadedRelease')==sha or baseline['protectedState']['registry.json']!=binding['registrySha256']):
+            raise RuntimeError('RELEASE_PREPARE_COMPLETION_INCUMBENT')
+        name='browsing-pair-checkpoint.py'
+        raw=stable_member(BASE/name)
+        if hashlib.sha256(raw).hexdigest()!=binding['operatorHashes'].get(name):
+            raise RuntimeError('RELEASE_PREPARE_COMPLETION_CHECKPOINT_OPERATOR')
+        module={'__name__':'broker_completion_checkpoint','__file__':str(BASE/name)}
+        exec(compile(raw,str(BASE/name),'exec'),module)
+        generation=binding['rollbackCheckpoint']
+        pin=binding['pairedJournalBinding']['checkpointManifestSha256']
+        if module['verify_console_config'](BASE/'checkpoints'/generation,generation,pin,
+                Path('/etc/systemd/system/console-mcp.service'),Path('/etc/systemd/system/console-mcp.service.d'),
+                Path('/etc/console-mcp/console-mcp.env')) is not True:
+            raise RuntimeError('RELEASE_PREPARE_COMPLETION_CHECKPOINT')
+        retired=validation_retirement_witness()
+        if retired!={'registrySha256':binding['registrySha256'],'unitsRetired':True} or premerge_production_snapshot()!=baseline or not transaction_generation_matches(transaction,sha):
+            raise RuntimeError('RELEASE_PREPARE_COMPLETION_DRIFT')
+        return {'schemaVersion':1,'transactionId':transaction['transactionId'],'sha':sha,
+                'generation':generation,'checkpointManifestSha256':pin,'baseline':baseline}
+
+
+def reconcile_completed_prepare(transaction, config):
+    """Reclassify only an already witnessed success, never rerun prepare."""
+    if transaction.get('state')!='prepare_running' or transaction.get('operation')!='prepare':
+        return False
+    completion=transaction.get('prepareCompletion')
+    evidence=transaction.get('evidence')
+    if type(evidence) is not dict or type(evidence.get('prepare')) is not dict:
+        return False
+    evidence=evidence['prepare']
+    authorization=evidence.get('authorizationAfterDispatch')
+    if type(authorization) is not dict:return False
+    generation=getattr(config,'generation',None)
+    if (type(completion) is not dict or not isinstance(generation,str) or not re.fullmatch('[a-f0-9]{64}',generation)
+            or authorization.get('status')!='unchanged' or authorization.get('acceptedPolicyGeneration')!=generation
+            or authorization.get('observedPolicyGeneration')!=generation or evidence.get('authorizationReviewRequired') is not False
+            or evidence.get('dispatchAttempted') is not True):
+        return False
+    if dispatch_policy_failure(config,'prepare',transaction.get('sha')):
+        return False
+    try:
+        return prepare_completion_witness(transaction)==completion and not dispatch_policy_failure(config,'prepare',transaction.get('sha'))
+    except (OSError,ValueError,RuntimeError,KeyError,TypeError,subprocess.SubprocessError):
+        return False
+
+
 def failed_validation_handoff(transaction_id, successor_sha):
     snapshot=read_transaction(transaction_id)
     prior=snapshot.get('transaction') or {}
@@ -891,6 +956,19 @@ def transaction_worker(transaction_id, operation, sha, config):
             paired_terminal = result.get("pairedDisposition") in ("activated", "rolled_back") and result.get("journalPhase") in ("committed", "rolled_back")
             if result.get("authorizationReviewRequired") and not paired_terminal:
                 outcome_state = "review_required"
+            # Preserve an already verified paired completion before publishing the
+            # terminal broker state. A crash before this durable write is still
+            # unknown and never replayed. Failure to observe a completion proof
+            # does not fabricate recovery authority.
+            if operation=='prepare' and outcome_state=='prepared' and 'pairedJournalBinding' in expected:
+                transaction['evidence']=evidence
+                try:
+                    completion=prepare_completion_witness(transaction)
+                except (OSError,ValueError,RuntimeError,KeyError,TypeError,subprocess.SubprocessError):
+                    completion=None
+                if completion is not None:
+                    transaction['prepareCompletion']=completion
+                    write_transaction(transaction_id,transaction)
             transaction.update({
                 "state": outcome_state,
                 "operation": operation,
@@ -1033,9 +1111,21 @@ def recover_interrupted():
     protected(TRANSACTIONS)
     for path in TRANSACTIONS.glob("*.json"):
         protected(path)
-        item = json.loads(path.read_text())
+        snapshot=read_transaction(path.stem)
+        if not snapshot.get('ok'):
+            raise RuntimeError('RELEASE_INTERRUPTED_TRANSACTION_EVIDENCE_INVALID')
+        item=snapshot['transaction']
         if str(item.get("state", "")).endswith("_running"):
-            item["state"] = "review_required"
+            recovered=False
+            if item.get('state')=='prepare_running' and item.get('prepareCompletion') is not None:
+                try:
+                    with LOCK.open('a+') as lock:
+                        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                        recovered=reconcile_completed_prepare(item,policy())
+                except (OSError,ValueError,RuntimeError,KeyError,TypeError):
+                    recovered=False
+            item["state"] = "prepared" if recovered else "review_required"
+            if recovered:item['prepareCompletionRecovered']=True
             item["updatedAt"] = time.time()
             write_transaction(path.stem, item)
 
