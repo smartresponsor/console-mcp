@@ -582,7 +582,7 @@ def deployment_binding(sha):
     if 'browsingPair' in registry:
         pair=registry['browsingPair']
         fields={'status','consoleSHA','browsingSHA','consoleManifestSha256','browsingManifestSha256','leaseModuleSha256','workerSha256','activationEligible','policySha256'}
-        if (type(pair) is not dict or set(pair)!=fields or pair['status']!='BROWSING_PAIR_INVENTORY_PASS'
+        if (type(pair) is not dict or not (set(pair)==fields or (set(pair)==fields|{'workerSource'} and pair['workerSource']=='console')) or pair['status']!='BROWSING_PAIR_INVENTORY_PASS'
                 or pair['consoleSHA']!=sha or pair['activationEligible'] is not False
                 or not isinstance(pair['browsingSHA'],str) or SHA.fullmatch(pair['browsingSHA']) is None
                 or any(not isinstance(pair[n],str) or re.fullmatch('[0-9a-f]{64}',pair[n]) is None for n in fields if n.endswith('Sha256'))):

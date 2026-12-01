@@ -97,10 +97,11 @@ class RuntimeSwitch:
         return True
     def verify_worker(self):
         live=self.m['live'];pid=live['unit_pid'](self.show,WORKER)
-        before=live['proc_identity'](pid);w=live['proc_snapshot'](pid,self.console,self.browsing,True)
-        pair=self.b['pair'];env=w['env']
+        pair=self.b['pair'];before=live['proc_identity'](pid)
+        w=live['proc_snapshot'](pid,self.console,self.browsing,True,worker_source=pair.get('workerSource','browsing'))
+        env=w['env']
         need(w['workerSha256']==pair['workerSha256'] and w['lockModuleSha256']==pair['leaseModuleSha256'],'SWITCH_WORKER_MODULE')
-        need(w['argv']==['/usr/bin/node',str(self.browsing/'playwright-worker/src/worker.js')],'SWITCH_WORKER_ENTRYPOINT')
+        need(w['argv']==['/usr/bin/node',str(self.m['runtime']['worker_entrypoint'](self.console,self.browsing,pair))],'SWITCH_WORKER_ENTRYPOINT')
         need(env.get('BROWSER_MCP_CONSOLE_ROOT')==str(self.console) and env.get('CONSOLE_MCP_VISIBLE_OS_LEASES')=='required' and env.get('CONSOLE_MCP_VISIBLE_LEASE_ROOT')=='/run/console-mcp-browser-leases','SWITCH_WORKER_ENV')
         need(live['listener_pid'](8791)==pid and live['unit_pid'](self.show,WORKER)==pid and live['proc_identity'](pid)==before,'SWITCH_WORKER_IDENTITY')
         return pid

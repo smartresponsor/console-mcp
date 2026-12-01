@@ -9,7 +9,9 @@ B='b'*40
 H=lambda raw:hashlib.sha256(raw).hexdigest()
 class PairTest(unittest.TestCase):
     def setUp(self):
-        self.tmp=tempfile.TemporaryDirectory()
+        # Do not inherit an operator-owned TMPDIR inaccessible to the runner.
+        # The inventory verifier opens every ancestor without following links.
+        self.tmp=tempfile.TemporaryDirectory(dir='/tmp')
         self.c=Path(self.tmp.name)/C;self.b=Path(self.tmp.name)/B
         for r in (self.c,self.b):r.mkdir(mode=0o700)
         for r,paths in ((self.c,(M['LOCK'],M['SESSION'],'package-lock.json')),(self.b,(M['WORKER'],*M['LOCKFILES']))):
@@ -31,6 +33,22 @@ class PairTest(unittest.TestCase):
     def verify(self):return M['verify_pair'](self.c,self.b,C,B,self.cp,self.bp,os.getuid())
     def test_exact_pair(self):
         r=self.verify();self.assertEqual(r['status'],'BROWSING_PAIR_INVENTORY_PASS');self.assertFalse(r['activationEligible'])
+    def test_console_worker_explicit_binding(self):
+        members=(M['WORKER'],'playwright-worker/package.json','playwright-worker/package-lock.json',
+                 'playwright-worker/node_modules/express/package.json','playwright-worker/node_modules/@playwright/test/package.json')
+        for name in members:
+            q=self.c/name;q.parent.mkdir(parents=True,exist_ok=True);q.write_text('console '+name)
+        for q in (self.c/'playwright-worker').rglob('*'):q.chmod(0o700 if q.is_dir() else 0o600)
+        self.cm['files']=M['inventory'](self.c,os.getuid());self.cp=self.write(self.c,self.cm)
+        self.bm['console']['manifestSha256']=self.cp;self.bp=self.write(self.b,self.bm)
+        def verify():return M['verify_pair'](self.c,self.b,C,B,self.cp,self.bp,os.getuid(),worker_source='console')
+        proof=verify();self.assertEqual(proof['workerSource'],'console');self.assertEqual(proof['workerSha256'],self.cm['files'][M['WORKER']]);self.assertFalse(proof['activationEligible'])
+        legacy=self.verify();self.assertNotIn('workerSource',legacy);self.assertNotEqual(legacy['workerSha256'],proof['workerSha256'])
+        (self.c/M['WORKER']).write_text('drift')
+        with self.assertRaisesRegex(ValueError,'INVENTORY_DRIFT'):verify()
+    def test_console_worker_missing(self):
+        with self.assertRaisesRegex(ValueError,'CONSOLE_WORKER_INCOMPLETE'):
+            M['verify_pair'](self.c,self.b,C,B,self.cp,self.bp,os.getuid(),worker_source='console')
     def test_worker_drift(self):
         (self.b/M['WORKER']).write_text('changed')
         with self.assertRaisesRegex(ValueError,'INVENTORY_DRIFT'):self.verify()
@@ -68,6 +86,10 @@ class PairTest(unittest.TestCase):
     def test_policy_exact(self):
         p={'schemaVersion':1,'consoleSHA':C,'browsingSHA':B,'consoleManifestSha256':self.cp,'browsingManifestSha256':self.bp}
         self.assertEqual(M['parse_policy'](json.dumps(p),C),p)
+        v2=dict(p,schemaVersion=2,workerSource='console')
+        self.assertEqual(M['parse_policy'](json.dumps(v2),C),v2)
+        for change in ({'workerSource':'browsing'},{'workerSource':'/tmp/worker.js'},{'schemaVersion':1}):
+            with self.assertRaisesRegex(ValueError,'POLICY_SCHEMA'):M['parse_policy'](json.dumps(dict(v2,**change)),C)
         for change,reason in (({'schemaVersion':True},'POLICY_SCHEMA'),({'consoleSHA':B},'POLICY_SHA'),({'browsingManifestSha256':'x'},'POLICY_PIN'),({'extra':1},'POLICY_SCHEMA')):
             with self.assertRaisesRegex(ValueError,reason):M['parse_policy'](json.dumps(dict(p,**change)),C)
     def test_relative_dependency_link(self):
@@ -139,6 +161,12 @@ class LifecycleTest(unittest.TestCase):
             self.assertFalse(self.b.transaction_generation_matches(tx,C))
             reg['browsingPair']=dict(self.pair,browsingSHA='c'*40);save()
             self.assertFalse(self.b.transaction_generation_matches(tx,C))
+            reg['browsingPair']=dict(self.pair,workerSource='console')
+            reg['browsingRuntimePlan']['pair']=reg['browsingPair'];save()
+            self.assertEqual(self.b.deployment_binding(C)['browsingPair']['workerSource'],'console')
+            self.assertFalse(self.b.transaction_generation_matches(tx,C))
+            reg['browsingPair']=dict(self.pair,workerSource='/tmp/worker.js');save()
+            with self.assertRaisesRegex(RuntimeError,'PAIR_BINDING_INVALID'):self.b.deployment_binding(C)
             reg['browsingPair']=dict(self.pair,activationEligible=True);save()
             with self.assertRaisesRegex(RuntimeError,'PAIR_BINDING_INVALID'):self.b.deployment_binding(C)
 
