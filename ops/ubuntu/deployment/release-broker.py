@@ -172,6 +172,49 @@ def authorization_lease_failure(config, now=None):
     return None
 
 
+def leased_phase_authority(config, operation, sha):
+    """A phase is authorized by the exact freshly accepted root policy."""
+    lease=config.get('authorizationLease')
+    if lease is None:return None
+    if authorization_lease_failure(config):raise RuntimeError('RELEASE_POLICY_LEASE_INVALID')
+    owner=lease['owner'];source=config.get('sourcePath');generation=getattr(config,'generation',None)
+    if (not re.fullmatch(r'[A-Za-z0-9_.:-]{1,128}',owner)
+            or not isinstance(source,str) or not source.startswith('/home/alex/smartresponse/mcp/.worktrees/')
+            or '..' in Path(source).parts or str(Path(source))!=source
+            or not isinstance(generation,str) or not re.fullmatch('[a-f0-9]{64}',generation)
+            or config.get('authorizedSha')!=sha or operation not in config.get('enabledOperations',[])):
+        raise RuntimeError('RELEASE_TRANSACTION_OWNER_BINDING_INVALID')
+    return {'owner':owner,'sourcePathSha256':hashlib.sha256(source.encode()).hexdigest(),
+            'sha':sha,'operation':operation,'policyGeneration':generation,'expiresAt':lease['expiresAt']}
+
+
+def managed_phase_failure(config,operation,transaction_id):
+    if 'ownerLifecycle' not in config:
+        return 'RELEASE_TRANSACTION_PHASE_PIN_INVALID' if 'authorizedTransactionId' in config else None
+    marker=config.get('ownerLifecycle');lease=config.get('authorizationLease')
+    if (type(marker) is not dict or marker.get('state')!='held' or type(lease) is not dict
+            or marker.get('owner')!=lease.get('owner') or config.get('enabledOperations')!=[operation]):
+        return 'RELEASE_TRANSACTION_MANAGED_POLICY_INVALID'
+    if operation=='prepare' and 'authorizedTransactionId' not in config:return None
+    if operation=='validate' and isinstance(transaction_id,str) and re.fullmatch('[a-f0-9]{32}',transaction_id):
+        if config.get('authorizedTransactionId')==transaction_id:return None
+        return 'RELEASE_TRANSACTION_PHASE_PIN_MISMATCH'
+    return 'RELEASE_TRANSACTION_MANAGED_PHASE_NOT_ADMITTED'
+
+
+def transaction_owner_failure(transaction, authority):
+    # Legacy receipts are readable, but may not be silently adopted by a leased
+    # release track. Conversely a leased transaction cannot fall back to legacy.
+    owner=transaction.get('releaseOwner')
+    if owner is None:
+        return None if authority is None else 'RELEASE_TRANSACTION_OWNER_REVIEW_REQUIRED'
+    if authority is None or type(owner) is not dict:
+        return 'RELEASE_TRANSACTION_OWNER_REVIEW_REQUIRED'
+    expected={k:authority[k] for k in ('owner','sourcePathSha256','sha')}
+    if owner!=expected:return 'RELEASE_TRANSACTION_OWNER_MISMATCH'
+    return None
+
+
 def authorization_denied(sha, config):
     return {
         "ok": False,
@@ -687,6 +730,106 @@ def validation_retirement_witness():
     return {'registrySha256':hashlib.sha256(registry_raw).hexdigest(),'unitsRetired':True}
 
 
+def owner_handoff_receipts():
+    """Conservative durable inventory: unknown receipts require reconciliation."""
+    inventory={}
+    for label,folder,field,allowed in (
+            ('runs',RUNS,'runId',{'succeeded'}),
+            ('transactions',TRANSACTIONS,'transactionId',{'activated','rolled_back'})):
+        protected(folder)
+        if not folder.is_dir():raise RuntimeError('RELEASE_OWNER_RECEIPT_DIRECTORY')
+        entries=sorted(folder.iterdir())
+        if len(entries)>4096:raise RuntimeError('RELEASE_OWNER_RECEIPT_CAPACITY')
+        for entry in entries:
+            if not re.fullmatch('[a-f0-9]{32}[.]json',entry.name):
+                raise RuntimeError('RELEASE_OWNER_RECEIPT_UNKNOWN')
+            raw=stable_member(entry,limit=1024*1024)
+            item=exact_json(raw)
+            if (type(item) is not dict or item.get(field)!=entry.stem
+                    or not isinstance(item.get('sha'),str) or not SHA.fullmatch(item['sha'])
+                    or item.get('state') not in allowed):
+                raise RuntimeError('RELEASE_OWNER_TRANSACTION_UNRESOLVED')
+            if label=='transactions':
+                evidence=item.get('evidence')
+                operation=item.get('operation')
+                terminal=evidence.get(operation) if type(evidence) is dict and isinstance(operation,str) else None
+                if (type(item.get('schemaVersion')) is not int or item['schemaVersion']!=1 or type(terminal) is not dict
+                        or operation not in ('activate','rollback')
+                        or any(type(v) is not dict or v.get('authorizationReviewRequired') is True for v in evidence.values())
+                        or (item['state']=='activated' and (operation!='activate' or terminal.get('ok') is not True))
+                        or (item['state']=='rolled_back' and not (operation=='rollback' and terminal.get('ok') is True
+                            or operation=='activate' and terminal.get('pairedDisposition')=='rolled_back' and terminal.get('journalPhase')=='rolled_back'))):
+                    raise RuntimeError('RELEASE_OWNER_TRANSACTION_UNRESOLVED')
+            elif type(item.get('result')) is not dict or item['result'].get('ok') is not True or item['result'].get('authorizationReviewRequired') is True:
+                raise RuntimeError('RELEASE_OWNER_TRANSACTION_UNRESOLVED')
+            inventory[label+'/'+entry.name]=hashlib.sha256(raw).hexdigest()
+    return inventory
+
+
+def owner_handoff_witness(expected_generation,owner):
+    """Read-only witness, not a release authorization.
+
+    An admitted root caller must hold broker.lock and controller lock through
+    observation AND CAS publication. This function does not acquire ownership,
+    clear unresolved receipts, or alter production.
+    """
+    config=policy()
+    lease=config.get('authorizationLease')
+    marker=config.get('ownerLifecycle')
+    if (getattr(config,'generation',None)!=expected_generation
+            or type(lease) is not dict or lease.get('owner')!=owner
+            or type(marker) is not dict or marker.get('owner')!=owner or marker.get('state')!='held'):
+        raise RuntimeError('RELEASE_OWNER_HANDOFF_POLICY_MISMATCH')
+    if not isinstance(owner,str) or not re.fullmatch('[A-Za-z0-9_.:-]{1,128}',owner):
+        raise RuntimeError('RELEASE_OWNER_HANDOFF_POLICY_MISMATCH')
+    receipts=owner_handoff_receipts()
+    baseline=premerge_production_snapshot()
+    registry_raw=stable_member(BASE/'registry.json')
+    journal_raw=stable_member(BASE/'transaction.json')
+    registry=exact_json(registry_raw);journal=exact_json(journal_raw)
+    pins={'registry.json':hashlib.sha256(registry_raw).hexdigest(),
+          'transaction.json':hashlib.sha256(journal_raw).hexdigest()}
+    if pins!=baseline['protectedState']:
+        raise RuntimeError('RELEASE_OWNER_HANDOFF_BASELINE_DRIFT')
+    if type(registry) is not dict or type(journal) is not dict:
+        raise RuntimeError('RELEASE_OWNER_HANDOFF_JOURNAL_INVALID')
+    sha=registry.get('candidate')
+    if not isinstance(sha,str) or not SHA.fullmatch(sha):
+        raise RuntimeError('RELEASE_OWNER_HANDOFF_JOURNAL_INVALID')
+    binding=deployment_binding(sha)
+    if binding.get('registrySha256')!=pins['registry.json'] or 'pairedJournalBinding' not in binding:
+        raise RuntimeError('RELEASE_OWNER_HANDOFF_PAIRED_PROOF_REQUIRED')
+    phase=journal.get('phase')
+    if phase not in ('committed','rolled_back'):
+        raise RuntimeError('RELEASE_OWNER_HANDOFF_JOURNAL_UNRESOLVED')
+    paired_validator(registry)['validate'](journal,registry)
+    runtime=baseline['runtime']['runtime']
+    expected_loaded=sha if phase=='committed' else binding['pairedJournalBinding']['guardedRollback']['sourceSHA']
+    if not isinstance(expected_loaded,str) or not SHA.fullmatch(expected_loaded):
+        raise RuntimeError('RELEASE_OWNER_HANDOFF_RUNTIME_MISMATCH')
+    if runtime.get('loadedRelease')!=expected_loaded or baseline['runtime'].get('transactionPhase')!=phase:
+        raise RuntimeError('RELEASE_OWNER_HANDOFF_RUNTIME_MISMATCH')
+    name='browsing-pair-checkpoint.py'
+    raw=stable_member(BASE/name)
+    if hashlib.sha256(raw).hexdigest()!=binding['operatorHashes'].get(name):
+        raise RuntimeError('RELEASE_OWNER_HANDOFF_CHECKPOINT_OPERATOR')
+    module={'__name__':'broker_owner_checkpoint','__file__':str(BASE/name)}
+    exec(compile(raw,str(BASE/name),'exec'),module)
+    generation=binding['rollbackCheckpoint']
+    pin=binding['pairedJournalBinding']['checkpointManifestSha256']
+    if module['verify'](BASE/'checkpoints'/generation,generation,pin) is not True:
+        raise RuntimeError('RELEASE_OWNER_HANDOFF_CHECKPOINT_UNVERIFIED')
+    if validation_retirement_witness()!={'registrySha256':pins['registry.json'],'unitsRetired':True}:
+        raise RuntimeError('RELEASE_OWNER_HANDOFF_SANDBOX_UNVERIFIED')
+    if (owner_handoff_receipts()!=receipts or premerge_production_snapshot()!=baseline
+            or stable_member(BASE/'registry.json')!=registry_raw or stable_member(BASE/'transaction.json')!=journal_raw
+            or stable_member(BASE/name)!=raw or getattr(policy(),'generation',None)!=expected_generation):
+        raise RuntimeError('RELEASE_OWNER_HANDOFF_BASELINE_DRIFT')
+    return {'schemaVersion':1,'owner':owner,'policyGeneration':expected_generation,
+            'phase':phase,'baseline':baseline,'checkpoint':generation,'checkpointManifestSha256':pin,
+            'receiptInventorySha256':hashlib.sha256(json.dumps(receipts,sort_keys=True,separators=(',',':')).encode()).hexdigest()}
+
+
 def prepare_completion_witness(transaction):
     """Read-only paired completion proof under the existing controller lock."""
     sha=transaction.get('sha')
@@ -700,31 +843,70 @@ def prepare_completion_witness(transaction):
         if not stat.S_ISREG(a.st_mode) or a.st_uid!=0 or a.st_nlink!=1 or a.st_mode&0o022 or (a.st_dev,a.st_ino)!=(b.st_dev,b.st_ino):
             raise RuntimeError('RELEASE_PREPARE_COMPLETION_LOCK')
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        if not transaction_generation_matches(transaction,sha):
-            raise RuntimeError('RELEASE_PREPARE_COMPLETION_GENERATION')
-        baseline=premerge_production_snapshot()
-        runtime=baseline['runtime']['runtime']
-        if (baseline['runtime'].get('transactionPhase') not in (None,'committed','rolled_back')
-                or runtime.get('loadedRelease')!=binding['rollbackIdentity'] or str(runtime.get('pid'))!=str(binding['oldPid'])
-                or runtime.get('loadedRelease')==sha or baseline['protectedState']['registry.json']!=binding['registrySha256']):
-            raise RuntimeError('RELEASE_PREPARE_COMPLETION_INCUMBENT')
-        name='browsing-pair-checkpoint.py'
-        raw=stable_member(BASE/name)
-        if hashlib.sha256(raw).hexdigest()!=binding['operatorHashes'].get(name):
-            raise RuntimeError('RELEASE_PREPARE_COMPLETION_CHECKPOINT_OPERATOR')
-        module={'__name__':'broker_completion_checkpoint','__file__':str(BASE/name)}
-        exec(compile(raw,str(BASE/name),'exec'),module)
-        generation=binding['rollbackCheckpoint']
-        pin=binding['pairedJournalBinding']['checkpointManifestSha256']
-        if module['verify_console_config'](BASE/'checkpoints'/generation,generation,pin,
-                Path('/etc/systemd/system/console-mcp.service'),Path('/etc/systemd/system/console-mcp.service.d'),
-                Path('/etc/console-mcp/console-mcp.env')) is not True:
-            raise RuntimeError('RELEASE_PREPARE_COMPLETION_CHECKPOINT')
-        retired=validation_retirement_witness()
-        if retired!={'registrySha256':binding['registrySha256'],'unitsRetired':True} or premerge_production_snapshot()!=baseline or not transaction_generation_matches(transaction,sha):
-            raise RuntimeError('RELEASE_PREPARE_COMPLETION_DRIFT')
-        return {'schemaVersion':1,'transactionId':transaction['transactionId'],'sha':sha,
-                'generation':generation,'checkpointManifestSha256':pin,'baseline':baseline}
+        return _prepare_completion_observation(transaction)
+
+
+def _prepare_completion_observation(transaction):
+    """Caller already holds controller exclusion; no mutations."""
+    sha=transaction.get('sha')
+    binding=transaction.get('deploymentBinding',{})
+    if not isinstance(sha,str) or not SHA.fullmatch(sha) or 'pairedJournalBinding' not in binding or not prepare_evidence_matches(transaction,sha):
+        raise RuntimeError('RELEASE_PREPARE_COMPLETION_UNPROVEN')
+    if not transaction_generation_matches(transaction,sha):
+        raise RuntimeError('RELEASE_PREPARE_COMPLETION_GENERATION')
+    baseline=premerge_production_snapshot()
+    runtime=baseline['runtime']['runtime']
+    if (baseline['runtime'].get('transactionPhase') not in (None,'committed','rolled_back')
+            or runtime.get('loadedRelease')!=binding['rollbackIdentity'] or str(runtime.get('pid'))!=str(binding['oldPid'])
+            or runtime.get('loadedRelease')==sha or baseline['protectedState']['registry.json']!=binding['registrySha256']):
+        raise RuntimeError('RELEASE_PREPARE_COMPLETION_INCUMBENT')
+    name='browsing-pair-checkpoint.py'
+    raw=stable_member(BASE/name)
+    if hashlib.sha256(raw).hexdigest()!=binding['operatorHashes'].get(name):
+        raise RuntimeError('RELEASE_PREPARE_COMPLETION_CHECKPOINT_OPERATOR')
+    module={'__name__':'broker_completion_checkpoint','__file__':str(BASE/name)}
+    exec(compile(raw,str(BASE/name),'exec'),module)
+    generation=binding['rollbackCheckpoint']
+    pin=binding['pairedJournalBinding']['checkpointManifestSha256']
+    if module['verify_console_config'](BASE/'checkpoints'/generation,generation,pin,
+            Path('/etc/systemd/system/console-mcp.service'),Path('/etc/systemd/system/console-mcp.service.d'),
+            Path('/etc/console-mcp/console-mcp.env')) is not True:
+        raise RuntimeError('RELEASE_PREPARE_COMPLETION_CHECKPOINT')
+    retired=validation_retirement_witness()
+    if retired!={'registrySha256':binding['registrySha256'],'unitsRetired':True} or premerge_production_snapshot()!=baseline or not transaction_generation_matches(transaction,sha):
+        raise RuntimeError('RELEASE_PREPARE_COMPLETION_DRIFT')
+    return {'schemaVersion':1,'transactionId':transaction['transactionId'],'sha':sha,
+            'generation':generation,'checkpointManifestSha256':pin,'baseline':baseline}
+
+
+def owner_validate_witness(expected_generation,owner,transaction_id):
+    """Read-only managed phase admission under both existing locks."""
+    config=policy()
+    marker=config.get('ownerLifecycle')
+    sha=config.get('authorizedSha')
+    if (getattr(config,'generation',None)!=expected_generation or type(marker) is not dict
+            or marker.get('state')!='held' or marker.get('owner')!=owner
+            or config.get('enabledOperations')!=['prepare'] or authorization_lease_failure(config)):
+        raise RuntimeError('RELEASE_OWNER_VALIDATE_POLICY_MISMATCH')
+    authority=leased_phase_authority(config,'prepare',sha)
+    snapshot=read_transaction(transaction_id)
+    tx=snapshot.get('transaction')
+    if (not snapshot.get('ok') or type(tx) is not dict or tx.get('state')!='prepared'
+            or tx.get('operation')!='prepare' or tx.get('sha')!=sha
+            or transaction_owner_failure(tx,authority) or not prepare_evidence_matches(tx,sha)):
+        raise RuntimeError('RELEASE_OWNER_VALIDATE_TRANSACTION_UNPROVEN')
+    evidence=tx['evidence']['prepare']
+    if evidence.get('authorizationReviewRequired') is not False or evidence.get('dispatchAttempted') is not True:
+        raise RuntimeError('RELEASE_OWNER_VALIDATE_AUTHORIZATION_UNPROVEN')
+    # Verify sealed candidate provenance using the installed verifier, never
+    # run code from the owner-writable source worktree.
+    sealed_candidate(sha)
+    completion=_prepare_completion_observation(tx)
+    if read_transaction(transaction_id)!=snapshot or getattr(policy(),'generation',None)!=expected_generation:
+        raise RuntimeError('RELEASE_OWNER_VALIDATE_WITNESS_DRIFT')
+    return dict(schemaVersion=1,owner=owner,policyGeneration=expected_generation,transactionId=transaction_id,
+                sha=sha,phase='prepared',completion=completion,transactionSha256=hashlib.sha256(
+                    json.dumps(tx,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest())
 
 
 def reconcile_completed_prepare(transaction, config):
@@ -904,6 +1086,15 @@ def transaction_worker(transaction_id, operation, sha, config):
                 return
             attempted = False
             denied = dispatch_policy_failure(config, operation, sha)
+            if not denied:denied=managed_phase_failure(config,operation,transaction_id)
+            if not denied:
+                try:
+                    authority=leased_phase_authority(config,operation,sha)
+                    denied=transaction_owner_failure(transaction,authority)
+                    if not denied and transaction.get('phaseAuthority')!=authority:
+                        denied='RELEASE_TRANSACTION_PHASE_AUTHORITY_CHANGED'
+                except (RuntimeError,ValueError,TypeError):
+                    denied='RELEASE_TRANSACTION_OWNER_BINDING_INVALID'
             handoff=transaction.get('failedValidationHandoff') if operation=='prepare' else None
             if not denied and handoff is not None:
                 try:
@@ -947,6 +1138,8 @@ def transaction_worker(transaction_id, operation, sha, config):
                 result=classify_paired_result(expected,sha,result)
             if attempted:
                 result = attach_post_dispatch_authorization(result, config, operation, sha)
+            if transaction.get('phaseAuthority') is not None:
+                result=dict(result,phaseAuthority=transaction['phaseAuthority'])
             evidence = dict(transaction.get("evidence") or {})
             evidence[operation] = result
             success_states = {"prepare": "prepared", "validate": "validated", "activate": "activated", "rollback": "rolled_back"}
@@ -1034,10 +1227,23 @@ def handle_transaction(request):
         return authorization_denied(sha, config)
     if operation not in config.get("enabledOperations", []):
         return {"ok": False, "status": "RELEASE_OPERATION_NOT_ENABLED"}
+    try:
+        authority=leased_phase_authority(config,operation,sha)
+    except (RuntimeError,ValueError,TypeError):
+        return {'ok':False,'status':'RELEASE_TRANSACTION_OWNER_BINDING_INVALID','authorization':policy_identity(config)}
+    failure=managed_phase_failure(config,operation,transaction_id)
+    if failure:return {'ok':False,'status':failure,'authorization':policy_identity(config)}
+    if operation!='prepare':
+        failure=transaction_owner_failure(transaction,authority)
+        if failure:return {'ok':False,'status':failure,'transactionId':transaction_id,'authorization':policy_identity(config)}
     handoff=None
     if "supersedesTransactionId" in request:
         try:
             handoff=failed_validation_handoff(request["supersedesTransactionId"],sha)
+            prior=read_transaction(request['supersedesTransactionId']).get('transaction') or {}
+            prior_owner=prior.get('releaseOwner')
+            if prior_owner is not None and (type(prior_owner) is not dict or authority is None or prior_owner.get('owner')!=authority['owner']):
+                raise RuntimeError('RELEASE_FAILED_VALIDATION_OWNER_MISMATCH')
         except (OSError, ValueError, RuntimeError, KeyError):
             return {"ok":False,"status":"RELEASE_FAILED_VALIDATION_HANDOFF_UNPROVEN"}
     if not BUSY.acquire(blocking=False):
@@ -1050,7 +1256,14 @@ def handle_transaction(request):
             if handoff is not None:
                 transaction["failedValidationHandoff"]=handoff
         else:
+            fresh=read_transaction(transaction_id)
+            if not fresh.get('ok') or fresh.get('transaction')!=transaction:
+                BUSY.release()
+                return {'ok':False,'status':'RELEASE_TRANSACTION_RECEIPT_CHANGED','transactionId':transaction_id}
             transaction.update({"state": operation + "_running", "operation": operation, "updatedAt": time.time()})
+        if authority is not None:
+            transaction['releaseOwner']={k:authority[k] for k in ('owner','sourcePathSha256','sha')}
+            transaction['phaseAuthority']=authority
         write_transaction(transaction_id, transaction)
         threading.Thread(target=transaction_worker, args=(transaction_id, operation, sha, config), daemon=True).start()
     except BaseException:
@@ -1185,6 +1398,9 @@ def handle(request):
         return {"ok": False, "status": "RELEASE_OPERATION_NOT_ENABLED"}
     if not BUSY.acquire(blocking=False):
         return {"ok": False, "status": "RELEASE_OPERATION_BUSY"}
+    if config.get('authorizationLease') is not None or 'ownerLifecycle' in config or 'authorizedTransactionId' in config:
+        BUSY.release()
+        return {'ok':False,'status':'RELEASE_TRANSACTION_ID_REQUIRED','authorization':policy_identity(config)}
     run_id = uuid.uuid4().hex
     try:
         record(run_id, {"runId": run_id, "operation": operation, "sha": sha,
