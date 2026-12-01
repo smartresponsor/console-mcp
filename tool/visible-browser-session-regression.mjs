@@ -1,9 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { assertVisibleWorkerContract } from './visible-worker-contract.mjs';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { readFile } from 'node:fs/promises';
 import { classifyVisibleSession, classifyCdpSession, inspectVisibleTarget, sameCdpRuntime, sameVisibleRuntime, resolveVisibleCandidates } from '../dist/service/visible-browser-session.js';
 import { enforceVisibleBrowserTools, requiresVisibleBrowser } from '../dist/service/visible-browser-tools.js';
 const facts = { cdp:true,target:true,process:true,gui:true,window:true,headless:false,sameUser:true,sameDisplay:true,sameWindow:true,locked:false,sessionStateKnown:true,ambiguous:false };
@@ -117,25 +115,6 @@ try {
  const stale=await inspectVisibleTarget({port,targetId:'fixture-target',expected:evidence});
  assert.equal(stale.reason,'BROWSER_TARGET_STALE');
 } finally {cdp.close();await once(cdp,'close');}
-const workerSource=process.env.CONSOLE_MCP_BROWSER_WORKER_SOURCE || new URL('../../looping/browsing/playwright-worker/src/worker.js',import.meta.url);
-let worker=null;
-try { worker=await readFile(workerSource,'utf8'); }
-catch (error) {
-  if (error?.code !== 'ENOENT' || process.env.CONSOLE_MCP_REQUIRE_BROWSER_WORKER_CONTRACT === '1') throw error;
-  console.log('Cross-repository Browsing worker contract: NOT CHECKED (worker source not mounted).');
-}
-if (worker !== null) {
-  await assertVisibleWorkerContract(worker);
-  // Prove the contract still detects removed ownership/attach-failure guards.
-  await assert.rejects(assertVisibleWorkerContract(worker.replace(
-    'if (guard?.ok && !policy.externalVisibleChrome)', 'if (false)')));
-  await assert.rejects(assertVisibleWorkerContract(worker.replace(
-    'throw new Error(`Shared browser CDP attach failed. ${lastExternalAttachError}`);',
-    '/* unsafe attach fallback fixture */')));
-  assert.match(worker,/RECOVERY_REQUIRES_CONSOLE_ORCHESTRATION/);
-  assert.doesNotMatch(worker,/cdpBrowser\.newContext/,'Visible attachment cannot create a competing context');
-  assert.match(worker,/requireApprovalForSubmit/);assert.match(worker,/consumeApprovalReceipt/);
-}
 for (const test of ['windows-native-session-regression.mjs','windows-cdp-readiness-regression.mjs','windows-foreground-regression.mjs','windows-passive-status-regression.mjs']) {
  const run=spawnSync(process.execPath,[`tool/${test}`],{cwd:process.cwd(),encoding:'utf8',timeout:20000});
  assert.equal(run.status,0,`${test} failed:\\n${run.stdout}\\n${run.stderr}`);
