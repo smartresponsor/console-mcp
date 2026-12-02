@@ -236,7 +236,7 @@ function Send-WatchdogAlert {
             Invoke-RestMethod -Uri $webhookUrl -Method Post -ContentType 'application/json' -Body (@{ text = $text } | ConvertTo-Json -Depth 4) -TimeoutSec 10 | Out-Null
             $sent = $true
         } catch {
-            Write-Output (Sanitize-Text "Alert webhook failed: $($_.Exception.Message)")
+            Write-Warning 'Alert webhook delivery failed'
         }
     }
 
@@ -246,7 +246,7 @@ function Send-WatchdogAlert {
             Invoke-RestMethod -Uri $telegramUrl -Method Post -Body @{ chat_id = $telegramChatId; text = $text } -TimeoutSec 10 | Out-Null
             $sent = $true
         } catch {
-            Write-Output (Sanitize-Text "Alert telegram failed: $($_.Exception.Message)")
+            Write-Warning 'Alert Telegram delivery failed'
         }
     }
 
@@ -257,8 +257,47 @@ function Invoke-WatchdogAlertIfNeeded {
     param(
         [Parameter(Mandatory = $true)][string]$Status,
         [Parameter(Mandatory = $true)][bool]$Ok,
-        [string]$Reason = ''
+        [string]$Reason = '',
+        [switch]$OperationalHealth
     )
+
+    # Operational observations have a separate state: legacy heal alerts
+    # must not clear or overwrite their deduplication identity.
+    if ($OperationalHealth) {
+        $stateFile = "$AlertStateFile.operational"
+        $lease = $null
+        try {
+            # Serialize cooperating PowerShell callers; contention defers notification.
+            try { $lease = [System.IO.File]::Open("$stateFile.lock", 'OpenOrCreate', 'ReadWrite', 'None') }
+            catch { return }
+            if ($Ok) {
+                Remove-Item -LiteralPath $stateFile -Force -ErrorAction SilentlyContinue
+                return
+            }
+            $now = (Get-Date).ToUniversalTime()
+            $last = $null
+            try { $last = Get-Content -LiteralPath $stateFile -Raw -ErrorAction Stop | ConvertFrom-Json } catch { }
+            if ($last -and $last.status -ceq $Status -and $last.at) {
+                try {
+                    $previous = if ($last.at -is [datetime]) { $last.at.ToUniversalTime() } elseif ($last.at -is [datetimeoffset]) { $last.at.UtcDateTime } else { [datetimeoffset]::Parse([string]$last.at, [System.Globalization.CultureInfo]::InvariantCulture).UtcDateTime }
+                    $age = ($now - $previous).TotalMinutes
+                    if ($age -ge 0 -and $age -lt 30) { return }
+                } catch { }
+            }
+            # Reserve the attempt before notification, including failed delivery.
+            # If persistence fails, do not send an unbounded stream of alerts.
+            $record = [pscustomobject]@{ status = $Status; at = $now.ToString('o'); delivered = $false }
+            $record | ConvertTo-Json -Compress | Set-Content -LiteralPath $stateFile -Encoding utf8 -ErrorAction Stop
+            $sent = @(Send-WatchdogAlert -Status $Status -Reason $Reason)
+            if ($sent.Count -eq 1 -and $sent[0] -is [bool] -and $sent[0]) {
+                $record.delivered = $true
+                $record | ConvertTo-Json -Compress | Set-Content -LiteralPath $stateFile -Encoding utf8 -ErrorAction Stop
+            }
+        } catch {
+            Write-Warning 'Operational health alert state or delivery unavailable'
+        } finally { if ($null -ne $lease) { $lease.Dispose() } }
+        return
+    }
 
     # Alert only on real trouble, and de-duplicate: re-notify only if the status changed
     # since the last alert, or 30+ minutes passed with the same bad status (heartbeat).

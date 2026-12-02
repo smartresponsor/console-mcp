@@ -61,13 +61,25 @@ def derive(craw,braw,proof,console_binding,browsing_binding,*,lease,session,work
     need(all(pin(cf.get(n)) for n in (lease,session)) and pin(bf.get(worker)),'REQUIRED_PAYLOAD')
     need(b['console']==dict(sourceCommit=c['sourceCommit'],manifestSha256=h(craw),leaseModuleSha256=cf[lease],sessionModuleSha256=cf[session]),'ORIGINAL_PAIR_BINDING')
     need(b['lockfiles']=={n:bf[n] for n in lockfiles} and all(pin(v) for v in b['lockfiles'].values()),'BROWSING_LOCK')
-    need(proof['leaseModuleSha256']==cf[lease] and proof['workerSha256']==bf[worker],'SEALED_PAYLOAD_PIN')
+    # Legacy proofs omit workerSource. An explicit source is admitted only
+    # for the Console-owned worker contract; no fallback to Browsing on drift.
+    source=proof.get('workerSource','browsing')
+    need('workerSource' not in proof or source=='console','DERIVE_WORKER_SOURCE')
+    if source=='console':
+        required=(worker,'playwright-worker/package.json','playwright-worker/package-lock.json',
+                  'playwright-worker/node_modules/express/package.json',
+                  'playwright-worker/node_modules/@playwright/test/package.json')
+        need(all(pin(cf.get(n)) for n in required),'DERIVE_CONSOLE_WORKER_INCOMPLETE')
+    selected=cf if source=='console' else bf
+    need(proof['leaseModuleSha256']==cf[lease] and proof['workerSha256']==selected[worker],'SEALED_PAYLOAD_PIN')
     newc=copy.deepcopy(c);newc['sourceCommit']=console_binding['canonical'];newcr=canonical(newc)
     newb=copy.deepcopy(b);newb['sourceCommit']=browsing_binding['canonical'];newb['console']['sourceCommit']=newc['sourceCommit'];newb['console']['manifestSha256']=h(newcr);newbr=canonical(newb)
     need({k:v for k,v in newc.items() if k!='sourceCommit'}=={k:v for k,v in c.items() if k!='sourceCommit'},'CONSOLE_PAYLOAD_DRIFT')
     need({k:v for k,v in newb.items() if k not in ('sourceCommit','console')}=={k:v for k,v in b.items() if k not in ('sourceCommit','console')},'BROWSING_PAYLOAD_DRIFT')
     need(newb['console']['leaseModuleSha256']==b['console']['leaseModuleSha256'] and newb['console']['sessionModuleSha256']==b['console']['sessionModuleSha256'],'PAIR_MODULE_DRIFT')
-    return newcr,newbr,dict(schemaVersion=1,kind='canonical-pair-derivation',console=console_binding,browsing=browsing_binding,originalConsoleManifestSha256=h(craw),originalBrowsingManifestSha256=h(braw),consoleManifestSha256=h(newcr),browsingManifestSha256=h(newbr),consolePayloadSha256=h(canonical(cf)),browsingPayloadSha256=h(canonical(bf)),buildFingerprint=c['buildFingerprint'],recompiled=False,activationEligible=False,productionChanged=False)
+    receipt=dict(schemaVersion=1,kind='canonical-pair-derivation',console=console_binding,browsing=browsing_binding,originalConsoleManifestSha256=h(craw),originalBrowsingManifestSha256=h(braw),consoleManifestSha256=h(newcr),browsingManifestSha256=h(newbr),consolePayloadSha256=h(canonical(cf)),browsingPayloadSha256=h(canonical(bf)),buildFingerprint=c['buildFingerprint'],recompiled=False,activationEligible=False,productionChanged=False)
+    if source=='console':receipt.update(workerSource=source,workerSha256=proof['workerSha256'])
+    return newcr,newbr,receipt
 
 def modes(root):
     result={}
@@ -102,7 +114,9 @@ def _stage(console,browsing,stage,*,binding_raw,binding_pin,seal_raw,seal_pin,ob
     need(str(console)==evidence['consoleEvidencePath'] and str(browsing)==evidence['browsingEvidencePath'],'DERIVE_SEAL_PATH')
     need(type(objects) is dict and set(objects)=={'console','browsing'},'DERIVE_GIT_OBJECT_SET')
     c,b=(verify_binding(binding['canonicalBinding'][n],objects[n]['signed'],objects[n]['canonical']) for n in ('console','browsing'))
-    checked=verify['verify_pair'](console,browsing,c['signed'],b['signed'],proof['consoleManifestSha256'],proof['browsingManifestSha256'],uid)
+    source=proof.get('workerSource','browsing')
+    need('workerSource' not in proof or source=='console','DERIVE_WORKER_SOURCE')
+    checked=verify['verify_pair'](console,browsing,c['signed'],b['signed'],proof['consoleManifestSha256'],proof['browsingManifestSha256'],uid,worker_source=source)
     need(checked==proof,'DERIVE_SOURCE_PAIR')
     cr=verify['read'](console/'release.json',uid,32*1024*1024);br=verify['read'](browsing/'release.json',uid,32*1024*1024)
     cr2,br2,receipt=derive(cr,br,proof,c,b,lease=verify['LOCK'],session=verify['SESSION'],worker=verify['WORKER'],lockfiles=verify['LOCKFILES'])
@@ -122,10 +136,11 @@ def _stage(console,browsing,stage,*,binding_raw,binding_pin,seal_raw,seal_pin,ob
                 try:os.fsync(fd)
                 finally:os.close(fd)
         fsync_dir(new);fsync_dir(new.parent)
-    got=verify['verify_pair'](cnew,bnew,c['canonical'],b['canonical'],receipt['consoleManifestSha256'],receipt['browsingManifestSha256'],uid)
+    got=verify['verify_pair'](cnew,bnew,c['canonical'],b['canonical'],receipt['consoleManifestSha256'],receipt['browsingManifestSha256'],uid,worker_source=source)
+    need(got.get('workerSource')==proof.get('workerSource'),'DERIVE_NEW_WORKER_SOURCE')
     need(got['status']=='BROWSING_PAIR_INVENTORY_PASS' and got['activationEligible'] is False and got['leaseModuleSha256']==proof['leaseModuleSha256'] and got['workerSha256']==proof['workerSha256'],'DERIVE_NEW_PAIR')
     need(modes(cnew)==cm==modes(console) and modes(bnew)==bm==modes(browsing),'DERIVE_MODE_DRIFT')
-    need(verify['verify_pair'](console,browsing,c['signed'],b['signed'],proof['consoleManifestSha256'],proof['browsingManifestSha256'],uid)==proof,'DERIVE_SOURCE_CHANGED')
+    need(verify['verify_pair'](console,browsing,c['signed'],b['signed'],proof['consoleManifestSha256'],proof['browsingManifestSha256'],uid,worker_source=source)==proof,'DERIVE_SOURCE_CHANGED')
     receipt.update(rootCanonicalBindingSha256=binding_pin,pairedSealReceiptSha256=seal_pin)
     raw_receipt=canonical(receipt)
     new_file(stage/'canonical-derivation.json',raw_receipt,0o600);fsync_dir(stage)

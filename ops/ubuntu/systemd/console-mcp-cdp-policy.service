@@ -1,0 +1,23 @@
+[Unit]
+Description=Restore and verify exact Console MCP CDP local transport policy
+RequiresMountsFor=/opt/console-mcp-deploy
+Requires=console-mcp-cdp-namespace.service
+After=local-fs.target console-mcp-cdp-namespace.service nftables.service ufw.service firewalld.service
+Before=systemd-user-sessions.service user@1000.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/python3 -I -B /opt/console-mcp-deploy/cdp-local-boot.py ensure-bound
+ReadWritePaths=/run/console-mcp-cdp-policy
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+CapabilityBoundingSet=CAP_NET_ADMIN
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
+TimeoutStartSec=90
+
+[Install]
+WantedBy=multi-user.target

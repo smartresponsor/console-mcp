@@ -2,7 +2,8 @@ import hashlib,json,runpy,unittest,copy,tempfile,os
 from pathlib import Path
 D=Path(__file__).resolve().parents[1]/'ops/ubuntu/deployment'
 vpath=D/'browsing-pair-admission.py'
-assert hashlib.sha256(vpath.read_bytes()).hexdigest()=='9c6e4d1d412231e99133df9013fba5a1758ce4d6444c125c81500138abae28f9'
+# Exact verifier from owner-signed Console worker migration c3b31afb.
+assert hashlib.sha256(vpath.read_bytes()).hexdigest()=='8f984f65eea629745f37bd63c164f44a94675fe0cc9a110906d5d6f5394b2c12'
 V=runpy.run_path(str(vpath));M=runpy.run_path(str(D/'browsing-pair-canonical-derive.py'))
 def obj(tree,parents):
     raw=('tree '+tree+chr(10)+''.join('parent '+p+chr(10) for p in parents)+'author Fixture <fixture@invalid> 1 +0000'+chr(10)+'committer Fixture <fixture@invalid> 1 +0000'+chr(10)*2+'fixture'+chr(10)).encode()
@@ -17,10 +18,14 @@ class Tests(unittest.TestCase):
         self.c=M['verify_binding'](self.cb,self.cs,self.cc);self.b=M['verify_binding'](self.bb,self.bs,self.bc)
         self.temp=tempfile.TemporaryDirectory(prefix='canonical-derivation-fixture-',dir='/tmp');self.addCleanup(self.temp.cleanup)
         self.root=Path(self.temp.name);os.chown(self.root,-1,os.getgid());self.root.chmod(0o700)
-        self.cp=self.root/self.c['signed'];self.bp=self.root/self.b['signed'];self.cp.mkdir();self.bp.mkdir()
+        self.cp=self.root/self.c['signed'];self.bp=self.root/self.b['signed']
+        for root in (self.cp,self.bp):root.mkdir(mode=0o700);root.chmod(0o700)
         for root,names in [(self.cp,['package-lock.json',V['LOCK'],V['SESSION']]),(self.bp,[V['WORKER'],*V['LOCKFILES']])]:
             for name in names:
                 path=root/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(name.encode());path.chmod(0o644)
+            # Intermediate directories may inherit group-write via default ACL.
+            for member in root.rglob('*'):
+                if member.is_dir():member.chmod(0o700)
         cf=V['inventory'](self.cp,os.getuid());bf=V['inventory'](self.bp,os.getuid())
         self.cm=dict(sourceCommit=self.c['signed'],files=cf,buildFingerprint='a'*16,lockfileSha256=cf['package-lock.json'])
         self.cr=M['canonical'](self.cm)
@@ -58,6 +63,43 @@ class Tests(unittest.TestCase):
         self.assertEqual((self.cp/'release.json').read_bytes(),self.cr);self.assertEqual((self.bp/'release.json').read_bytes(),self.br)
         self.assertFalse(r['activationEligible'])
         with self.assertRaisesRegex(ValueError,'DERIVE_STAGE_NOT_PRIVATE'):M['_stage'](self.cp,self.bp,out,**args)
+    def console_worker(self):
+        for name in (V['WORKER'],'playwright-worker/package.json','playwright-worker/package-lock.json',
+                     'playwright-worker/node_modules/express/package.json','playwright-worker/node_modules/@playwright/test/package.json'):
+            file=self.cp/name;file.parent.mkdir(parents=True,exist_ok=True);file.write_bytes(('console:'+name).encode());file.chmod(0o644)
+        worker=self.cp/'playwright-worker'
+        for member in (worker,*worker.rglob('*')):
+            if member.is_dir():member.chmod(0o700)
+        self.cm['files']=V['inventory'](self.cp,os.getuid())
+        self.cr=M['canonical'](self.cm)
+        self.bm['console']['manifestSha256']=M['h'](self.cr)
+        self.br=M['canonical'](self.bm)
+        (self.cp/'release.json').write_bytes(self.cr);(self.bp/'release.json').write_bytes(self.br)
+        self.proof=V['verify_pair'](self.cp,self.bp,self.c['signed'],self.b['signed'],M['h'](self.cr),M['h'](self.br),os.getuid(),worker_source='console')
+    def test_console_worker_derivation_and_stage(self):
+        self.console_worker()
+        self.assertNotEqual(self.proof['workerSha256'],self.bm['files'][V['WORKER']])
+        cr,br,r=self.derive()
+        self.assertEqual(r['workerSource'],'console')
+        self.assertEqual(r['workerSha256'],self.cm['files'][V['WORKER']])
+        out=self.root/'stage';out.mkdir(mode=0o700);out.chmod(0o700)
+        result=M['_stage'](self.cp,self.bp,out,**self.stage_inputs())
+        self.assertEqual(result['pair']['workerSource'],'console')
+        self.assertEqual(result['pair']['workerSha256'],self.proof['workerSha256'])
+        self.assertFalse(result['activationEligible'])
+        self.assertEqual((self.cp/'release.json').read_bytes(),self.cr)
+        self.assertEqual((self.bp/'release.json').read_bytes(),self.br)
+    def test_console_worker_never_falls_back(self):
+        self.console_worker()
+        with self.assertRaisesRegex(ValueError,'SEALED_PAYLOAD_PIN'):
+            self.derive(proof={**self.proof,'workerSha256':self.bm['files'][V['WORKER']]})
+        with self.assertRaisesRegex(ValueError,'DERIVE_WORKER_SOURCE'):
+            self.derive(proof={**self.proof,'workerSource':'browsing'})
+        missing=copy.deepcopy(self.cm);del missing['files']['playwright-worker/package-lock.json']
+        cr=M['canonical'](missing);bm=copy.deepcopy(self.bm);bm['console']['manifestSha256']=M['h'](cr)
+        br=M['canonical'](bm)
+        with self.assertRaisesRegex(ValueError,'DERIVE_CONSOLE_WORKER_INCOMPLETE'):
+            self.derive(cr,br,{**self.proof,'consoleManifestSha256':M['h'](cr),'browsingManifestSha256':M['h'](br)})
     def test_stage_wrong_receipt(self):
         out=self.root/'stage';out.mkdir(mode=0o700);out.chmod(0o700)
         args=self.stage_inputs();args['seal_pin']='0'*64

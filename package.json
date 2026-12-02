@@ -99,7 +99,9 @@
     "test:runtime-facade": "npm run build && node tool/runtime-facade-regression.mjs && node tool/mcp-facade-http-regression.mjs runtime",
     "test:browser-facade": "npm run build && node tool/browser-facade-regression.mjs && node tool/mcp-facade-http-regression.mjs browser",
     "test:network-facade": "npm run build && node tool/network-facade-projection-regression.mjs && node tool/network-ssh-scrapli-regression.mjs && node tool/network-passive-topology-regression.mjs && node tool/network-windows-topology-regression.mjs && node tool/network-windows-serial-regression.mjs && node tool/network-host-inventory-regression.mjs && python3 -I tool/network-ssh-scrapli-regression.py && node tool/mcp-facade-http-regression.mjs network && node tool/network-tunnel-unix-regression.mjs",
-    "test:visible-worker-contract": "node tool/visible-worker-contract-integration.mjs"
+    "test:visible-worker-contract": "node tool/visible-worker-contract-integration.mjs",
+    "install:console-worker": "npm --prefix playwright-worker ci --ignore-scripts",
+    "test:console-worker": "npm run build && npm --prefix playwright-worker test"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.15.1",

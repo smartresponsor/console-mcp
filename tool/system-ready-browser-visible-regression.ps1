@@ -39,10 +39,12 @@ $script:BrowserFixture = $null
 
 $script:LoopRunning = $true
 $script:TransportOk = $true
+$script:HeartbeatStatus = 'HEARTBEAT_FRESH'
+$script:PortOpen = $true
 function Get-WatchdogLoopProcessState { [pscustomobject]@{ running = $script:LoopRunning; pid = 4242; pid_file = 'stub'; stale_pid_file = $false } }
-function Get-WatchdogLoopHeartbeatState { param($Loop) [pscustomobject]@{ ok = $true; status = 'HEARTBEAT_FRESH' } }
+function Get-WatchdogLoopHeartbeatState { param($Loop) [pscustomobject]@{ ok = ($script:HeartbeatStatus -eq 'HEARTBEAT_FRESH'); status = $script:HeartbeatStatus } }
 function Get-BrowserStackHealthReport { return $script:BrowserFixture }
-function Get-ManagedProcessState { param($Spec) [pscustomobject]@{ running = $true; port_open = $true; port_conflict = $false } }
+function Get-ManagedProcessState { param($Spec) [pscustomobject]@{ running = $true; port_open = $script:PortOpen; port_conflict = $false } }
 function Get-ChatgptSpec { [pscustomobject]@{ Name = 'stub-chatgpt' } }
 function Invoke-ChatgptSmoke { param($Origin, $Label, [switch]$Quiet) [pscustomobject]@{ ok = $true; metadata_ok = $script:TransportOk; mcp_unauthorized = $script:TransportOk; mcp_status = 401 } }
 function Get-WatchdogLaunchFailureClassification { param($Loop, $Heartbeat, $Browser, $Oauth) [pscustomobject]@{ reason = 'STUB_CLASSIFICATION'; detail = $null; next_action = 'stub' } }
@@ -103,6 +105,35 @@ try {
     $script:BrowserFixture = New-BrowserFixture
     $env:CONSOLE_MCP_HEALTH_PROFILE = 'interactive'
     Assert-Equal 'HEALTHY' (Get-SystemReadyState).operational_health.status 'Healthy interactive profile'
+    $healthy = (Get-SystemReadyState).operational_health
+    Assert-Equal 'local_metadata_and_authentication_challenge' $healthy.transport_evidence_scope 'Scope is not authenticated tool proof'
+    Assert-True (-not $healthy.authenticated_tool_invocation_verified) 'No authenticated invocation inferred'
+    Assert-True (-not $healthy.remote_tunnel_verified) 'No remote tunnel inferred'
+    Assert-True ($healthy.required_capabilities -contains 'native_browser') 'Interactive profile requires native browser'
+    $script:BrowserFixture = New-BrowserFixture -CdpOk $false -VisibleWindow $true
+    $badCdp = (Get-SystemReadyState).operational_health
+    Assert-Equal 'DEGRADED' $badCdp.status 'Visible window cannot establish working CDP'
+    Assert-Equal $false $badCdp.native_browser_available 'Native capability requires automation'
+    $script:BrowserFixture = New-BrowserFixture -ChatgptTargetCount 0
+    Assert-Equal 'DEGRADED' (Get-SystemReadyState).operational_health.status 'Missing target is degraded'
+    $script:BrowserFixture = New-BrowserFixture
+    $script:BrowserFixture.target_inventory.ok = $false
+    $script:BrowserFixture.target_inventory.chatgpt_target_count = $null
+    $unknownBrowser = (Get-SystemReadyState).operational_health
+    Assert-Equal 'UNKNOWN' $unknownBrowser.status 'Unobserved target inventory is unknown'
+    Assert-True ($null -eq $unknownBrowser.native_browser_available) 'Do not coerce unknown browser to false'
+    $script:BrowserFixture = New-BrowserFixture
+    $script:HeartbeatStatus = 'HEARTBEAT_NEVER_OBSERVED'
+    Assert-Equal 'UNKNOWN' (Get-SystemReadyState).operational_health.status 'Unobserved heartbeat is unknown'
+    $script:HeartbeatStatus = 'HEARTBEAT_STALE'
+    Assert-Equal 'DEGRADED' (Get-SystemReadyState).operational_health.status 'Stale heartbeat is degraded'
+    $script:HeartbeatStatus = 'HEARTBEAT_FRESH'
+    $script:TransportOk = $null
+    Assert-Equal 'UNKNOWN' (Get-SystemReadyState).operational_health.status 'Missing transport evidence is unknown'
+    $script:TransportOk = $true
+    $script:PortOpen = $false
+    Assert-Equal 'FAILED' (Get-SystemReadyState).operational_health.status 'Observed closed transport port is failed'
+    $script:PortOpen = $true
     $script:LoopRunning = $false
     $degraded = (Get-SystemReadyState).operational_health
     Assert-Equal 'DEGRADED' $degraded.status 'Interactive recovery failure'
@@ -197,4 +228,61 @@ Assert-Equal 0 $script:StartVisibleEdgeCalls "scenario (d): Start-VisibleEdge mu
 
 Write-Output 'Invoke-BrowserEnsureVisible scenario (d): PASS'
 
+# Exercise the shipped consumer and notification deduplicator without sending
+# an external notification or invoking any real recovery operation.
+$verificationFile = Join-Path (Split-Path -Parent $PSScriptRoot) 'tool/dev-console.d/40-watchdog-verification.ps1'
+$supportFile = Join-Path (Split-Path -Parent $PSScriptRoot) 'tool/dev-console.d/55-process-support.ps1'
+Invoke-Expression (Get-FunctionSourceText -Path $verificationFile -Name 'Invoke-WatchdogVerifyAndHeal')
+Invoke-Expression (Get-FunctionSourceText -Path $supportFile -Name 'Invoke-WatchdogAlertIfNeeded')
+$alertFixture = Join-Path ([System.IO.Path]::GetTempPath()) ('health-alert-fixture-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $alertFixture | Out-Null
+$AlertStateFile = Join-Path $alertFixture 'legacy.json'
+$script:AlertCalls = @()
+$script:Delivery = $true
+function Send-WatchdogAlert { param($Status,$Reason) $script:AlertCalls += $Status; return $script:Delivery }
+function Invoke-ScheduledTaskDeclarationSelfHeal { [pscustomobject]@{ ok = $true } }
+function Start-WatchdogLoop { '{"ok":true}' }
+function Start-Sleep { param($Seconds) }
+function Write-WatchdogState { param($Status,$Ok,$Actions,$Detail) }
+function Get-SystemReadyState { return $script:ReadyFixture }
+function New-ReadyFixture($Profile,$Health,$Ready) {
+    [pscustomobject]@{ ok=$Ready; status='fixture'; not_ready=@(); failure_classification=$null; operational_health=[pscustomobject]@{
+        profile=$Profile; status=$Health; alert_severity='warning'; native_browser_available=$false; recovery_supervision_available=$false
+    }}
+}
+try {
+    Set-Content -LiteralPath $AlertStateFile -Value '{"status":"legacy"}'
+    $script:ReadyFixture = New-ReadyFixture 'interactive' 'DEGRADED' $true
+    $r = Invoke-WatchdogVerifyAndHeal -MaxAttempts 1 -SettleSeconds 0
+    Assert-True $r.ok 'Health notification does not change legacy readiness'
+    Invoke-WatchdogVerifyAndHeal -MaxAttempts 1 -SettleSeconds 0 | Out-Null
+    Assert-Equal 1 $script:AlertCalls.Count 'Repeat degraded observation is deduplicated'
+    Assert-Equal 'system-ready:interactive:DEGRADED' $script:AlertCalls[0] 'Profile-aware key'
+    Assert-True ((Get-Content -LiteralPath "$AlertStateFile.operational" -Raw | ConvertFrom-Json).delivered) 'Explicit successful delivery'
+    $script:ReadyFixture = New-ReadyFixture 'interactive' 'FAILED' $false
+    $script:Delivery = $false
+    Invoke-WatchdogVerifyAndHeal -MaxAttempts 1 -SettleSeconds 0 | Out-Null
+    Invoke-WatchdogVerifyAndHeal -MaxAttempts 1 -SettleSeconds 0 | Out-Null
+    Assert-Equal 2 $script:AlertCalls.Count 'Failed delivery is also throttled'
+    Assert-True (-not (Get-Content -LiteralPath "$AlertStateFile.operational" -Raw | ConvertFrom-Json).delivered) 'Failed delivery not recorded as success'
+    $script:ReadyFixture = New-ReadyFixture 'remote-only' 'REMOTE_ONLY' $false
+    $r = Invoke-WatchdogVerifyAndHeal -MaxAttempts 1 -SettleSeconds 0
+    Assert-True (-not $r.ok) 'Remote-only does not bypass explicit verification'
+    Assert-Equal 2 $script:AlertCalls.Count 'Intentional remote-only creates no health alert'
+    Assert-True (-not (Test-Path -LiteralPath "$AlertStateFile.operational")) 'Restoration clears health state'
+    Assert-Equal 'legacy' (Get-Content -LiteralPath $AlertStateFile -Raw | ConvertFrom-Json).status 'Legacy state preserved'
+    $script:ReadyFixture = New-ReadyFixture 'interactive' 'DEGRADED' $true
+    $script:Delivery = $true
+    $held = [System.IO.File]::Open("$AlertStateFile.operational.lock",'OpenOrCreate','ReadWrite','None')
+    try {
+        Invoke-WatchdogVerifyAndHeal -MaxAttempts 1 -SettleSeconds 0 | Out-Null
+        Assert-Equal 2 $script:AlertCalls.Count 'Contended alert lease defers delivery'
+    } finally { $held.Dispose() }
+    Invoke-WatchdogVerifyAndHeal -MaxAttempts 1 -SettleSeconds 0 | Out-Null
+    Assert-Equal 3 $script:AlertCalls.Count 'New degradation after restoration is notified'
+    $script:ReadyFixture = New-ReadyFixture 'interactive' 'HEALTHY' $true
+    Invoke-WatchdogVerifyAndHeal -MaxAttempts 1 -SettleSeconds 0 | Out-Null
+    Assert-True (-not (Test-Path -LiteralPath "$AlertStateFile.operational")) 'Healthy observation clears scoped state'
+} finally { Remove-Item -LiteralPath $alertFixture -Recurse -Force }
+Write-Output 'OPERATIONAL_HEALTH_ALERT_CONSUMPTION_PASS'
 Write-Output '{"ok":true,"status":"SYSTEM_READY_BROWSER_VISIBLE_REGRESSION_GREEN"}'

@@ -2,8 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { assertVisibleWorkerContract } from './visible-worker-contract.mjs';
 
-const source = process.argv[2];
-assert.ok(source, 'Supply playwright-worker/src/worker.js from a pinned smartresponsor/browsing revision.');
+const source = process.argv[2] ?? new URL('../playwright-worker/src/worker.js', import.meta.url);
 const worker = await readFile(source, 'utf8');
 await assertVisibleWorkerContract(worker);
 // Prove the contract still detects removed ownership/attach-failure guards.

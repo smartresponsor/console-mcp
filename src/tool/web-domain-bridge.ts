@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { classifyWebConsumerOutcome } from "../Consumer/Web/WebOutcomePolicy.js";
 import { lstatSync, realpathSync } from "node:fs";
-import { inspectVisibleProcessLeaseRoot } from "../service/visible-browser-process-lock.js";
+import { inspectVisibleProcessLeaseRoot, getDelegatedAdmissionPin } from "../service/visible-browser-process-lock.js";
 import { resolveMcpSiblingRepository } from "../service/mcp-sibling-repository.js";
 import { request } from "node:http";
 import { createRequire } from "node:module";
@@ -104,17 +104,27 @@ export function registerWebDomainBridgeTools(server: McpServer, authConfig: Cons
     server.registerTool(consoleName, {
       description: definition.description + (["write.web.form.proposal.preview", "write.web.form.fill"].includes(consoleName)
         ? " Local secrets use one or two exact password fields sharing a secretRef in the visible session. Never pass credential values. Authorize the complete field set with one receipt; filling never submits and requires local quarantine cleanup afterward."
-        : ""),
+        : "") + (consoleName === "write.web.page.click" ? " Explicit optional-cookie rejection uses cookieConsentAction=reject_optional, approved=true, expectedUrl, exact target and revisions. Never accept all cookies or supply a click selector for this action." : ""),
       inputSchema: typeof (definition.inputSchema as z.ZodObject<z.ZodRawShape>).extend === "function"
         ? (definition.inputSchema as z.ZodObject<z.ZodRawShape>).extend({
           browserSession: browserSessionSchema,
+          ...(consoleName === "write.web.browser.bind" ? { workflowControl: webZod.discriminatedUnion("action", [
+            webZod.object({action:webZod.literal("reserve"),workflowId:webZod.string().uuid(),level:webZod.enum(["browser","target"]),ttlMs:webZod.number().int().min(1).max(30000)}).strict(),
+            webZod.object({action:webZod.literal("renew"),workflowId:webZod.string().uuid(),generation:webZod.string().uuid(),ttlMs:webZod.number().int().min(1).max(30000)}).strict(),
+            webZod.object({action:webZod.literal("release"),workflowId:webZod.string().uuid(),generation:webZod.string().uuid()}).strict()
+          ]).optional() } : {}),
+          ...(["read_.web.page.capture","write.web.form.proposal.preview","write.web.form.fill"].includes(consoleName) ? { workflowFence:webZod.object({workflowId:webZod.string().uuid(),generation:webZod.string().uuid()}).strict().optional() } : {}),
           ...(consoleName === "write.web.form.fill" ? { approvalText: webZod.string().optional() } : {}),
+          ...(consoleName === "write.web.page.click" ? { cookieConsentAction: webZod.literal("reject_optional").optional(), approved: webZod.boolean().optional(), expectedUrl: webZod.string().optional() } : {}),
           ...(["read_.web.page.capture", "write.web.form.proposal.preview", "write.web.target.open"].includes(consoleName) ? { targetId: webZod.string().regex(/^[A-Fa-f0-9]{32}$/).optional() } : {}),
         })
         : definition.inputSchema,
       ...registration,
     }, async (input) => {
       const rawInput = isRecord(input) ? input : {};
+      // The guarded Console dispatcher consumes these fields; the provider may never interpret them.
+      if (rawInput.workflowControl !== undefined || rawInput.workflowFence !== undefined)
+        return textResult({ok:false,status:"WEB_WORKFLOW_DISPATCH_REQUIRED",automatic_retry_allowed:false});
       if (consoleName === "read_.web.page.capture" && "actionEvidenceId" in rawInput) {
         const session=rawInput.browserSession;
         if (!["isolated","visible","grants"].includes(String(session)) || Object.keys(rawInput).some(k=>!["actionEvidenceId","browserSession"].includes(k)))
@@ -124,6 +134,21 @@ export function registerWebDomainBridgeTools(server: McpServer, authConfig: Cons
       }
       const requestedSession = rawInput.browserSession === "grants" ? "grants" : rawInput.browserSession === "visible" || (!rawInput.browserSession && consoleName === "write.web.form.proposal.preview") || (!rawInput.browserSession && consoleName.startsWith("write.web.form.") && typeof rawInput.expectedTargetId === "string") ? "visible" : "isolated";
       const { browserSession: _browserSession, ...domainInput } = rawInput;
+      if (consoleName === "write.web.page.click" && domainInput.cookieConsentAction !== undefined) {
+        const allowed = domainInput.cookieConsentAction === "reject_optional" && domainInput.approved === true
+          && typeof domainInput.expectedTargetId === "string" && /^[a-f0-9]{32}$/i.test(domainInput.expectedTargetId)
+          && ["expectedPageRevision", "expectedFormRevision"].every(k => typeof domainInput[k] === "string" && /^[a-f0-9]{64}$/i.test(domainInput[k] as string))
+          && typeof domainInput.expectedUrl === "string" && /^https?:\/\//i.test(domainInput.expectedUrl)
+          && !domainInput.text && !domainInput.selector && (domainInput.nth === undefined || domainInput.nth === 0)
+          && !domainInput.expectedOutcome && ["isolated","visible"].includes(String(rawInput.browserSession));
+        if (!allowed) return textResult({ok:false,status:"WEB_APPROVAL_REQUIRED",automatic_retry_allowed:false});
+        const cookiePayload = attachConsoleExecutionCorrelation("web.click", {
+          cookieConsentAction:"reject_optional", approved:true, expectedUrl:domainInput.expectedUrl,
+          expectedTargetId:domainInput.expectedTargetId, expectedPageRevision:domainInput.expectedPageRevision,
+          expectedFormRevision:domainInput.expectedFormRevision, actionEvidenceId:randomUUID()
+        });
+        return textResult(await callWebDomainWorker({...definition,route:"/cookie-reject-optional"},cookiePayload,rawInput.browserSession as "isolated"|"visible"));
+      }
       let payload = attachConsoleExecutionCorrelation(definition.capabilityName, definition.toPayload(domainInput));
       if (["web.click","web.submit_after_approval"].includes(definition.capabilityName) && isRecord(payload)) payload={...payload,actionEvidenceId:randomUUID()};
       // Secret references cross the MCP boundary; values are resolved only by the
@@ -173,6 +198,9 @@ export function registerWebDomainBridgeTools(server: McpServer, authConfig: Cons
       if (requestedSession === "grants" && consoleName === "write.web.browser.bind" && typeof domainInput.targetId === "string") {
         return textResult(await callWebDomainWorker(definition, payload, "grants"));
       }
+      if (consoleName === "write.web.browser.bind" && getDelegatedAdmissionPin()) {
+        return textResult(await callWebDomainWorker(definition, payload, "isolated"));
+      }
       if (consoleName === "write.web.browser.bind" && typeof domainInput.targetId === "string") {
         const targetId = domainInput.targetId;
         const matches: Array<"isolated" | "visible"> = [];
@@ -201,10 +229,10 @@ export function registerWebDomainBridgeTools(server: McpServer, authConfig: Cons
         return textResult(await callWebDomainWorker(definition, payload, matches[0]));
       }
       if (consoleName === "write.web.target.open" && typeof domainInput.targetId === "string") {
-        return textResult(await callWebDomainWorker(definition, { ...(isRecord(payload) ? payload : {}), targetId: domainInput.targetId }, requestedSession === "grants" ? "grants" : "visible"));
+        return textResult(await callWebDomainWorker(definition, { ...(isRecord(payload) ? payload : {}), targetId: domainInput.targetId }, getDelegatedAdmissionPin() ? "isolated" : requestedSession === "grants" ? "grants" : "visible"));
       }
       if (consoleName === "write.web.page.click" && typeof domainInput.expectedTargetId === "string") {
-        return textResult(await callWebDomainWorker(definition, payload, requestedSession === "grants" ? "grants" : "visible"));
+        return textResult(await callWebDomainWorker(definition, payload, rawInput.browserSession === "isolated" ? "isolated" : requestedSession === "grants" ? "grants" : "visible"));
       }
       return textResult(await callWebDomainWorker(definition, payload, requestedSession));
     });
@@ -302,7 +330,7 @@ function attachConsoleExecutionCorrelation(capabilityName: string, rawPayload: u
   };
 }
 
-const pairedGuardedRoutes = new Set(["/connector-sync-execute", "/browser-bind", "/open", "/open-job", "/chatgpt-snapshot", "/page-capture", "/page-capture-dom", "/page-capture-form", "/wait-for-ready", "/inspect", "/extract-form", "/propose", "/fill-after-approval", "/upload-artifact", "/click", "/review-before-submit", "/submit-after-approval"]);
+const pairedGuardedRoutes = new Set(["/connector-sync-execute", "/browser-bind", "/open", "/open-job", "/chatgpt-snapshot", "/page-capture", "/page-capture-dom", "/page-capture-form", "/wait-for-ready", "/inspect", "/extract-form", "/propose", "/fill-after-approval", "/upload-artifact", "/click", "/cookie-reject-optional", "/review-before-submit", "/submit-after-approval"]);
 const pairedDiagnosticRoutes = new Set(["/browser-status", "/health-full", "/shared-browser-status", "/connector-sync-plan", "/browser-cdp-targets", "/browser-targets", "/browser-cdp-verify-chatgpt-home", "/browser-cdp-cleanup-plan-chatgpt-home", "/action-evidence-status"]);
 
 export function resolvePairedWebDispatch(route: string, access: "read" | "write", url: URL, token: string, leaseRoot: {identity: string} | null):
@@ -339,7 +367,9 @@ async function callWebDomainWorker(definition: WebDomainDefinition, payload: unk
       ? resolvePairedWebDispatch(definition.route, definition.access, worker.url, token, inspectVisibleProcessLeaseRoot())
       : {ok: true as const, route: definition.route, leaseIdentity: undefined};
     if (!dispatch.ok) return dispatch;
-    const response = await webWorkerRequest(worker.url, dispatch.route, body, token, timeoutMs, dispatch.leaseIdentity);
+    const pin = getDelegatedAdmissionPin();
+    if (pin && !dispatch.leaseIdentity) return {ok:false,status:"WEB_SHARED_LEASE_ADMISSION_LOST",mutation_attempted:false,automatic_retry_allowed:false};
+    const response = await webWorkerRequest(worker.url, dispatch.route, body, token, timeoutMs, dispatch.leaseIdentity, pin);
     const parsed = parseJsonObject(response.body);
     if (parsed) {
       if (actionEvidenceId && parsed.actionEvidenceId !== undefined && parsed.actionEvidenceId !== actionEvidenceId) {
@@ -438,6 +468,7 @@ function webWorkerRequest(
   token: string,
   timeoutMs: number,
   leaseRootIdentity?: string,
+  pin?: {browserInstance:string;targetId:string},
 ): Promise<{ statusCode: number; body: string }> {
   return new Promise((resolveRequest, rejectRequest) => {
     const basePath = workerUrl.pathname.replace(/\/+$/, "");
@@ -450,6 +481,10 @@ function webWorkerRequest(
       headers.authorization = `Bearer ${token}`;
     }
     if (leaseRootIdentity) headers["x-console-browser-lease-root"] = leaseRootIdentity;
+    if (pin) {
+      headers["x-console-browser-instance"] = pin.browserInstance;
+      headers["x-console-browser-target"] = pin.targetId;
+    }
 
     const req = request({
       protocol: workerUrl.protocol,

@@ -142,7 +142,7 @@ class FixedHost:
             wp=switch.verify_worker()
             wi=live['proc_identity'](wp)
             c=live['proc_snapshot'](cp,switch.console,switch.browsing)
-            w=live['proc_snapshot'](wp,switch.console,switch.browsing,True)
+            w=live['proc_snapshot'](wp,switch.console,switch.browsing,True,worker_source=b['pair'].get('workerSource','browsing'))
             result=self.m['runtime']['verify_effective'](switch.console,switch.browsing,b['pair'],c,w)
             need(result['status']=='PAIR_EFFECTIVE_RUNTIME_PASS' and result['consolePid']==cp and result['workerPid']==wp,'FIXED_HOST_EFFECTIVE_RUNTIME')
             need(live['proc_identity'](wp)==wi and switch.verify_worker()==wp,'FIXED_HOST_WORKER_DRIFT')

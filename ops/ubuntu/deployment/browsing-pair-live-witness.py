@@ -59,7 +59,8 @@ def module_hash(root,path):
         require(len(data)==s.st_size and stamp(s)==stamp(os.fstat(f.fileno()))==stamp(p.lstat()),'PAIR_WITNESS_MODULE_DRIFT')
     return hashlib.sha256(data).hexdigest()
 
-def proc_snapshot(pid,console,browsing,worker=False):
+def proc_snapshot(pid,console,browsing,worker=False,*,worker_source='browsing'):
+    require(worker_source in ('browsing','console'),'PAIR_WITNESS_WORKER_SOURCE')
     before=proc_identity(pid)
     proc=Path('/proc')/str(pid)
     root=proc/'root'
@@ -82,7 +83,7 @@ def proc_snapshot(pid,console,browsing,worker=False):
     lock_hash=module_hash(root,lock_path)
     result=dict(pid=pid,uid=993,leaseIdentity=f'{s.st_dev}:{s.st_ino}',leaseMode=stat.S_IMODE(s.st_mode),leaseUid=s.st_uid,
                 env=env,argv=argv,lockModuleSha256=lock_hash)
-    if worker:result['workerSha256']=module_hash(root,browsing/WORKER)
+    if worker:result['workerSha256']=module_hash(root,(console if worker_source=='console' else browsing)/WORKER)
     else:
         # The live bind-mounted entrypoint must be the sealed candidate inode.
         loaded=(root/str(LIVE/'dist/index.js').lstrip('/')).stat()
@@ -164,7 +165,7 @@ def witness(console,browsing,pair,runtime,show,rpc,generation,*,diagnostic=None)
     cp=unit_pid(show,CONSOLE_UNIT);wp=unit_pid(show,WORKER_UNIT)
     ci,wi=proc_identity(cp),proc_identity(wp)
     require(listener_pid(3334)==cp and listener_pid(8791)==wp,'PAIR_WITNESS_LISTENER_MISMATCH')
-    c=proc_snapshot(cp,console,browsing);w=proc_snapshot(wp,console,browsing,True)
+    c=proc_snapshot(cp,console,browsing);w=proc_snapshot(wp,console,browsing,True,worker_source=pair.get('workerSource','browsing'))
     result=runtime['verify_effective'](console,browsing,pair,c,w)
     if diagnostic is None:
         ingress=ingress_health(rpc(cp,3334,'read_.system.console.health'),cp,generation)

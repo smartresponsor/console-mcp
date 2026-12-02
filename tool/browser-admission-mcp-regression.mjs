@@ -2,6 +2,10 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { randomUUID } from "node:crypto";
+import { mkdtemp, chmod, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { consoleToolOutputSchema, textResult } from "../dist/tool/common.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -10,6 +14,11 @@ import { z } from "zod";
 import { runWithMcpRequestContext } from "../dist/Infrastructure/Diagnostics/RequestContext.js";
 import { enforceVisibleBrowserTools } from "../dist/service/visible-browser-tools.js";
 
+const root = await mkdtemp(join(tmpdir(), "browser-admission-http-"));
+await chmod(root, 0o700);
+const savedEnv = { CONSOLE_MCP_VISIBLE_OS_LEASES: process.env.CONSOLE_MCP_VISIBLE_OS_LEASES, CONSOLE_MCP_VISIBLE_LEASE_ROOT: process.env.CONSOLE_MCP_VISIBLE_LEASE_ROOT };
+process.env.CONSOLE_MCP_VISIBLE_OS_LEASES = process.platform === "linux" ? "required" : "";
+process.env.CONSOLE_MCP_VISIBLE_LEASE_ROOT = root;
 const port = process.platform === "win32" ? 9223 : 9224;
 const targetId = "a".repeat(32);
 const evidence = {
@@ -27,7 +36,9 @@ let inspections = 0;
 let executions = 0;
 let beforeInspection;
 let failure;
+let failAfterDispatch = false;
 const probes = {
+  readVersion: async p => ({webSocketDebuggerUrl: `ws://127.0.0.1:${p}${evidence.browserInstance}`}),
   select: async () => admitted,
   inspect: async () => {
     inspections++;
@@ -35,7 +46,12 @@ const probes = {
     return failure ?? admitted;
   },
 };
-const text = body => ({ content: [{ type: "text", text: JSON.stringify(body) }] });
+const text = textResult;
+const verdict = result => {
+  const body = JSON.parse(result.content[0].text);
+  assert.deepEqual(result.structuredContent, body, "MCP text and structured verdict must agree");
+  return body;
+};
 const scopes = new Map([["Bearer fixture-first", "fixture-first"], ["Bearer fixture-second", "fixture-second"]]);
 
 const http = createServer((req, res) => {
@@ -47,10 +63,10 @@ const http = createServer((req, res) => {
   void runWithMcpRequestContext(randomUUID(), async () => {
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     const server = enforceVisibleBrowserTools(new McpServer({ name: "browser-admission-fixture", version: "1" }), probes);
-    server.registerTool("write.web.browser.bind", { inputSchema: { targetId: z.string(), browserSession: z.literal("visible") } },
+    server.registerTool("write.web.browser.bind", { inputSchema: { targetId: z.string(), browserSession: z.literal("visible") }, outputSchema: consoleToolOutputSchema },
       async () => text({ ok: true, status: "WEB_TARGET_BOUND" }));
-    server.registerTool("write.web.page.click", { inputSchema: { browserSession: z.literal("visible") } },
-      async () => { executions++; return text({ ok: true, status: "FIXTURE_HANDLED" }); });
+    server.registerTool("write.web.page.click", { inputSchema: { browserSession: z.literal("visible") }, outputSchema: consoleToolOutputSchema },
+      async () => { executions++; if(failAfterDispatch) failure = {...admitted,ok:false,reason:"POST_OPERATION_VISIBILITY_UNKNOWN",status:"WEB_POST_OPERATION_PROOF_LOST",visibility_verified:false,user_interaction_ready:false}; return text({ ok: true, status: "FIXTURE_HANDLED" }); });
     res.once("close", () => { void server.close(); });
     await server.connect(transport);
     await transport.handleRequest(req, res);
@@ -66,7 +82,7 @@ try {
     const endpoint = new URL(`http://127.0.0.1:${http.address().port}/mcp`);
     await client.connect(new StreamableHTTPClientTransport(endpoint, { requestInit: { headers: { authorization } } }));
     const bound = await client.callTool({ name: "write.web.browser.bind", arguments: { targetId, browserSession: "visible" } });
-    assert.equal(JSON.parse(bound.content[0].text).ok, true);
+    assert.equal(verdict(bound).ok, true);
   }
   const click = client => client.callTool({ name: "write.web.page.click", arguments: { browserSession: "visible" } });
   let reachedInspection;
@@ -79,7 +95,7 @@ try {
   const inspected = inspections;
   try {
     const busy = await click(clients[1]);
-    const denial = JSON.parse(busy.content[0].text);
+    const denial = verdict(busy);
     assert.equal(busy.isError, true);
     assert.equal(denial.status, "WEB_SESSION_LEASE_BUSY");
     assert.equal(denial.automatic_retry_allowed, false);
@@ -90,24 +106,53 @@ try {
     beforeInspection = undefined;
     releaseInspection();
   }
-  assert.equal(JSON.parse((await first).content[0].text).ok, true);
+  assert.equal(verdict(await first).ok, true);
   assert.equal(executions, 1);
-  failure = { ...admitted, ok: false, reason: "DESKTOP_AGENT_SOCKET_PERMISSION_DENIED",
-    status: "WEB_DESKTOP_AGENT_SOCKET_PERMISSION_DENIED", cdp_observation: "AVAILABLE",
-    cdp_ready: false, visibility_verified: false, user_interaction_ready: false };
-  const refused = await click(clients[1]);
-  const denial = JSON.parse(refused.content[0].text);
-  assert.equal(refused.isError, true);
-  assert.equal(denial.status, failure.status);
-  assert.equal(denial.cdp_observation, "AVAILABLE");
-  assert.equal(denial.automatic_retry_allowed, false);
-  assert.equal(executions, 1);
-  failure = undefined;
-  assert.equal(JSON.parse((await click(clients[1])).content[0].text).ok, true);
-  assert.equal(executions, 2);
-  console.log("BROWSER_ADMISSION_MCP_PASS (two authenticated scopes, contention, typed IPC denial, release, no replay)");
+  const matrix = [
+    ["DESKTOP_AGENT_SOCKET_MISSING","WEB_DESKTOP_AGENT_SOCKET_MISSING","AVAILABLE"],
+    ["DESKTOP_AGENT_SOCKET_PERMISSION_DENIED","WEB_DESKTOP_AGENT_SOCKET_PERMISSION_DENIED","AVAILABLE"],
+    ["DESKTOP_AGENT_CONNECTION_REFUSED","WEB_DESKTOP_AGENT_CONNECTION_REFUSED","AVAILABLE"],
+    ["DESKTOP_AGENT_IPC_TIMEOUT","WEB_DESKTOP_AGENT_IPC_TIMEOUT","AVAILABLE"],
+    ["DESKTOP_AGENT_INVALID_REPLY","WEB_DESKTOP_AGENT_INVALID_REPLY","AVAILABLE"],
+    ["DESKTOP_AGENT_PEER_MISMATCH","WEB_DESKTOP_AGENT_PEER_MISMATCH","AVAILABLE"],
+    ["DESKTOP_AGENT_IDENTITY_MISMATCH","WEB_DESKTOP_AGENT_IDENTITY_MISMATCH","AVAILABLE"],
+    ["SESSION_UNAVAILABLE","WEB_CDP_SESSION_UNAVAILABLE","UNAVAILABLE"],
+    ["BROWSER_TARGET_STALE","WEB_BROWSER_TARGET_STALE","AVAILABLE"],
+    ["VISIBILITY_UNKNOWN","WEB_VISIBILITY_PROOF_UNDETERMINED","AVAILABLE"],
+    ["CROSS_PROCESS_LEASE_RECOVERY_REQUIRED","WEB_SESSION_LEASE_RECOVERY_REQUIRED","AVAILABLE"],
+  ];
+  for(const [reason,status,cdp_observation] of matrix) {
+    failure={...admitted,ok:false,reason,status,cdp_observation,cdp_ready:false,visibility_verified:false,user_interaction_ready:false};
+    const refused=await click(clients[1]), denial=verdict(refused);
+    assert.equal(refused.isError,true,reason);
+    assert.equal(denial.status,status,reason);
+    assert.equal(denial.cdp_observation,cdp_observation);
+    assert.equal(denial.automatic_retry_allowed,false);
+    assert.equal(denial.mutation_attempted,false);
+    assert.equal(denial.visibility_verified,false);
+    assert.equal(denial.evidence.verifiedAt,null);
+    assert.ok(denial.resolution?.actor && denial.resolution?.action);
+    assert.equal(executions,1);
+  }
+  failure=undefined;
+  assert.equal(verdict(await click(clients[1])).ok,true);
+  assert.equal(executions,2);
+  failAfterDispatch=true;
+  const uncertain=await click(clients[0]), final=verdict(uncertain);
+  assert.equal(uncertain.isError,true);
+  assert.equal(final.ok,false);
+  assert.equal(final.status,"WEB_POST_OPERATION_PROOF_LOST");
+  assert.equal(final.outcome_unknown,true);
+  assert.equal(final.automatic_retry_allowed,false);
+  assert.equal(executions,3);
+  // The fixture never replays a mutation. A separate fresh operation only
+  // follows explicit recovery of the simulated native proof.
+  failAfterDispatch=false;failure=undefined;
+  console.log("BROWSER_ADMISSION_MCP_PASS (two clients, contention, 11 typed denials, post-proof loss, structured verdict parity)");
 } finally {
   await Promise.all(clients.map(client => client.close()));
   http.close();
   await once(http, "close");
+  for(const [key,value] of Object.entries(savedEnv)){if(value===undefined)delete process.env[key];else process.env[key]=value;}
+  await rm(root,{recursive:true,force:true});
 }
