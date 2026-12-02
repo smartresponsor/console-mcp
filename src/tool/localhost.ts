@@ -490,7 +490,11 @@ function resolveAttrUrl(raw: string | null, baseUrl: URL): string | null {
 }
 
 function stripHtml(html: string): string {
-  return html.replace(/<script\b[\s\S]*?<\/script>/gi, " ").replace(/<style\b[\s\S]*?<\/style>/gi, " ").replace(/<!--[\s\S]*?-->/g, " ").replace(/<[^>]+>/g, " ");
+  return html
+    .replace(/<script\b[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style\b[\s\S]*?<\/style>/gi, " ")
+    .replace(new RegExp("<!--[\\s\\S]*?-->", "g"), " ")
+    .replace(/<[^>]+>/g, " ");
 }
 
 function clean(text: string | null): string | null {

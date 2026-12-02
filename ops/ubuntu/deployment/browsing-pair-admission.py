@@ -228,7 +228,8 @@ def verify_tree(root, commit, manifest_pin, uid):
     require(root.name==commit,'PAIR_ROOT_IDENTITY')
     return verify_release(root,uid,commit=commit,manifest_pin=manifest_pin,dependency_links_only=True)
 
-def verify_pair(console,browsing,console_sha,browsing_sha,console_pin,browsing_pin,uid):
+def verify_pair(console,browsing,console_sha,browsing_sha,console_pin,browsing_pin,uid,*,worker_source='browsing'):
+    require(worker_source in ('browsing','console'),'PAIR_WORKER_SOURCE')
     c=verify_tree(console,console_sha,console_pin,uid)
     b=verify_tree(browsing,browsing_sha,browsing_pin,uid)
     cf,bf=c['files'],b['files']
@@ -239,12 +240,19 @@ def verify_pair(console,browsing,console_sha,browsing_sha,console_pin,browsing_p
               'leaseModuleSha256':cf[LOCK],'sessionModuleSha256':cf[SESSION]}
     require(b.get('schemaVersion')==2 and b.get('console')==expected,'PAIR_CONSOLE_BINDING')
     require(b.get('lockfiles')=={n:bf[n] for n in LOCKFILES},'PAIR_BROWSING_LOCKFILES')
-    return {'status':'BROWSING_PAIR_INVENTORY_PASS','consoleSHA':console_sha,
+    result={'status':'BROWSING_PAIR_INVENTORY_PASS','consoleSHA':console_sha,
             'browsingSHA':browsing_sha,'consoleManifestSha256':console_pin,
             'browsingManifestSha256':browsing_pin,'leaseModuleSha256':cf[LOCK],
             'workerSha256':bf[WORKER],'activationEligible':False}
+    if worker_source=='console':
+        required=(WORKER,'playwright-worker/package.json','playwright-worker/package-lock.json',
+                  'playwright-worker/node_modules/express/package.json',
+                  'playwright-worker/node_modules/@playwright/test/package.json')
+        require(all(hex_value(cf.get(n),DIGEST) for n in required),'PAIR_CONSOLE_WORKER_INCOMPLETE')
+        result.update(workerSource='console',workerSha256=cf[WORKER])
+    return result
 
-def admission(console_sha,browsing_sha,console_pin,browsing_pin):
+def admission(console_sha,browsing_sha,console_pin,browsing_pin,*,worker_source='browsing'):
     """Production entrypoint for a separately reviewed root-owned caller."""
     require(os.getuid()==os.geteuid()==0,'PAIR_ROOT_REQUIRED')
     require(hex_value(console_sha,SHA) and hex_value(browsing_sha,SHA),'PAIR_INVALID_SHA')
@@ -257,13 +265,15 @@ def admission(console_sha,browsing_sha,console_pin,browsing_pin):
         for p in reversed(root.parents):
             protected(p,0,True)
         protected(root,0,True)
-    return verify_pair(console,browsing,console_sha,browsing_sha,console_pin,browsing_pin,0)
+    return verify_pair(console,browsing,console_sha,browsing_sha,console_pin,browsing_pin,0,worker_source=worker_source)
 
 
 def parse_policy(raw, console_sha):
     p=json.loads(raw,object_pairs_hook=unique)
     names={'schemaVersion','consoleSHA','browsingSHA','consoleManifestSha256','browsingManifestSha256'}
-    require(type(p) is dict and set(p)==names and type(p['schemaVersion']) is int and p['schemaVersion']==1,'PAIR_POLICY_SCHEMA')
+    require(type(p) is dict and type(p.get('schemaVersion')) is int,'PAIR_POLICY_SCHEMA')
+    require((p['schemaVersion']==1 and set(p)==names) or
+            (p['schemaVersion']==2 and set(p)==names|{'workerSource'} and p['workerSource']=='console'),'PAIR_POLICY_SCHEMA')
     require(p['consoleSHA']==console_sha and hex_value(p['consoleSHA'],SHA) and hex_value(p['browsingSHA'],SHA),'PAIR_POLICY_SHA')
     require(all(hex_value(p[n],DIGEST) for n in ('consoleManifestSha256','browsingManifestSha256')),'PAIR_POLICY_PIN')
     return p
@@ -277,7 +287,7 @@ def authorized_binding(console_sha):
     require(stat.S_IMODE(protected(path,0).st_mode)==0o600,'PAIR_POLICY_MODE')
     raw=read(path,0,65536)
     p=parse_policy(raw,console_sha)
-    result=admission(p['consoleSHA'],p['browsingSHA'],p['consoleManifestSha256'],p['browsingManifestSha256'])
+    result=admission(p['consoleSHA'],p['browsingSHA'],p['consoleManifestSha256'],p['browsingManifestSha256'],worker_source=p.get('workerSource','browsing'))
     require(read(path,0,65536)==raw,'PAIR_POLICY_CHANGED')
     return dict(result,policySha256=digest(raw))
 

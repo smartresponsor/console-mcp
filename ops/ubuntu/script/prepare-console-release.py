@@ -66,6 +66,24 @@ def fingerprint(dist):
     return digest.hexdigest()[:16]
 
 
+def pinned_package_lock(package_root):
+    lock = json.loads((package_root / 'package-lock.json').read_text())
+    for name, item in lock['packages'].items():
+        if name and (item.get('link') or not item.get('integrity') or not item.get('resolved', '').startswith('https://registry.npmjs.org/')):
+            raise RuntimeError('Unpinned dependency; staging preserved')
+
+
+def worker_package(stage):
+    worker = stage / 'playwright-worker'
+    if not worker.exists():
+        return None  # Historical releases remain buildable.
+    for name in ('package.json', 'package-lock.json', 'src/worker.js'):
+        if not (worker / name).is_file():
+            raise RuntimeError('CONSOLE_WORKER_SOURCE_INCOMPLETE')
+    pinned_package_lock(worker)
+    return worker
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source', required=True, type=Path)
@@ -98,7 +116,7 @@ def main():
     stage = base / ('.staging-' + uuid.uuid4().hex)
     stage.mkdir(mode=0o700)
     # Use committed bytes, not mutable source/dependency files owned by the running service.
-    wanted = ['src', 'tool', 'policy', 'config', 'ops', 'bin', 'prompt', 'package.json', 'package-lock.json', 'tsconfig.json']
+    wanted = ['src', 'tool', 'policy', 'config', 'ops', 'bin', 'prompt', 'playwright-worker', 'package.json', 'package-lock.json', 'tsconfig.json']
     paths = [name for name in wanted if git(source, 'ls-tree', '--name-only', args.sha, '--', name).strip()]
     archive = git(source, 'archive', '--format=tar', args.sha, '--', *paths)
     if source_attestation(source,args.sha)!=attestation:
@@ -111,16 +129,17 @@ def main():
     package = json.loads((stage / 'package.json').read_text())
     if package['scripts']['build'] != 'tsc -p tsconfig.json':
         raise RuntimeError('Build command changed; explicit review required')
-    lock = json.loads((stage / 'package-lock.json').read_text())
-    for name, item in lock['packages'].items():
-        if name and (item.get('link') or not item.get('integrity') or not item.get('resolved', '').startswith('https://registry.npmjs.org/')):
-            raise RuntimeError('Unpinned dependency; staging preserved')
+    pinned_package_lock(stage)
+    worker = worker_package(stage)
     for item in [stage, *stage.rglob('*')]:
         os.chown(item, alex.pw_uid, alex.pw_gid, follow_symlinks=False)
     env = ['HOME=' + alex.pw_dir, 'USER=alex', 'PATH=/usr/bin:/bin']
     for command in (['npm', 'ci', '--ignore-scripts', '--no-audit', '--no-fund'],
                     ['npm', 'run', 'build'], ['npm', 'prune', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund']):
         subprocess.run(['/usr/sbin/runuser', '-u', 'alex', '--', '/usr/bin/setpriv', '--no-new-privs', '/usr/bin/env', '-i', *env, *command], cwd=stage, check=True, timeout=600)
+    if worker is not None:
+        subprocess.run(['/usr/sbin/runuser', '-u', 'alex', '--', '/usr/bin/setpriv', '--no-new-privs', '/usr/bin/env', '-i', *env,
+                        'npm', 'ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund'], cwd=worker, check=True, timeout=600)
     files = {}
     for item in [stage, *stage.rglob('*')]:
         info = item.lstat()

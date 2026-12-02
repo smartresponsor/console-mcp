@@ -155,7 +155,7 @@ def verify_inventory(tree,sha,expected):
 
 def verify_source_members(repo,tree,sha,files):
     # Compare every admitted tracked source member, not mutable checkout bytes.
-    wanted=('src','tool','policy','config','ops','bin','prompt','package.json','package-lock.json','tsconfig.json')
+    wanted=('src','tool','policy','config','ops','bin','prompt','playwright-worker','package.json','package-lock.json','tsconfig.json')
     raw=git(repo,'ls-tree','-rz','--full-tree',sha,'--',*wanted)
     names=set()
     for entry in raw.split(b'\0'):
@@ -365,7 +365,7 @@ print(json.dumps(b))
 
 def snapshot_source(repo,tree,sha):
     """Extract exact committed blobs without tar extraction or worktree code."""
-    wanted=('src','tool','policy','config','ops','bin','prompt','package.json','package-lock.json','tsconfig.json')
+    wanted=('src','tool','policy','config','ops','bin','prompt','playwright-worker','package.json','package-lock.json','tsconfig.json')
     tree.mkdir(mode=0o755);tree.chmod(0o755)
     raw=git(repo,'ls-tree','-rz','--full-tree',sha,'--',*wanted)
     seen=set();total=0

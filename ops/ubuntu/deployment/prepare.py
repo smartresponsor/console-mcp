@@ -17,6 +17,7 @@ import secrets
 import shutil
 import subprocess
 import time
+import tempfile
 import uuid
 
 B = Path('/opt/console-mcp-deploy')
@@ -175,8 +176,8 @@ def current_release(gates):
     return tree
 
 
-def checkpoint(generation, pid):
-    dest = B / 'checkpoints' / generation
+def checkpoint(generation, pid, *, destination=None):
+    dest = B / 'checkpoints' / generation if destination is None else destination
     dest.mkdir(parents=True, mode=0o700)
     shutil.copyfile(SYSTEM / 'console-mcp.service', dest / 'console-mcp.service')
     shutil.copytree(SYSTEM / 'console-mcp.service.d', dest / 'dropins')
@@ -199,6 +200,44 @@ def checkpoint(generation, pid):
     for path in dest.rglob('*'):
         path.chmod(0o700 if path.is_dir() else 0o600)
     return dest
+
+
+def publish_guarded_checkpoint(generation,pid,checkpoint_module,identity,*,capture=checkpoint,uid=0):
+    """Publish or reuse only a complete, exact pre-effect checkpoint.
+    Caller holds the administrative flock and verified sealed owner intent.
+    """
+    if not re.fullmatch(r'[0-9]{8}T[0-9]{6}Z-[0-9a-f]{32}',generation):
+        raise RuntimeError('PREPARE_CHECKPOINT_GENERATION')
+    parent=B/'checkpoints'
+    parent.mkdir(mode=0o700,exist_ok=True)
+    st=parent.lstat()
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid!=uid or st.st_mode&0o022:
+        raise RuntimeError('PREPARE_CHECKPOINT_PARENT')
+    final=parent/generation
+    existing=os.path.lexists(final)
+    with tempfile.TemporaryDirectory(prefix='.prepare-checkpoint-',dir=parent) as directory:
+        staged=Path(directory)/generation
+        capture(generation,pid,destination=staged)
+        receipt=staged/'prepare-origin.json'
+        with os.fdopen(os.open(receipt,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600),'wb') as stream:
+            stream.write((json.dumps(identity,sort_keys=True,separators=(',',':'),allow_nan=False)+'\n').encode())
+            stream.flush();os.fsync(stream.fileno())
+        pin=checkpoint_module['seal'](staged,generation,uid)
+        if existing:
+            try:
+                checkpoint_module['verify'](final,generation,pin,uid)
+            except (OSError,ValueError,RuntimeError) as error:
+                raise RuntimeError('PREPARE_CHECKPOINT_REVIEW_REQUIRED') from error
+            return final,pin,True
+        if os.path.lexists(final):
+            raise RuntimeError('PREPARE_CHECKPOINT_PUBLICATION_RACE')
+        # Cooperating root operators serialize through the existing lock.
+        staged.rename(final)
+        fd=os.open(parent,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+        try:os.fsync(fd)
+        finally:os.close(fd)
+        checkpoint_module['verify'](final,generation,pin,uid)
+        return final,pin,False
 
 
 def stop_check(unit):
@@ -326,10 +365,21 @@ def prepare(sha, source, deploy, gates):
         reg['browsingPair']=pair
         reg['browsingRuntimePlan']=runtime_plan
         reg,rollback_runtime=verify_guarded_inputs(reg,source,deploy,guarded[0])
-    saved_checkpoint=checkpoint(generation,pid)
-    if pair is not None:
+    if pair is None:
+        saved_checkpoint=checkpoint(generation,pid)
+    else:
         checkpoint_module=runpy.run_path(str(source/'browsing-pair-checkpoint.py'),run_name='pair_checkpoint')
-        reg['checkpointManifestSha256']=checkpoint_module['seal'](saved_checkpoint,generation)
+        origin=dict(schemaVersion=1,candidate=sha,checkpoint=generation,incumbent=old.name,
+                    processIdentity=gates['process_identity'](pid),guardedIntentSha256=hashlib.sha256(guarded[0]).hexdigest())
+        saved_checkpoint,pin,reused=publish_guarded_checkpoint(generation,pid,checkpoint_module,origin)
+        reg['checkpointManifestSha256']=pin
+        if gates['process_identity'](pid)!=origin['processIdentity'] or int(gates['show']('console-mcp.service','MainPID'))!=pid:
+            raise RuntimeError('PREPARE_CHECKPOINT_INCUMBENT_DRIFT')
+        if reused:
+            fence=runpy.run_path(str(source/'browsing-pair-release-fence.py'),run_name='prepare_retirement_fence')
+            service=runpy.run_path(str(source/'browsing-pair-host-service.py'),run_name='prepare_retirement_service')
+            if fence['require_retired'](service['empty']) is not True:
+                raise RuntimeError('PREPARE_CHECKPOINT_REVIEW_REQUIRED')
         checkpoint_module['verify_console_config'](saved_checkpoint,generation,reg['checkpointManifestSha256'],SYSTEM/'console-mcp.service',SYSTEM/'console-mcp.service.d',Path('/etc/console-mcp/console-mcp.env'))
         checked,selected=verify_guarded_inputs(reg,source,deploy,guarded[0])
         if checked!=reg or selected!=rollback_runtime:raise RuntimeError('GUARDED_PREPARE_BINDING_DRIFT')
@@ -343,7 +393,10 @@ def prepare(sha, source, deploy, gates):
     deploy['ctl']('daemon-reload')
     if int(gates['show']('console-mcp.service', 'MainPID')) != pid:
         raise RuntimeError('Production PID changed during preparation')
-    print(json.dumps(dict(prepared=True, sourceSHA=sha, rollback=old.name, checkpoint=generation, productionRestarted=False)))
+    result=dict(prepared=True,sourceSHA=sha,rollback=old.name,checkpoint=generation,productionRestarted=False)
+    if pair is not None:
+        result.update(checkpointReused=reused,checkpointManifestSha256=reg['checkpointManifestSha256'])
+    print(json.dumps(result))
 
 
 def attest_incumbent(reg,deploy,gates):
@@ -383,6 +436,23 @@ def admit_sandbox(reg,deploy,gates):
     return result
 
 
+def retire_validation_check(unit, deploy, fence, service):
+    # A restart timeout does not prove that systemd stopped the queued job.
+    # Stop only the exact isolated unit owned by this validation attempt.
+    if unit not in ('console-mcp-candidate-check.service','console-mcp-rollback-check.service'):
+        raise RuntimeError('SANDBOX_RETIREMENT_SCOPE')
+    try:
+        deploy['ctl']('stop',unit)
+    finally:
+        # A failed stop or failed validation must still be independently
+        # witnessed. Never start a successor while either cgroup is populated.
+        try:
+            if fence['require_retired'](service['empty']) is not True:
+                raise RuntimeError('SANDBOX_RETIREMENT_UNVERIFIED')
+        except Exception as error:
+            raise RuntimeError('SANDBOX_RETIREMENT_REVIEW_REQUIRED') from error
+
+
 def validate(sha, deploy, gates, *, admission):
     admission.assert_empty()
     check_pending()
@@ -407,6 +477,11 @@ def validate(sha, deploy, gates, *, admission):
         if checked!=reg:raise RuntimeError('GUARDED_VALIDATE_BINDING_DRIFT')
     else:gates['queue']()
     gates['verify_browser_snapshot'](reg)
+    # Before starting either check, require fresh retirement of both fixed
+    # units. A failed or orphaned prior validation must be reconciled first.
+    fence=runpy.run_path(str(B/'browsing-pair-release-fence.py'),run_name='validation_release_fence')
+    service=runpy.run_path(str(B/'browsing-pair-host-service.py'),run_name='validation_service_witness')
+    fence['require_retired'](service['empty'])
     validation_id=uuid.uuid4().hex
     proofs={}
     # Candidate record is the commit marker for both checks. Invalidate any
@@ -441,8 +516,7 @@ def validate(sha, deploy, gates, *, admission):
                 proof['maintenanceBootstrap']=reg['maintenanceBootstrap']
             proofs[role]=proof
         finally:
-            deploy['ctl']('stop', unit)
-        if gates['show'](unit,'ActiveState')!='inactive' or gates['show'](unit,'MainPID')!='0':raise RuntimeError('SANDBOX_STOP_UNVERIFIED')
+            retire_validation_check(unit,deploy,fence,service)
     deploy['check_pair_generation'](deploy['release'](reg,'candidate'),reg)
     if pair is not None and deploy['pair_runtime_plan'](deploy['release'](reg,'candidate'),pair,gates['show'])!=reg.get('browsingRuntimePlan'):
         raise RuntimeError('PAIR_RUNTIME_PLAN_DRIFT')
@@ -453,8 +527,6 @@ def validate(sha, deploy, gates, *, admission):
         raise RuntimeError('VALIDATE_INCUMBENT_POST_DRIFT')
     # All operator pins were verified above. A stopped MainPID alone is
     # insufficient: require stable idle systemd state and empty cgroups.
-    fence=runpy.run_path(str(B/'browsing-pair-release-fence.py'),run_name='validation_release_fence')
-    service=runpy.run_path(str(B/'browsing-pair-host-service.py'),run_name='validation_service_witness')
     fence['require_retired'](service['empty'])
     admission.assert_empty()
     proofs['candidate']['rollbackProofSha256']=gates['proof_digest'](proofs['rollback'])

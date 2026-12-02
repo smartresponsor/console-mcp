@@ -22,6 +22,19 @@ class RuntimeTest(unittest.TestCase):
         self.assertIn(b'CONSOLE_MCP_WATCHDOG_ALLOW_RESTARTS=false',a[M['WATCHDOG_ENV']])
         self.assertNotIn(b'TOKEN',b''.join(a.values()))
         self.assertFalse(self.plan()['activationEligible'])
+    def test_console_worker_render_and_witness(self):
+        pair=dict(P,workerSource='console')
+        plan=M['render'](CONSOLE,BROWSING,pair)
+        unit=Path('/etc/systemd/system')/(M['WORKER']+'.d')/M['DROP']
+        entry=str(CONSOLE/'playwright-worker/src/worker.js')
+        self.assertIn(('ExecStart=/usr/bin/node '+entry).encode(),plan[unit])
+        self.assertIn(str(BROWSING/M['DEFINITIONS']).encode(),plan[M['CONSOLE_ENV']])
+        c,w=self.procs()
+        with self.assertRaisesRegex(ValueError,'WORKER_ENTRYPOINT'):M['verify_effective'](CONSOLE,BROWSING,pair,c,w)
+        w['argv']=['/usr/bin/node',entry]
+        self.assertEqual(M['verify_effective'](CONSOLE,BROWSING,pair,c,w)['status'],'PAIR_EFFECTIVE_RUNTIME_PASS')
+        with self.assertRaisesRegex(ValueError,'WORKER_ENTRYPOINT'):M['verify_effective'](CONSOLE,BROWSING,P,c,w)
+        with self.assertRaisesRegex(ValueError,'WORKER_SOURCE'):M['render'](CONSOLE,BROWSING,dict(P,workerSource='/tmp/worker.js'))
     def test_bad_pair(self):
         with self.assertRaisesRegex(ValueError,'PAIR_RUNTIME_ROOT'):M['render'](CONSOLE,BROWSING.parent/'other',P)
         with self.assertRaisesRegex(ValueError,'PAIR_RUNTIME_BINDING'):M['render'](CONSOLE,BROWSING,dict(P,activationEligible=True))

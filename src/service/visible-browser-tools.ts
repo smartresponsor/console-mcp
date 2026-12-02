@@ -1,4 +1,4 @@
-import { acquireVisibleProcessLease, runWithHeldVisibleProcessLease, type ProcessLease } from "./visible-browser-process-lock.js";
+import { acquireVisibleProcessLease, runWithHeldVisibleProcessLease, runWithDelegatedAdmissionPin, type ProcessLease } from "./visible-browser-process-lock.js";
 import { consoleWebDomainToolNames } from "../tool/web-domain-bridge.js";
 import { resolveWebFailureReason } from "../Consumer/Web/WebFailureReason.js";
 import { classifyWebConsumerOutcome } from "../Consumer/Web/WebOutcomePolicy.js";
@@ -7,10 +7,12 @@ import { lstatSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { randomUUID } from "node:crypto";
+import { hostname } from "node:os";
 import { backgroundReadDecision } from "./background-read-policy.js";
 import { inspectIsolatedBackground } from "./isolated-background-session.js";
 import { inspectGrantsTarget, isGrantsAllowedUrl } from "./grants-browser-session.js";
 import { getMcpRequestContext } from "../Infrastructure/Diagnostics/RequestContext.js";
+import { browserWorkflowReservations, type WorkflowFence, type WorkflowResource } from "./browser-workflow-reservation.js";
 import { createChatPromptScreenshotBudget, type ScreenshotBudget } from "../engine/chat-prompt-screenshot-target.js";
 import { observeWithinScreenshotBudget } from "../engine/chat-prompt-screenshot-budget.js";
 import { inspectVisibleTarget, readLocalCdpJson, selectVisibleTarget, sameVisibleRuntime, sameCdpRuntime, type VisibleSessionEvidence, type VisibleSessionResult } from "./visible-browser-session.js";
@@ -140,6 +142,102 @@ export function enforceVisibleBrowserTools(server: McpServer, probes: {
             }
             return undefined;
           };
+          // Workflow controls are consumed here, not by the Browsing definition
+          // provider. Only reviewed exact-target visible routes can use this lease.
+          const workflowReply = (body:Record<string,unknown>) => ({structuredContent:body,content:[{type:"text",text:JSON.stringify(body)}],isError:body.ok!==true});
+          const workflowDenied = (status:string, attempted=false) => workflowReply({ok:false,status,mutation_attempted:attempted,outcome_unknown:attempted,automatic_retry_allowed:false});
+          if (input.workflowControl !== undefined || input.workflowFence !== undefined) {
+            if (getMcpRequestContext()?.workflowAuthenticated !== true) return workflowDenied("WEB_WORKFLOW_AUTH_REQUIRED");
+            if (process.platform!=="linux" || !osLeasesRequired()) return workflowDenied("WEB_WORKFLOW_AUTHORITY_UNAVAILABLE");
+            const control=record(input.workflowControl);
+            const fence=record(input.workflowFence ?? control) as WorkflowFence;
+            let dispatched=false;
+            const port=9224,endpoint="http://127.0.0.1:9224";
+            const verify=async(resource:WorkflowResource, expected?:VisibleSessionEvidence, readOnly=false) => {
+              const proof=await probes.inspect({port,targetId:resource.targetId,expected,background:readOnly,
+                capability:readOnly?"cdp":"native-gui",signal:AbortSignal.timeout(20000)});
+              if(!proof.ok || proof.evidence.endpoint!==endpoint || proof.evidence.browserInstance!==resource.browserInstance ||
+                  proof.evidence.targetId!==resource.targetId || (!readOnly && (!proof.visibility_verified || !proof.user_interaction_ready)) ||
+                  (expected && (readOnly ? !sameCdpRuntime(expected,proof.evidence) :
+                    !sameVisibleRuntime(expected,proof.evidence)||expected.windowId!==proof.evidence.windowId||expected.cdpWindowId!==proof.evidence.cdpWindowId)))
+                throw Object.assign(new Error("WEB_WORKFLOW_TARGET_UNVERIFIED"),{code:"WEB_WORKFLOW_TARGET_UNVERIFIED"});
+              return proof;
+            };
+            try {
+              if(input.workflowControl!==undefined) {
+                if(name!=="write.web.browser.bind"||input.workflowFence!==undefined) return workflowDenied("WEB_WORKFLOW_ROUTE_DENIED");
+                if(Object.keys(input).some(k=>!["workflowControl","browserSession","targetId"].includes(k))) return workflowDenied("WEB_WORKFLOW_RESOURCE_INVALID");
+                if(control.action==="release") return workflowReply({ok:true,status:"WEB_WORKFLOW_RELEASE",...await browserWorkflowReservations.release(fence)});
+                if(control.action==="renew") {
+                  if(secretDenial()) return workflowDenied("WEB_SECRET_LOCAL_CLEANUP_REQUIRED");
+                  return workflowReply({ok:true,status:"WEB_WORKFLOW_RENEWED",...browserWorkflowReservations.renew(fence,Number(control.ttlMs))});
+                }
+                if(control.action!=="reserve"||input.browserSession!=="visible"||typeof input.targetId!=="string"||
+                    !/^[a-f0-9]{32}$/i.test(input.targetId)||!["browser","target"].includes(String(control.level)))
+                  return workflowDenied("WEB_WORKFLOW_RESOURCE_INVALID");
+                if(secretDenial()) return workflowDenied("WEB_SECRET_LOCAL_CLEANUP_REQUIRED");
+                const version=record(await (probes.readVersion??(p=>readLocalCdpJson(p,"/json/version")))(port));
+                const socket=new URL(String(version.webSocketDebuggerUrl));
+                if(socket.protocol!=="ws:"||!["127.0.0.1","localhost","[::1]"].includes(socket.hostname)||Number(socket.port)!==port||
+                    socket.username||socket.password||socket.search||socket.hash||!/^\/devtools\/browser\/[a-zA-Z0-9-]{1,128}$/.test(socket.pathname))
+                  return workflowDenied("WEB_WORKFLOW_RESOURCE_INVALID");
+                const resource:WorkflowResource={endpoint,browserInstance:socket.pathname,targetId:input.targetId,level:control.level as "browser"|"target"};
+                const receipt=await browserWorkflowReservations.reserve(String(control.workflowId),resource,Number(control.ttlMs),async()=>{
+                  await verify(resource,undefined,resource.level==="target");
+                });
+                return workflowReply({ok:true,status:"WEB_WORKFLOW_RESERVED",...receipt,resource,automatic_retry_allowed:false});
+              }
+              const secret=secretDenial();if(secret)return secret;
+              const resource=browserWorkflowReservations.resourceFor(fence);
+              const readOnly=name==="read_.web.page.capture";
+              const writeStep=["write.web.form.proposal.preview","write.web.form.fill"].includes(name);
+              if(resource.endpoint!==endpoint||input.browserSession!=="visible"||(!readOnly&&!writeStep)||
+                  input.actionEvidenceId!==undefined||input.screenshot===true||
+                  (Array.isArray(input.fields)&&input.fields.some(field=>"secretRef" in record(field))))
+                return workflowDenied("WEB_WORKFLOW_ROUTE_DENIED");
+              const target=input.targetId??input.expectedTargetId;
+              if(target!==resource.targetId||
+                  (input.targetId!==undefined&&input.targetId!==resource.targetId)||
+                  (input.expectedTargetId!==undefined&&input.expectedTargetId!==resource.targetId))
+                return workflowDenied("WEB_WORKFLOW_RESOURCE_MISMATCH");
+              if(writeStep&&resource.level!=="browser")return workflowDenied("WEB_WORKFLOW_MUTATION_REQUIRES_BROWSER_SCOPE");
+              const {workflowFence:_workflowFence,...constrained}=input;
+              return await browserWorkflowReservations.run(fence,resource,writeStep,async()=>{
+                let before:VisibleSessionResult;
+                try{before=await verify(resource,undefined,readOnly);}
+                catch{return {value:workflowDenied("WEB_WORKFLOW_TARGET_UNVERIFIED"),disposition:"not_attempted"};}
+                dispatched=true;
+                const response=await handler(constrained,...args.slice(1));
+                let body:Record<string,unknown>;
+                try {
+                  if(!Array.isArray(response.content)||response.content.length!==1||response.content[0].type!=="text")throw Error("invalid response");
+                  body=record(JSON.parse(response.content[0].text));
+                } catch{return {value:workflowDenied("WEB_WORKFLOW_OUTCOME_UNKNOWN",writeStep),disposition:"uncertain"};}
+                if(body.ok!==true||response.isError===true||body.outcome_unknown===true||body.externalActionMayHaveOccurred===true){
+                  // Only an explicit non-attempt verdict can leave the workflow reusable.
+                  const safe=body.mutation_attempted===false&&body.outcome_unknown!==true&&body.externalActionMayHaveOccurred!==true;
+                  return {value:workflowReply({...body,ok:false,automatic_retry_allowed:false}),disposition:safe?"not_attempted":"uncertain"};
+                }
+                const observedTarget=body.targetId??record(body.after).targetId;
+                const workerProof=record(body.visible_session);
+                const workerEvidence=record(workerProof.evidence);
+                const expectedStatus=name==="write.web.form.proposal.preview"?"WEB_PROPOSAL_READY":name==="write.web.form.fill"?"WEB_FORM_MUTATION_VERIFIED":undefined;
+                if(observedTarget!==resource.targetId || (expectedStatus!==undefined && body.status!==expectedStatus) ||
+                    workerProof.ok!==true || workerEvidence.endpoint!==resource.endpoint || workerEvidence.browserInstance!==resource.browserInstance ||
+                    workerEvidence.targetId!==resource.targetId || (!readOnly && (workerProof.visibility_verified!==true || workerProof.user_interaction_ready!==true)))
+                  return {value:workflowReply({...body,ok:false,status:"WEB_WORKFLOW_OUTCOME_UNKNOWN",mutation_attempted:writeStep,outcome_unknown:writeStep,automatic_retry_allowed:false}),disposition:"uncertain"};
+                try {
+                  const after=await verify(resource,before.evidence,readOnly);
+                  return {value:workflowReply({...body,visible_session:after,workflowFence:fence,automatic_retry_allowed:false,
+                    console_outcome:classifyWebConsumerOutcome(body,resource.targetId)}),disposition:"verified"};
+                } catch{return {value:workflowReply({...body,ok:false,status:"WEB_WORKFLOW_POSTCONDITION_UNVERIFIED",mutation_attempted:writeStep,outcome_unknown:writeStep,automatic_retry_allowed:false}),disposition:"uncertain"};}
+              });
+            } catch(error) {
+              const code=record(error).code;
+              const status=typeof code==="string"&&/^(WEB_WORKFLOW_|CROSS_PROCESS_LEASE_)[A-Z_]+$/.test(code)?code:"WEB_WORKFLOW_OPERATION_FAILED";
+              return workflowDenied(status,dispatched&&name.startsWith("write."));
+            }
+          }
           const denied = secretDenial();
           if (denied) return denied;
           const secretFill = name === "write.web.form.fill" && Array.isArray(input.fields) &&
@@ -274,7 +372,7 @@ export function enforceVisibleBrowserTools(server: McpServer, probes: {
             pinReserved = true;
             let verifiedPin = false;
             try {
-              if (osLeasesRequired() && process.platform === "linux" && !workerOwnsLease(name, pin.endpoint)) {
+              if (osLeasesRequired() && process.platform === "linux") {
                 pinnedProcessLease = await acquireVisibleProcessLease(instanceKey(pin.endpoint, pin.browserInstance), "browser", null);
                 if (!pinnedProcessLease.ok) return denyPin(pinnedProcessLease.reason);
                 if (!pinnedProcessLease.isHeld()) return denyPin("CROSS_PROCESS_LEASE_UNAVAILABLE");
@@ -314,9 +412,66 @@ export function enforceVisibleBrowserTools(server: McpServer, probes: {
               }
             }
           }
+          // Unpinned discovery must not enter native proof before admission.
+          // Retain acquired candidates until selection is final.
+          const early = new Map<string, Extract<ProcessLease, {ok:true}>>();
+          const releaseEarly = async (leaseKey: string) => {
+            const held = early.get(leaseKey);
+            if (!held) return;
+            try { await held.release(); }
+            finally { early.delete(leaseKey); visibleOperationOwners.delete(leaseKey); visibleOperations.delete(leaseKey); }
+          };
+          const earlyDenial = (port: number, reason: string, instance: string | null = null): VisibleSessionResult => ({
+            ok:false, status:resolveWebFailureReason({reason}).reasonCode, reason, states:[], correlationId, capability,
+            evidence:{host:hostname(),os:process.platform,runtimeOwner:"console-mcp",endpoint:"http://127.0.0.1:"+port,
+              browserInstance:instance,targetId:targetId??null,interactiveUser:null,userId:null,guiSessionId:null,
+              browserPid:null,processStartedAt:null,profile:null,display:null,windowId:null,cdpWindowId:null,verifiedAt:null},
+            visibility_verified:false,user_interaction_ready:false,page_authentication_observation:"NOT_CHECKED"
+          });
+          const atomicDiscovery = osLeasesRequired() && process.platform === "linux";
+          const readInstance = async (port: number) => {
+            const version = record(await (probes.readVersion ?? (p => readLocalCdpJson(p,"/json/version")))(port));
+            const socket = new URL(String(version.webSocketDebuggerUrl));
+            if (socket.protocol !== "ws:" || !["127.0.0.1","localhost","[::1]"].includes(socket.hostname) ||
+                Number(socket.port) !== port || socket.username || socket.password || socket.search || socket.hash ||
+                !/^\/devtools\/browser\/[a-zA-Z0-9-]{1,128}$/.test(socket.pathname)) throw new Error("CDP identity invalid");
+            return socket.pathname;
+          };
+          try {
           for (const port of pin ? [] : candidates) {
-            const candidate = await probes.select([port], targetId, correlationId, background, capability);
+            if (!atomicDiscovery) {
+              inspected.push(await probes.select([port], targetId, correlationId, background, capability));
+              if (!exactBind && !discoverCapture) break;
+              continue;
+            }
+            let instance: string;
+            try { instance = await readInstance(port); }
+            catch {
+              inspected.push(earlyDenial(port,"SESSION_UNAVAILABLE"));
+              if (!exactBind && !discoverCapture) break;
+              continue;
+            }
+            const endpoint = "http://127.0.0.1:"+port, leaseKey = endpoint+":"+instance;
+            if (visibleOperations.has(leaseKey)) return blocked(earlyDenial(port,"VISIBLE_SESSION_BUSY",instance));
+            visibleOperations.add(leaseKey);
+            visibleOperationOwners.set(leaseKey,{correlationId,tool:name,acquiredAt:Date.now()});
+            let held: ProcessLease | undefined;
+            try { held = await acquireVisibleProcessLease(instanceKey(endpoint,instance),"browser",null); }
+            finally {
+              if (!held?.ok) { visibleOperationOwners.delete(leaseKey); visibleOperations.delete(leaseKey); }
+            }
+            if (!held.ok) return blocked(earlyDenial(port,held.reason,instance));
+            early.set(leaseKey,held);
+            if (!held.isHeld()) return blocked(earlyDenial(port,"CROSS_PROCESS_LEASE_UNAVAILABLE",instance));
+            try { if (await readInstance(port) !== instance) return blocked(earlyDenial(port,"VISIBLE_TARGET_IDENTITY_CHANGED",instance)); }
+            catch { return blocked(earlyDenial(port,"SESSION_UNAVAILABLE",instance)); }
+            const candidate = await probes.select([port],targetId,correlationId,background,capability);
+            if (!held.isHeld()) return blocked(earlyDenial(port,"CROSS_PROCESS_LEASE_UNAVAILABLE",instance));
+            if (candidate.ok && (candidate.evidence.endpoint !== endpoint || candidate.evidence.browserInstance !== instance ||
+                (targetId && candidate.evidence.targetId !== targetId)))
+              return blocked(earlyDenial(port,"VISIBLE_TARGET_IDENTITY_CHANGED",instance));
             inspected.push(candidate);
+            if (!candidate.ok) await releaseEarly(leaseKey);
             if (!exactBind && !discoverCapture) break;
           }
           const valid = inspected.filter(candidate => candidate.ok);
@@ -332,7 +487,8 @@ export function enforceVisibleBrowserTools(server: McpServer, probes: {
             return blocked({ ...before, ok: false, status: "WEB_VISIBLE_BINDING_CAPACITY", reason: "VISIBLE_BINDING_CAPACITY_REACHED", visibility_verified: false, user_interaction_ready: false });
           if (!before.ok) return blocked(before);
           const lease = `${before.evidence.endpoint}:${before.evidence.browserInstance}`;
-          if (!pinReserved && visibleOperations.has(lease)) {
+          const earlyHeld = early.get(lease);
+          if (!pinReserved && !earlyHeld && visibleOperations.has(lease)) {
              const owner = visibleOperationOwners.get(lease);
              const denial = blocked({ ...before, ok: false, status: "WEB_SESSION_LEASE_BUSY", reason: "VISIBLE_SESSION_BUSY", visibility_verified: false, user_interaction_ready: false });
              const item = (denial as { content: { type: string; text: string }[] }).content[0];
@@ -342,13 +498,16 @@ export function enforceVisibleBrowserTools(server: McpServer, probes: {
              } : { holder_unknown: true } });
              return denial;
            }
-          if (!pinReserved) {
+          if (!pinReserved && !earlyHeld) {
             visibleOperations.add(lease);
             visibleOperationOwners.set(lease, { correlationId, tool: name, acquiredAt: Date.now() });
           }
-          let processLease = pinnedProcessLease;
+          let processLease = pinnedProcessLease ?? earlyHeld;
           const leaseDenied = (reason: string) => blocked({ ...before, ok: false, status: "WEB_SESSION_LEASE_BUSY", reason, visibility_verified: false, user_interaction_ready: false });
           try {
+            // Transfer the selected lease to the existing operation lifecycle.
+            if (earlyHeld) early.delete(lease);
+            for (const other of [...early.keys()]) await releaseEarly(other);
             if (!processLease && osLeasesRequired() && process.platform === "linux" && !workerOwnsLease(name, before.evidence.endpoint)) {
               if (!before.evidence.browserInstance) return leaseDenied("CROSS_PROCESS_LEASE_UNAVAILABLE");
               processLease = await acquireVisibleProcessLease(instanceKey(before.evidence.endpoint, before.evidence.browserInstance), "browser", null);
@@ -364,8 +523,18 @@ export function enforceVisibleBrowserTools(server: McpServer, probes: {
             }
             if ("ports" in input) constrained.ports = [port];
             if ("targetId" in input) constrained.targetId = before.evidence.targetId;
+            // The delegated worker must independently acquire and verify its own lease.
+            // Retain local admission; never dispatch under a competing kernel lock.
+            const delegatedPreflight = processLease?.ok && workerOwnsLease(name,before.evidence.endpoint);
+            if (delegatedPreflight) {
+              if (!processLease?.ok || !processLease.isHeld() || !before.evidence.browserInstance || !before.evidence.targetId) return leaseDenied("CROSS_PROCESS_LEASE_UNAVAILABLE");
+              constrained.browserSession = "isolated";
+              await processLease.release(); processLease = undefined;
+            }
             const execute = () => handler(constrained, ...args.slice(1));
-            const response = processLease?.ok ? await runWithHeldVisibleProcessLease(instanceKey(before.evidence.endpoint, before.evidence.browserInstance), processLease, execute) : await execute();
+            const response = delegatedPreflight
+              ? await runWithDelegatedAdmissionPin(before.evidence.browserInstance!, before.evidence.targetId!, execute)
+              : processLease?.ok ? await runWithHeldVisibleProcessLease(instanceKey(before.evidence.endpoint, before.evidence.browserInstance), processLease, execute) : await execute();
             if (processLease?.ok && !processLease.isHeld()) {
               const denial=blocked({ ...before, ok: false, status: "WEB_SESSION_LEASE_BUSY", reason: "CROSS_PROCESS_LEASE_UNAVAILABLE" }, name.startsWith("write.")) as {content:{type:string;text:string}[]};
               // Retain the already-returned worker evidence identity; never
@@ -455,8 +624,24 @@ export function enforceVisibleBrowserTools(server: McpServer, probes: {
             try { if (processLease?.ok) await processLease.release(); }
             finally { visibleOperationOwners.delete(lease); visibleOperations.delete(lease); }
           }
+          } finally {
+            const releases = await Promise.allSettled([...early.keys()].map(releaseEarly));
+            if (releases.some(result => result.status === "rejected")) throw new Error("CROSS_PROCESS_LEASE_RELEASE_UNVERIFIED");
+          }
         };
-        return (target.registerTool as any).call(target, name, config, guarded);
+        // The guard can replace a worker's success verdict with a denial after
+        // postcondition checks. MCP structuredContent and text must report the
+        // same final verdict, never the original upstream success or secret data.
+        const publish = async (...args: any[]) => {
+          const response = await guarded(...args);
+          if (!/^(write|read_)\.web\./.test(name) && name !== "write.browser.tab.close") return response;
+          if (!Array.isArray(response?.content) || response.content.length !== 1 || response.content[0].type !== "text") return response;
+          let payload: unknown;
+          try { payload = JSON.parse(response.content[0].text); } catch { return response; }
+          if (!payload || typeof payload !== "object" || Array.isArray(payload)) return response;
+          return { ...response, structuredContent: payload, isError: response.isError === true || record(payload).ok === false };
+        };
+        return (target.registerTool as any).call(target, name, config, publish);
       };
     },
   });

@@ -100,6 +100,10 @@ with tempfile.TemporaryDirectory(prefix="cmcp-release-broker-") as temporary:
         for _ in range(100):
             transaction = mod.read_transaction(transaction_id)
             if transaction["transaction"]["state"] == expected:
+                # The receipt is durable before the worker releases BUSY.
+                # Observe worker completion, not just the state publication.
+                assert mod.BUSY.acquire(timeout=3), 'fixture worker did not retire'
+                mod.BUSY.release()
                 return transaction
             time.sleep(0.01)
         raise AssertionError((transaction_id, expected, transaction))
@@ -235,6 +239,8 @@ with tempfile.TemporaryDirectory(prefix="cmcp-release-broker-") as temporary:
     identity={"bootId":"fixture","pid":"123","startTicks":"999"}
     saved_snapshot=mod.premerge_production_snapshot
     saved_identity=mod.premerge_process_identity
+    saved_retirement=mod.validation_retirement_witness
+    mod.validation_retirement_witness=lambda:dict(registrySha256='pin',unitsRetired=True)
     mod.premerge_process_identity=lambda pid: identity
     mod.premerge_production_snapshot=lambda: dict(runtime=dict(transactionPhase="committed",
         runtime=dict(loadedRelease=incumbent,pid="123")),protectedState={"registry.json":"pin"},processIdentity=identity)
@@ -247,6 +253,11 @@ with tempfile.TemporaryDirectory(prefix="cmcp-release-broker-") as temporary:
     mod.write_transaction(prior_id,prior)
     original_prior=(mod.TRANSACTIONS/(prior_id+'.json')).read_bytes()
     planned.update(generation=8,rollback=incumbent)
+    def unretired():raise RuntimeError('RELEASE_CHECK_NOT_RETIRED')
+    mod.validation_retirement_witness=unretired
+    assert mod.handle(request)['status']=='RELEASE_FAILED_VALIDATION_HANDOFF_UNPROVEN'
+    assert (mod.TRANSACTIONS/(prior_id+'.json')).read_bytes()==original_prior
+    mod.validation_retirement_witness=lambda:dict(registrySha256='pin',unitsRetired=True)
     accepted=mod.handle(request)
     assert accepted["status"]=="RELEASE_TRANSACTION_ACCEPTED",accepted
     new=wait_for_state(accepted["transactionId"],"prepared")["transaction"]
@@ -257,6 +268,53 @@ with tempfile.TemporaryDirectory(prefix="cmcp-release-broker-") as temporary:
     assert mod.handle(dict(request,operation="status"))["status"]=="RELEASE_BROKER_REQUEST_INVALID"
     mod.premerge_production_snapshot=saved_snapshot
     mod.premerge_process_identity=saved_identity
+    mod.validation_retirement_witness=saved_retirement
+    # A leased transaction cannot be adopted by another release owner or
+    # silently downgraded to an unleased policy. Phase renewal is explicit.
+    planned.update(generation=9,rollback=incumbent)
+    source_path='/home/alex/smartresponse/mcp/.worktrees/fixture-owner'
+    expiry=time.time()+600
+    def leased(operation,owner='fixture-owner',source=source_path,expires=expiry):
+        return fixture_snapshot(dict(schemaVersion=1,authorizedSha=sha,sourcePath=source,
+            enabledOperations=[operation],authorizationLease=dict(owner=owner,expiresAt=expires)))
+    mod.policy=lambda:leased('prepare')
+    assert mod.handle(dict(version=1,operation='prepare',sha=sha))['status']=='RELEASE_TRANSACTION_ID_REQUIRED'
+    request=dict(version=2,operation='prepare',sha=sha,confirmed=True)
+    accepted=mod.handle(request)
+    assert accepted['status']=='RELEASE_TRANSACTION_ACCEPTED',accepted
+    tid=accepted['transactionId']
+    tx=wait_for_state(tid,'prepared')['transaction']
+    assert tx['releaseOwner']['owner']=='fixture-owner'
+    assert tx['phaseAuthority']['policyGeneration']==mod.policy().generation
+    assert tx['phaseAuthority']['operation']=='prepare'
+    before=len(transaction_calls)
+    request=dict(version=2,operation='validate',transactionId=tid,confirmed=True)
+    for policy_factory,status in (
+        (lambda:leased('validate',owner='other'),'RELEASE_TRANSACTION_OWNER_MISMATCH'),
+        (lambda:leased('validate',source=source_path+'-other'),'RELEASE_TRANSACTION_OWNER_MISMATCH'),
+        (lambda:fixture_snapshot(dict(schemaVersion=1,authorizedSha=sha,enabledOperations=['validate'])),'RELEASE_TRANSACTION_OWNER_REVIEW_REQUIRED'),
+        (lambda:leased('validate',expires=time.time()-1),'RELEASE_POLICY_LEASE_EXPIRED')):
+        mod.policy=policy_factory
+        assert mod.handle(request)['status']==status
+        assert len(transaction_calls)==before
+        assert mod.read_transaction(tid)['transaction']==tx
+    def managed_validate(pin):
+        return fixture_snapshot(dict(leased('validate',expires=expiry+60),
+            ownerLifecycle=dict(owner='fixture-owner',state='held'),authorizedTransactionId=pin))
+    mod.policy=lambda:managed_validate('f'*32)
+    assert mod.handle(request)['status']=='RELEASE_TRANSACTION_PHASE_PIN_MISMATCH'
+    assert len(transaction_calls)==before
+    assert mod.read_transaction(tid)['transaction']==tx
+    mod.policy=lambda:managed_validate(tid)
+    accepted=mod.handle(request)
+    assert accepted['status']=='RELEASE_TRANSACTION_ACCEPTED',accepted
+    validated=wait_for_state(tid,'validated')['transaction']
+    assert validated['releaseOwner']==tx['releaseOwner']
+    assert validated['phaseAuthority']['operation']=='validate'
+    assert validated['phaseAuthority']['policyGeneration']==mod.policy().generation
+    assert validated['phaseAuthority']['policyGeneration']!=tx['phaseAuthority']['policyGeneration']
+    assert validated['evidence']['prepare']['phaseAuthority']==tx['phaseAuthority']
+    assert validated['evidence']['validate']['phaseAuthority']==validated['phaseAuthority']
 mod.execute_operation = original_execute_operation
 calls = []
 mod.registry_status = lambda: {"registry": {"candidate": sha, "sourceSHA": sha},

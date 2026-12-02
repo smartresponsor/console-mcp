@@ -211,6 +211,21 @@ export async function acquireVisibleProcessLease(instanceKey: string, level: "br
   });
 }
 
+// A preflight pin conveys identity, never kernel ownership. It expires with the call.
+type DelegatedPin = { browserInstance: string; targetId: string; active: boolean };
+const delegatedPinScope = new AsyncLocalStorage<DelegatedPin>();
+export function getDelegatedAdmissionPin(): {browserInstance:string;targetId:string} | undefined {
+  const pin = delegatedPinScope.getStore();
+  return pin?.active ? {browserInstance:pin.browserInstance,targetId:pin.targetId} : undefined;
+}
+export async function runWithDelegatedAdmissionPin<T>(browserInstance:string,targetId:string,run:()=>Promise<T>):Promise<T> {
+  if (!/^\/devtools\/browser\/[a-zA-Z0-9-]{1,128}$/.test(browserInstance) || !/^[a-f0-9]{32}$/i.test(targetId))
+    throw new Error("WEB_SHARED_LEASE_ADMISSION_LOST");
+  const pin = {browserInstance,targetId,active:true};
+  try { return await delegatedPinScope.run(pin,run); }
+  finally { pin.active=false; }
+}
+
 type HeldLease = Extract<ProcessLease, { ok: true }>;
 type LeaseScope = { key: string; lease: HeldLease; active: boolean };
 const leaseScope = new AsyncLocalStorage<LeaseScope>();

@@ -117,9 +117,27 @@ function Get-SystemReadyState {
     }
 
     $profile = if ([string]::IsNullOrWhiteSpace($env:CONSOLE_MCP_HEALTH_PROFILE)) { 'interactive' } else { $env:CONSOLE_MCP_HEALTH_PROFILE }
-    $transportAvailable = if ($mcpHandshake -and $portResponding) { $true } elseif ($null -ne $localChatgpt) { $false } else { $null }
-    $nativeAvailable = if ($legacyNotApplicable) { $null } else { $browserVisibleOk }
-    $recoveryAvailable = if ($legacyNotApplicable) { $null } else { $loopAlive }
+    # Preserve tri-state observations. A missing producer is not a failed service.
+    # This probe proves metadata and authentication challenge only, not an
+    # authenticated tool invocation or remote tunnel reachability.
+    $transportAvailable = if ($localChatgpt.metadata_ok -eq $false -or $localChatgpt.mcp_unauthorized -eq $false -or $chatgptState.port_open -eq $false) { $false }
+        elseif ($localChatgpt.metadata_ok -eq $true -and $localChatgpt.mcp_unauthorized -eq $true -and $chatgptState.port_open -eq $true) { $true }
+        else { $null }
+    $automationAvailable = if ($legacyNotApplicable) { $null }
+        elseif ($browser.cdp_9223.ok -eq $false -or $browser.active_console.has_active_console -eq $false -or
+                ($browser.target_inventory.ok -eq $true -and $null -ne $browser.target_inventory.chatgpt_target_count -and $browser.target_inventory.chatgpt_target_count -eq 0)) { $false }
+        elseif ($browser.cdp_9223.ok -eq $true -and $browser.active_console.has_active_console -eq $true -and
+                $browser.target_inventory.ok -eq $true -and $browser.target_inventory.chatgpt_target_count -gt 0) { $true }
+        else { $null }
+    $nativeAvailable = if ($legacyNotApplicable) { $null }
+        elseif ($automationAvailable -eq $false -or $browser.microsoft_edge.visible_window_detected -eq $false) { $false }
+        elseif ($automationAvailable -eq $true -and $browser.microsoft_edge.visible_window_detected -eq $true) { $true }
+        else { $null }
+    $recoveryAvailable = if ($legacyNotApplicable) { $null }
+        elseif ($loop.running -eq $false) { $false }
+        elseif ($loop.running -eq $true -and $heartbeat.ok -eq $true) { $true }
+        elseif ($loop.running -eq $true -and $heartbeat.status -in @('HEARTBEAT_STALE','HEARTBEAT_PID_MISMATCH')) { $false }
+        else { $null }
     $health = if ($transportAvailable -eq $false) { 'FAILED' }
         elseif ($null -eq $transportAvailable -or $profile -notin @('interactive', 'remote-only')) { 'UNKNOWN' }
         elseif ($profile -eq 'remote-only') { 'REMOTE_ONLY' }
@@ -134,6 +152,10 @@ function Get-SystemReadyState {
             profile = $profile
             status = $health
             transport_available = $transportAvailable
+            transport_evidence_scope = 'local_metadata_and_authentication_challenge'
+            authenticated_tool_invocation_verified = $false
+            remote_tunnel_verified = $false
+            browser_automation_available = $automationAvailable
             native_browser_available = $nativeAvailable
             recovery_supervision_available = $recoveryAvailable
             alert_severity = switch ($health) {
@@ -143,6 +165,7 @@ function Get-SystemReadyState {
                 default { 'none' }
             }
             alert_key = "system-ready:$profile`:$health"
+            required_capabilities = if ($profile -eq 'interactive') { @('transport','native_browser','recovery_supervision') } elseif ($profile -eq 'remote-only') { @('transport') } else { @() }
         }
         at = (Get-Date).ToUniversalTime().ToString('o')
         not_ready = @($notReady)

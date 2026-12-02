@@ -44,6 +44,12 @@ def env_bytes(values):
 def dropin(env,extra=()):
     return ('[Service]\nEnvironmentFile='+path_value(env)+'\nReadWritePaths='+str(LEASE)+'\n'+'\n'.join(extra)+'\n').encode()
 
+def worker_entrypoint(console,browsing,pair):
+    # Only the root-authorized exact pair binding can select the relocated source.
+    source=pair.get('workerSource','browsing')
+    require(source in ('browsing','console'),'PAIR_RUNTIME_WORKER_SOURCE')
+    return (console if source=='console' else browsing)/'playwright-worker/src/worker.js'
+
 def render(console, browsing, pair):
     c,b=pair.get('consoleSHA'),pair.get('browsingSHA')
     require(isinstance(c,str) and SHA.fullmatch(c) and isinstance(b,str) and SHA.fullmatch(b),'PAIR_RUNTIME_SHA')
@@ -58,7 +64,7 @@ def render(console, browsing, pair):
     plan={
       CONSOLE_ENV:env_bytes(console_values),WORKER_ENV:env_bytes(worker_values),WATCHDOG_ENV:env_bytes(watcher_values),
       Path('/etc/systemd/system')/(CONSOLE+'.d')/DROP:dropin(CONSOLE_ENV),
-      Path('/etc/systemd/system')/(WORKER+'.d')/DROP:dropin(WORKER_ENV,('ExecStart=','ExecStart=/usr/bin/node '+bp+'/playwright-worker/src/worker.js','Restart=no')),
+      Path('/etc/systemd/system')/(WORKER+'.d')/DROP:dropin(WORKER_ENV,('ExecStart=','ExecStart=/usr/bin/node '+path_value(worker_entrypoint(console,browsing,pair)),'Restart=no')),
       Path('/etc/systemd/system')/(WATCHDOG+'.d')/DROP:dropin(WATCHDOG_ENV,('ExecStart=','ExecStart=/usr/bin/bash '+cp+'/ops/ubuntu/script/watchdog.sh')),
     }
     return plan
@@ -98,7 +104,7 @@ def verify_effective(console,browsing,pair,console_proc,worker_proc):
     require(all(e.get(k)==v for e in (ce,we) for k,v in LEASE_NAMES.items()),'PAIR_EFFECTIVE_LEASE_ENV')
     require(ce.get('BROWSER_MCP_BROWSER_WORKER_URL')=='http://127.0.0.1:8791' and ce.get('BROWSER_MCP_CORE_DOMAIN_DEFINITIONS_PATH')==str(browsing/DEFINITIONS),'PAIR_EFFECTIVE_CONSOLE_ROUTE')
     require(we.get('BROWSER_MCP_CONSOLE_ROOT')==str(console) and we.get('PORT')==we.get('BROWSER_MCP_WORKER_PORT')=='8791' and we.get('BROWSER_MCP_REMOTE_DEBUGGING_PORT')=='9223' and we.get('BROWSER_MCP_EXTERNAL_VISIBLE_BROWSER')=='true' and we.get('BROWSER_MCP_HEADLESS')=='false','PAIR_EFFECTIVE_WORKER_ROUTE')
-    require(w.get('argv')==['/usr/bin/node',str(browsing/'playwright-worker/src/worker.js')],'PAIR_EFFECTIVE_WORKER_ENTRYPOINT')
+    require(w.get('argv')==['/usr/bin/node',str(worker_entrypoint(console,browsing,pair))],'PAIR_EFFECTIVE_WORKER_ENTRYPOINT')
     token=ce.get('BROWSER_MCP_BROWSER_WORKER_TOKEN','')
     drain=we.get('BROWSER_MCP_WORKER_DRAIN_TOKEN','')
     require(len(token)>=32 and token==we.get('BROWSER_MCP_BROWSER_WORKER_TOKEN') and len(drain)>=32 and drain!=token,'PAIR_EFFECTIVE_AUTH')

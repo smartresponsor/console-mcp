@@ -1,0 +1,13 @@
+[Unit]
+Description=Pin host network namespace for Console MCP CDP policy
+RequiresMountsFor=/opt/console-mcp-deploy
+After=local-fs.target
+Before=console-mcp-cdp-policy.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/python3 -I -B /opt/console-mcp-deploy/cdp-local-boot.py prepare-namespace
+PrivateMounts=no
+UMask=0077
+TimeoutStartSec=30

@@ -135,6 +135,67 @@ PID and process start ticks are compared. Failure and success attempt receipts
 are persisted independently of the journal transition. A successful isolated
 receipt is evidence-only (activationEligible=false), not a production release.
 
+## Explicit terminal lease retirement
+
+The installed provisioner accepts an explicit `--retire-policy-sha` under the
+existing broker lock. Retirement does not require the lease to have expired.
+It requires the exact accepted journal, outer attempt receipt, inner run
+receipt, cleanup digest, signer, capsule, source bundle/cache manifest pins,
+and one recorded source, build and proof unit with verified quiescence.
+Production continuity must still match the accepted baseline; a changed
+baseline requires review, even if the lease expired.
+
+Exact copies of the journal, attempt, run receipt, cleanup, capsule and cache
+manifest are published under premerge-retired before the policy is moved.
+An interrupted staging operation may resume only with identical bytes.
+The durable intent pins all archive members and the source/cache references.
+The policy rename is the retirement commit; replay verifies the archived
+members and never changes an already provisioned successor. The original
+journal and run evidence are left unchanged. Source and cache payloads remain
+in the protected input store; no deletion or inherited authorization occurs.
+A successor must use standard independently admitted provisioning with its own
+capsule and lease. Older retirement archives without these members are not
+silently upgraded. Reconciliation and root installation require separate review.
+Native quiescence and successor admission must still be independently tested.
+
+## Explicit stale historical policy retirement
+
+If the accepted historical lease has expired and deployment metadata has
+changed, the strict retirement path remains blocked. An administrator may use
+`--retire-policy-sha` with `--inspect-stale-retirement` to verify the same
+historical evidence and native unit quiescence, and obtain a review digest
+binding the entire proposed archive intent to a stable current observation.
+The loaded release and boot/PID/start identity must still equal the historical
+accepted baseline; the controller must be terminal. No archive or policy is
+written during inspection. Only a separate explicit `--retire-stale-review-sha`
+matching that exact digest permits archive publication and retirement of the
+expired policy. The historical receipt and baseline are never rewritten. A
+changed observation, live lease, process replacement or mismatched review pin
+blocks this path. Replay requires the same review pin. This operation is
+revocation of stale evidence-only authority, not validation of the current
+rollback chain, nor approval of successor provisioning or activation. Strict
+admission snapshot checks remain unchanged. A changed production process or
+unrecognized controller state requires separate administrative review.
+
+## Guarded validated incumbent observation
+
+A guarded, validated but not activated generation can preserve the loaded
+incumbent while the controller registry selects a newer candidate. The prior
+registry stored in its checkpoint is controller history, not a live release
+selector. Admission may observe this topology only when a unique exact broker
+transaction binds the current registry bytes, paired journal binding, prepare
+and validate success receipts, guarded incumbent boot/PID/start identity and
+both linked sandbox records. The installed registry-pinned checkpoint and
+retirement observers verify the sealed rollback inventory, current console
+configuration and retired validation units. All three observer bytes are
+verified before loading; the whole observation is repeated. Unknown or
+ambiguous evidence fails closed. The historical sandbox records are not fresh
+activation evidence; this path neither activates a release nor renews the
+validation window. The exact historical five-field prepare receipt is supported
+without a duplicate manifest pin because the exact transaction binding and
+independent sealed-checkpoint verification remain mandatory. An explicit
+receipt manifest pin must match. Existing failed-validation admission is unchanged.
+
 ## Acceptance boundaries
 
 The guarded client is tool/m7-premerge-client.ps1. It requests evidence-only
