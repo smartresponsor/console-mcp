@@ -1,25 +1,141 @@
 #!/usr/bin/python3
-"""Resolve the one local graphical login, using GNOME's imported environment."""
+"""Resolve exactly one local X11 login; fresh sd-login + logind D-Bus checks."""
+import ctypes
 import os
-import subprocess
+from pathlib import Path
+import re
+import time
 
-def session():
-    found = []
-    for line in subprocess.check_output(['loginctl', 'list-sessions', '--no-legend'], text=True).splitlines():
-        sid = line.split()[0]
-        props = dict(line.split('=', 1) for line in subprocess.check_output(
-            ['loginctl', 'show-session', sid, '-p', 'Id', '-p', 'User', '-p', 'Name',
-             '-p', 'Display', '-p', 'Type', '-p', 'Remote', '-p', 'Class', '-p', 'Active', '-p', 'LockedHint'],
-            text=True, timeout=3).splitlines() if '=' in line)
-        if (props.get('User') == str(os.getuid()) and props.get('Remote') == 'no'
-                and props.get('Class') == 'user' and props.get('Type') == 'x11'):
-            found.append(props)
-    if len(found) != 1 or os.getuid() != 1000:
-        raise RuntimeError('Exactly one alex X11 login required')
-    displays = set()
-    for proc in __import__('pathlib').Path('/proc').glob('[0-9]*'):
+SESSION_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}')
+MAX_SESSIONS = 512
+SERVICE = 'org.freedesktop.login1'
+PROPERTIES = 'org.freedesktop.DBus.Properties'
+
+
+def remaining(deadline):
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise TimeoutError('Graphical session discovery deadline')
+    return left
+
+
+def validate_ids(ids):
+    if (not ids or len(ids) > MAX_SESSIONS or len(set(ids)) != len(ids)
+            or not all(SESSION_ID.fullmatch(sid) for sid in ids)):
+        raise RuntimeError('Invalid logind user session inventory')
+    return set(ids)
+
+
+class NativeLogin:
+    def __init__(self):
+        self.lib = ctypes.CDLL('libsystemd.so.0')
+        self.free = ctypes.CDLL('libc.so.6').free
+        self.free.argtypes = [ctypes.c_void_p]
+        self.free.restype = None
+        self.lib.sd_session_get_type.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_void_p)]
+        self.lib.sd_session_get_type.restype = ctypes.c_int
+        self.lib.sd_session_get_class.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_void_p)]
+        self.lib.sd_session_get_class.restype = ctypes.c_int
+        self.lib.sd_session_get_uid.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_uint)]
+        self.lib.sd_session_get_uid.restype = ctypes.c_int
+        self.lib.sd_session_is_remote.argtypes = [ctypes.c_char_p]
+        self.lib.sd_session_is_remote.restype = ctypes.c_int
+
+    def string(self, method, sid):
+        ptr = ctypes.c_void_p()
         try:
-            if proc.stat().st_uid != os.getuid() or f"/session-{found[0]['Id']}.scope" not in (proc / 'cgroup').read_text():
+            rc = getattr(self.lib, method)(sid.encode('ascii'), ctypes.byref(ptr))
+            if rc < 0 or not ptr.value:
+                raise RuntimeError('Native session property unavailable: ' + method)
+            return ctypes.string_at(ptr).decode('ascii')
+        finally:
+            if ptr.value:
+                self.free(ptr)
+
+    def classify(self, sid):
+        # All IDs come from the authoritative D-Bus user inventory.
+        uid = ctypes.c_uint()
+        raw = sid.encode('ascii')
+        if self.lib.sd_session_get_uid(raw, ctypes.byref(uid)) < 0 or uid.value != 1000:
+            raise RuntimeError('Native session UID mismatch')
+        kind = self.string('sd_session_get_type', sid)
+        cls = self.string('sd_session_get_class', sid)
+        remote = self.lib.sd_session_is_remote(raw)
+        if remote not in (0, 1):
+            raise RuntimeError('Native session remote status unavailable')
+        return kind, cls, bool(remote)
+
+
+class Logind:
+    def __init__(self):
+        # python3-dbus is a system dependency on the supported Ubuntu host.
+        # No fallback to a weaker identity check if it is unavailable.
+        try:
+            import dbus
+        except ImportError as error:
+            raise RuntimeError('System D-Bus unavailable') from error
+        self.dbus = dbus
+        self.bus = dbus.SystemBus(private=True)
+
+    def interface(self, path, name):
+        return self.dbus.Interface(self.bus.get_object(SERVICE, path, introspect=False), name)
+
+    def inventory(self, deadline):
+        manager = self.interface('/org/freedesktop/login1', SERVICE+'.Manager')
+        path = manager.GetUser(self.dbus.UInt32(1000), timeout=remaining(deadline))
+        user = self.interface(path, PROPERTIES)
+        rows = user.Get(SERVICE+'.User', 'Sessions', timeout=remaining(deadline))
+        ids = [str(row[0]) for row in rows]
+        validate_ids(ids)
+        paths = {str(row[0]): str(row[1]) for row in rows}
+        if len(set(paths.values())) != len(paths) or any(
+                not p.startswith('/org/freedesktop/login1/session/') for p in paths.values()):
+            raise RuntimeError('Invalid logind object identity')
+        return paths
+
+    def properties(self, sid, path, deadline):
+        p = self.interface(path, PROPERTIES).GetAll(SERVICE+'.Session', timeout=remaining(deadline))
+        if str(p['Id']) != sid or int(p['User'][0]) != 1000:
+            raise RuntimeError('Logind selected identity mismatch')
+        return dict(Id=sid, User='1000', Name=str(p['Name']), Display=str(p['Display']),
+                    Type=str(p['Type']), Class=str(p['Class']),
+                    Remote='yes' if p['Remote'] else 'no',
+                    Active='yes' if p['Active'] else 'no',
+                    LockedHint='yes' if p['LockedHint'] else 'no')
+
+    def close(self):
+        self.bus.close()
+
+
+def classify_inventory(native, paths, deadline):
+    validate_ids(list(paths))
+    rows = {}
+    for sid in sorted(paths):
+        remaining(deadline)
+        rows[sid] = native.classify(sid)
+    return rows
+
+
+def graphical(rows):
+    found = [sid for sid, props in rows.items() if props == ('x11', 'user', False)]
+    if len(found) != 1:
+        raise RuntimeError('Exactly one alex X11 login required')
+    return found[0]
+
+
+def check_selected(p, sid):
+    if (p['Id'], p['User'], p['Type'], p['Class'], p['Remote']) != (sid, '1000', 'x11', 'user', 'no'):
+        raise RuntimeError('Logind selected identity mismatch')
+    if p['Active'] not in ('yes','no') or p['LockedHint'] not in ('yes','no'):
+        raise RuntimeError('Logind active/locked state unavailable')
+
+
+def verify_environment(sid, deadline):
+    displays = set()
+    for proc in Path('/proc').glob('[0-9]*'):
+        remaining(deadline)
+        try:
+            if proc.stat().st_uid != os.getuid() or f'/session-{sid}.scope' not in (proc / 'cgroup').read_text():
                 continue
             env = dict(v.split('=', 1) for v in (proc / 'environ').read_text().split('\0') if '=' in v)
             if env.get('DISPLAY') and env.get('XAUTHORITY') == os.environ.get('XAUTHORITY'):
@@ -30,4 +146,46 @@ def session():
         raise RuntimeError('GNOME graphical environment not imported')
     if os.stat(os.environ['XAUTHORITY']).st_uid != os.getuid():
         raise RuntimeError('Wrong Xauthority owner')
-    return found[0]
+
+
+def resolve(native, logind, deadline):
+    paths = logind.inventory(deadline)
+    rows = classify_inventory(native, paths, deadline)
+    sid = graphical(rows)
+    before = logind.properties(sid, paths[sid], deadline)
+    check_selected(before, sid)
+    verify_environment(sid, deadline)
+    # The passive native files and D-Bus are not one atomic snapshot.
+    # Refuse observed disagreement or changes; do not cache eligibility.
+    after_paths = logind.inventory(deadline)
+    if after_paths != paths or classify_inventory(native, after_paths, deadline) != rows:
+        raise RuntimeError('Logind session inventory changed')
+    after = logind.properties(sid, paths[sid], deadline)
+    check_selected(after, sid)
+    if after != before:
+        raise RuntimeError('Logind graphical session changed')
+    remaining(deadline)
+    return after
+
+
+def session(timeout=3.0):
+    if os.getuid() != 1000 or os.geteuid() != 1000:
+        raise RuntimeError('Exactly one alex X11 login required')
+    deadline = time.monotonic() + timeout
+    logind = None
+    try:
+        native = NativeLogin()
+        logind = Logind()
+        return resolve(native, logind, deadline)
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise RuntimeError('Graphical session discovery unavailable') from error
+    except Exception as error:
+        if logind is not None and isinstance(error, logind.dbus.DBusException):
+            raise RuntimeError('Logind D-Bus unavailable') from error
+        # D-Bus connection setup can fail before Logind() returns.
+        if type(error).__module__.startswith('dbus'):
+            raise RuntimeError('Logind D-Bus unavailable') from error
+        raise
+    finally:
+        if logind is not None:
+            logind.close()
