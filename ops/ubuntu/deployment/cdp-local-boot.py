@@ -92,11 +92,41 @@ def namespace_identity(path):
     return s.st_dev, s.st_ino
 
 
+def prepare_namespace():
+    """Host mount namespace only; fixed root-owned path, no firewall access."""
+    need(os.geteuid() == 0, "CDP_NAMESPACE_ROOT_REQUIRED")
+    need(namespace_identity("/proc/self/ns/mnt") == namespace_identity("/proc/1/ns/mnt"),
+         "CDP_NAMESPACE_HOST_MOUNT_REQUIRED")
+    need(namespace_identity("/proc/self/ns/net") == namespace_identity("/proc/1/ns/net"),
+         "CDP_NAMESPACE_HOST_NET_REQUIRED")
+    protected(RUNTIME.parent, True)
+    if not os.path.lexists(RUNTIME):
+        RUNTIME.mkdir(mode=0o755)
+        RUNTIME.chmod(0o755)
+    protected(RUNTIME, True)
+    need(stat.S_IMODE(RUNTIME.stat().st_mode) == 0o755, "CDP_NAMESPACE_DIRECTORY_MODE")
+    target = RUNTIME/"host-netns"
+    need(not target.is_symlink(), "CDP_NAMESPACE_TARGET_SYMLINK")
+    if not os.path.ismount(target):
+        if not os.path.lexists(target):
+            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            os.close(fd)
+        protected(target)
+        s = target.stat()
+        need(s.st_size == 0 and stat.S_IMODE(s.st_mode) == 0o600,
+             "CDP_NAMESPACE_TARGET_CUSTODY")
+        run(["/usr/bin/mount", "--bind", "/proc/1/ns/net", str(target)])
+    need(os.path.ismount(target), "CDP_NAMESPACE_MOUNT_ABSENT")
+    need(namespace_identity(target) == namespace_identity("/proc/1/ns/net"),
+         "CDP_NAMESPACE_FOREIGN_MOUNT")
+    print("M8_CDP_HOST_NAMESPACE_READY")
+
+
 def authority(bound=False):
     need(os.geteuid() == 0, "CDP_BOOT_ROOT_REQUIRED")
-    # systemd's privileged mount setup resolves PID 1's namespace before
-    # dropping capabilities. The limited service compares nsfs identity,
-    # not a numeric inode from a previous boot or an environment variable.
+    # The dedicated root preparer pins PID 1's namespace in the host mount
+    # namespace. The limited service compares nsfs identity, not an
+    # environment variable or a numeric inode from a previous boot.
     host = RUNTIME/"host-netns" if bound else Path("/proc/1/ns/net")
     if bound:
         protected(RUNTIME, True)
@@ -196,9 +226,11 @@ def locked(action):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("action", choices=("ensure-bound", "verify-bound", "verify", "witness"))
+    p.add_argument("action", choices=("prepare-namespace", "ensure-bound", "verify-bound", "verify", "witness"))
     a = p.parse_args()
-    if a.action == "witness":
+    if a.action == "prepare-namespace":
+        prepare_namespace()
+    elif a.action == "witness":
         need(os.getuid() == IDS["alex"] and os.geteuid() == IDS["alex"], "CDP_BOOT_OWNER_UID")
         deadline = time.monotonic() + 20
         while True:

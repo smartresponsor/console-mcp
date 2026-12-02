@@ -37,6 +37,29 @@ class Boot(unittest.TestCase):
                     m.authority(True)
                     self.assertEqual(ns.call_args_list[1].args[0], m.RUNTIME/"host-netns")
 
+    def test_namespace_preparer_rejects_foreign_mount_namespace(self):
+        with patch.object(m.os,"geteuid",return_value=0), patch.object(m,"namespace_identity",side_effect=[(1,2),(1,3)]), patch.object(m,"run") as run:
+            with self.assertRaisesRegex(RuntimeError,"HOST_MOUNT_REQUIRED"):
+                m.prepare_namespace()
+            run.assert_not_called()
+
+    def test_namespace_preparer_reuses_exact_mount(self):
+        import tempfile
+        from pathlib import Path
+        from contextlib import ExitStack
+        with tempfile.TemporaryDirectory() as d:
+            runtime=Path(d)
+            runtime.chmod(0o755)
+            with ExitStack() as stack:
+                stack.enter_context(patch.object(m,"RUNTIME",runtime))
+                stack.enter_context(patch.object(m.os,"geteuid",return_value=0))
+                stack.enter_context(patch.object(m,"protected"))
+                stack.enter_context(patch.object(m.os.path,"ismount",return_value=True))
+                stack.enter_context(patch.object(m,"namespace_identity",return_value=(1,2)))
+                run=stack.enter_context(patch.object(m,"run"))
+                m.prepare_namespace()
+                run.assert_not_called()
+
     def test_existing_exact_table_no_mutation(self):
         with patch.object(m,"authority"), patch.object(m,"current",return_value=m.KERNEL_PIN), patch.object(m,"run") as run:
             self.assertEqual(m.ensure(True),m.KERNEL_PIN)
