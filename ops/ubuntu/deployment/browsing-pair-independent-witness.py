@@ -95,6 +95,49 @@ def dead_group_identity(p):
         raise ProcessLookupError('DEAD_GROUP_IDENTITY_DRIFT')
     return before,proof
 
+CDP_HOST_ALIAS=Path('/run/console-mcp-cdp-policy/host-netns')
+def nsfs_mount_rows():
+    rows=[]
+    for line in (PROC/'1/mountinfo').read_text().splitlines():
+        a,b=line.split(' - ',1)
+        if b.split()[0]=='nsfs':
+            fields=a.split()
+            need(len(fields)>=6,'HOST_WITNESS_NSFS_ROW')
+            rows.append((fields[4],line))
+    return sorted(rows)
+def namespace_stat(s):
+    return (s.st_dev,s.st_ino)
+def verified_cdp_host_alias(refs):
+    # Same host mount namespace is required to interpret PID 1 mountinfo.
+    need(namespace_stat(os.stat(PROC/'self/ns/mnt'))==namespace_stat(os.stat(PROC/'1/ns/mnt')),'HOST_WITNESS_ALIAS_MOUNT_NAMESPACE')
+    for p in (CDP_HOST_ALIAS.parent.parent,CDP_HOST_ALIAS.parent):
+        s=p.lstat()
+        need(stat.S_ISDIR(s.st_mode) and s.st_uid==0 and not s.st_mode&0o022,'HOST_WITNESS_ALIAS_PARENT')
+    host=PROC/'1/ns/net'
+    key=os.readlink(host)
+    need(NET.fullmatch(key) is not None and key in refs and bool(refs[key]),'HOST_WITNESS_ALIAS_NOT_INVENTORIED')
+    before=namespace_stat(os.stat(host))
+    fd=os.open(CDP_HOST_ALIAS,os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC)
+    try:
+        s=os.fstat(fd);q=CDP_HOST_ALIAS.lstat()
+        need(stat.S_ISREG(s.st_mode) and s.st_uid==0 and not s.st_mode&0o022 and stat.S_ISREG(q.st_mode),'HOST_WITNESS_ALIAS_CUSTODY')
+        need(namespace_stat(s)==namespace_stat(q)==before and namespace_stat(os.stat(host))==before and os.readlink(host)==key,'HOST_WITNESS_ALIAS_IDENTITY')
+        return {'path':str(CDP_HOST_ALIAS),'namespace':key,'dev':before[0],'ino':before[1]}
+    finally:os.close(fd)
+def classify_nsfs_mounts(refs):
+    rows=nsfs_mount_rows();paths=[x[0] for x in rows]
+    if not rows:return [],[]
+    # No generic allowlist: one exact mount only, proven to alias the host.
+    # Duplicate/stacked mounts and any other nsfs path remain unresolved.
+    if paths!=[str(CDP_HOST_ALIAS)]:return paths,[]
+    try:
+        evidence=verified_cdp_host_alias(refs)
+        need(nsfs_mount_rows()==rows,'HOST_WITNESS_ALIAS_MOUNT_DRIFT')
+        need(verified_cdp_host_alias(refs)==evidence,'HOST_WITNESS_ALIAS_IDENTITY_DRIFT')
+        need(nsfs_mount_rows()==rows,'HOST_WITNESS_ALIAS_MOUNT_DRIFT')
+    except (OSError,RuntimeError,ValueError,IndexError):return paths,[]
+    return [],[evidence]
+
 def scan(label):
     procs={};owners={};refs={};races=0;errors=[]
     metrics=dict(processes=0,threads=0,descriptorTables=0,descriptors=0,unverifiedThreadTables=0,deadlineReached=False,threadRaces=0,processRaces=0,identityRaces=0)
@@ -160,14 +203,13 @@ def scan(label):
             for i in found:owners.setdefault(i,set()).add(pid)
         except (FileNotFoundError,ProcessLookupError):races+=1;metrics['processRaces']+=1
         except (OSError,ValueError,IndexError) as e:errors.append({'pid':int(p.name),'kind':type(e).__name__})
-    # Named nsfs handles may survive without a process in that namespace.
-    # Record mount paths as candidates only, never follow arbitrary mounts.
-    nsfs=[]
-    for line in (PROC/'1/mountinfo').read_text().splitlines():
-        a,b=line.split(' - ',1)
-        if b.split()[0]=='nsfs':nsfs.append(a.split()[4])
+    # A named namespace can survive without a process. Reject all unresolved
+    # mounts, including a known path unless its identity is independently
+    # proven to be an alias of the already inventoried host network namespace.
+    nsfs,aliases=classify_nsfs_mounts(refs)
+    metrics['verifiedHostNamespaceAliases']=aliases
     progress(label+': '+json.dumps(metrics,sort_keys=True))
-    return procs,owners,refs,races,errors,sorted(nsfs),metrics
+    return procs,owners,refs,races,errors,nsfs,metrics
 def tcp_rows(raw,family):
     out=[]
     for l in raw.splitlines()[1:]:
