@@ -176,7 +176,7 @@ def require_paired_admission_route(reg):
     if type(h) is not dict or not isinstance(h.get('browsing-pair-activation-admission.py'),str) or not re.fullmatch('[0-9a-f]{64}',h['browsing-pair-activation-admission.py']):
         raise RuntimeError('PAIRED_CUTOVER_NOT_ADMITTED')
 
-def paired_transaction(lock,reg,*,recover=False):
+def paired_transaction(lock,reg,*,recover=False,expected_admission_sha256=None):
     # Existing root session validates the separate owner record before any
     # durable pending write. Never infer authority from a global boolean.
     require_paired_admission_route(reg)
@@ -187,7 +187,7 @@ def paired_transaction(lock,reg,*,recover=False):
         raise RuntimeError('PAIR_ROOT_SESSION_UNTRUSTED')
     if hashlib.sha256(p.read_bytes()).hexdigest()!=reg.get('operatorHashes',{}).get(p.name):
         raise RuntimeError('PAIR_ROOT_SESSION_PIN')
-    return runpy.run_path(str(p),run_name='paired_root_session')['dispatch'](lock,reg,globals(),recover=recover)
+    return runpy.run_path(str(p),run_name='paired_root_session')['dispatch'](lock,reg,globals(),recover=recover,expected_admission_sha256=expected_admission_sha256)
 
 def recover(reg,*,lock=None):
     state = BASE / 'transaction.json'
@@ -210,7 +210,7 @@ def recover(reg,*,lock=None):
         state.rename(BASE / ('rollback-receipt-'+uuid.uuid4().hex+'.json'))
         print('ROLLBACK_COMPLETE')
 
-def apply(reg,*,lock=None):
+def apply(reg,*,lock=None,expected_admission_sha256=None):
     new = release(reg,'candidate'); old = release(reg,'rollback')
     manifest=verify(new); verify(old)
     if not re.fullmatch(r'[0-9a-f]{40}',reg.get('sourceSHA','')) or manifest.get('sourceCommit') != reg['sourceSHA']:
@@ -222,7 +222,9 @@ def apply(reg,*,lock=None):
         if not pair_required(new) or any(reg.get(k) is None for k in ('browsingPair','browsingRuntimePlan','maintenanceBootstrap','guardedRollback')):
             raise RuntimeError('PAIRED_APPLY_REGISTRY_MISMATCH')
         if lock is None:raise RuntimeError('PAIRED_DEPLOYMENT_LOCK_REQUIRED')
-        return paired_transaction(lock,reg)
+        if expected_admission_sha256 is None:return paired_transaction(lock,reg)
+        return paired_transaction(lock,reg,expected_admission_sha256=expected_admission_sha256)
+    if expected_admission_sha256 is not None:raise RuntimeError('PAIRED_ACTIVATION_TICKET_WITHOUT_PAIR')
     # This gate precedes the cutover journal and any runtime restart.
     if ((new / 'src/engine/preservation-baseline.ts').exists() or (new / 'dist/engine/preservation-baseline.js').exists()) and not PRESERVATION_CUTOVER_ENABLED:
         raise RuntimeError('PRESERVATION_CUTOVER_NOT_ADMITTED')
@@ -247,7 +249,10 @@ def apply(reg,*,lock=None):
 def main():
     if os.geteuid()!=0: raise SystemExit('root required')
     expected=None
-    if len(sys.argv)==4 and sys.argv[1]=='apply' and sys.argv[2]=='--registry-sha256' and re.fullmatch('[a-f0-9]{64}',sys.argv[3]):
+    ticket=None
+    if len(sys.argv)==6 and sys.argv[1]=='apply' and sys.argv[2]=='--registry-sha256' and sys.argv[4]=='--activation-admission-sha256' and all(re.fullmatch('[a-f0-9]{64}',v) for v in (sys.argv[3],sys.argv[5])):
+        expected,ticket=sys.argv[3],sys.argv[5]
+    elif len(sys.argv)==4 and sys.argv[1]=='apply' and sys.argv[2]=='--registry-sha256' and re.fullmatch('[a-f0-9]{64}',sys.argv[3]):
         expected=sys.argv[3]
     elif len(sys.argv)!=2 or sys.argv[1] not in ('verify','apply','rollback','recover','status'):
         raise SystemExit('invalid operation')
@@ -262,7 +267,7 @@ def main():
             print('SEALED_RELEASES_VERIFIED')
         elif sys.argv[1]=='apply':
             if (BASE/'transaction.json').exists() and json.loads((BASE/'transaction.json').read_text())['phase'] not in ('committed','rolled_back'): raise RuntimeError('recover pending transaction first')
-            apply(reg,lock=lock)
+            apply(reg,lock=lock,expected_admission_sha256=ticket)
         elif sys.argv[1]=='rollback':
             if any(reg.get(k) is not None for k in ('browsingPair','browsingRuntimePlan','maintenanceBootstrap','guardedRollback')):
                 raise RuntimeError('PAIRED_RECOVERY_ADAPTER_NOT_ADMITTED')

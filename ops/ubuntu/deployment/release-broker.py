@@ -199,6 +199,16 @@ def managed_phase_failure(config,operation,transaction_id):
     if operation=='validate' and isinstance(transaction_id,str) and re.fullmatch('[a-f0-9]{32}',transaction_id):
         if config.get('authorizedTransactionId')==transaction_id:return None
         return 'RELEASE_TRANSACTION_PHASE_PIN_MISMATCH'
+    if operation=='activate' and isinstance(transaction_id,str) and re.fullmatch('[a-f0-9]{32}',transaction_id):
+        if marker.get('action')!='advance_activate':return 'RELEASE_TRANSACTION_MANAGED_PHASE_NOT_ADMITTED'
+        if config.get('authorizedTransactionId')!=transaction_id:return 'RELEASE_TRANSACTION_PHASE_PIN_MISMATCH'
+        pin=config.get('activationAdmissionSha256');expiry=config.get('activationAdmissionExpiresAt')
+        if (not isinstance(pin,str) or not re.fullmatch('[a-f0-9]{64}',pin)
+                or type(expiry) not in (int,float) or not math.isfinite(expiry) or time.time()>=expiry
+                or type(lease.get('expiresAt')) not in (int,float) or not math.isfinite(lease['expiresAt'])
+                or lease['expiresAt']!=expiry):
+            return 'RELEASE_TRANSACTION_ACTIVATION_TICKET_INVALID'
+        return None
     return 'RELEASE_TRANSACTION_MANAGED_PHASE_NOT_ADMITTED'
 
 
@@ -465,11 +475,21 @@ def execute_operation(operation, sha, config, admission_run=None, lock_fd=None, 
         current = registry_status()["registry"]
         if not current or current.get("sourceSHA") != sha:
             return {"ok": False, "status": "RELEASE_REGISTRY_SHA_MISMATCH"}
+        # Managed activation must never fall back to the legacy Console-only path.
+        if 'ownerLifecycle' in config and (operation!='activate' or not isinstance(expected_binding,dict)
+                or 'pairedJournalBinding' not in expected_binding or 'browsingPair' not in expected_binding):
+            return {"ok":False,"status":"RELEASE_MANAGED_PAIRED_OPERATION_NOT_ADMITTED"}
         # Existing deploy controller retains its own protected lock and gates.
         if expected_binding is not None and 'browsingPair' in expected_binding:
             if operation!='activate' or 'pairedJournalBinding' not in expected_binding:
                 return {"ok":False,"status":"RELEASE_PAIRED_OPERATION_NOT_ADMITTED"}
-            return run("deploy",["apply","--registry-sha256",expected_binding["registrySha256"]])
+            args=["apply","--registry-sha256",expected_binding["registrySha256"]]
+            if 'ownerLifecycle' in config:
+                pin=config.get('activationAdmissionSha256')
+                if (not isinstance(pin,str) or not re.fullmatch('[a-f0-9]{64}',pin)):
+                    return {"ok":False,"status":"RELEASE_TRANSACTION_ACTIVATION_TICKET_INVALID"}
+                args.extend(["--activation-admission-sha256",pin])
+            return run("deploy",args)
         return run("deploy", ["apply" if operation == "activate" else "rollback"])
     return {"ok": False, "status": "RELEASE_OPERATION_INVALID"}
 
@@ -736,9 +756,103 @@ def validation_retirement_witness():
     return {'registrySha256':hashlib.sha256(registry_raw).hexdigest(),'unitsRetired':True}
 
 
-def owner_handoff_receipts():
+def history_context(observation, owner, transaction_id):
+    """Bind review to the live state, not the replaceable broker operator bytes."""
+    if type(observation) is not dict or type(observation.get('validatedIncumbent')) is not dict:
+        raise RuntimeError('RELEASE_HISTORY_OBSERVATION_INVALID')
+    proof=observation['validatedIncumbent']
+    context={k:observation.get(k) for k in ('brokerPolicySha256','registrySha256','transactionSha256',
+             'loadedRelease','runtime','processIdentity','validatedIncumbent')}
+    if (proof.get('transactionId')!=transaction_id or proof.get('activationEligible') is not False
+            or proof.get('validationUnitsRetired') is not True
+            or any(not re.fullmatch('[a-f0-9]{64}',str(context[k])) for k in ('brokerPolicySha256','registrySha256','transactionSha256'))
+            or not re.fullmatch('[a-f0-9]{64}',str(proof.get('transactionSha256')))
+            or not isinstance(proof.get('checkpoint'),str)):
+        raise RuntimeError('RELEASE_HISTORY_OBSERVATION_INVALID')
+    return dict(owner=owner,transactionId=transaction_id,observation=context)
+
+
+def history_approval(history, observation, owner, transaction_id):
+    """Explicit administrator attestation, never inferred from review proposals.
+
+    The installed caller admits the exact private approval document. Review
+    of external historical evidence is an administrative responsibility;
+    this function checks scope, custody bindings and structural exclusions.
+    """
+    if (type(history) is not dict or set(history)!={'schemaVersion','purpose','contextSha256','receiptInventorySha256',
+            'reviewer','reviewedAt','decisions'} or type(history['schemaVersion']) is not int or history['schemaVersion']!=1
+            or history['purpose']!='legacy_retirement_without_replay'
+            or not re.fullmatch('[a-f0-9]{64}',str(history['receiptInventorySha256']))
+            or not isinstance(history['reviewer'],str) or not re.fullmatch('[A-Za-z0-9_.:@-]{1,128}',history['reviewer'])
+            or type(history['reviewedAt']) not in (int,float) or not math.isfinite(history['reviewedAt'])
+            or not 0<history['reviewedAt']<=time.time()
+            or type(history['decisions']) is not dict or not 0<len(history['decisions'])<=8192):
+        raise RuntimeError('RELEASE_HISTORY_APPROVAL_INVALID')
+    context=history_context(observation,owner,transaction_id)
+    digest=lambda x:hashlib.sha256(json.dumps(x,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
+    if history['contextSha256']!=digest(context):
+        raise RuntimeError('RELEASE_HISTORY_CONTEXT_DRIFT')
+    for key,decision in history['decisions'].items():
+        if (not re.fullmatch('(runs|transactions)/[a-f0-9]{32}[.]json',key)
+                or key=='transactions/'+transaction_id+'.json' or type(decision) is not dict
+                or set(decision)!={'receiptSha256','decision','rationale','evidenceSha256'}
+                or decision['decision']!='retire_without_replay'
+                or not re.fullmatch('[a-f0-9]{64}',str(decision['receiptSha256']))
+                or not isinstance(decision['rationale'],str) or not 32<=len(decision['rationale'].strip())<=4096
+                or type(decision['evidenceSha256']) is not list or not 1<=len(decision['evidenceSha256'])<=32
+                or any(not isinstance(x,str) or not re.fullmatch('[a-f0-9]{64}',x) for x in decision['evidenceSha256'])
+                or len(set(decision['evidenceSha256']))!=len(decision['evidenceSha256'])
+                or decision['receiptSha256'] in decision['evidenceSha256']):
+            raise RuntimeError('RELEASE_HISTORY_DECISION_INVALID')
+    return digest(history)
+
+
+def historical_receipt_eligible(label,item,validated):
+    """No generic skip: exclude live/unknown/managed/review-required records."""
+    op=item.get('operation');state=item.get('state')
+    if op not in ('prepare','validate','activate') or 'releaseOwner' in item or 'phaseAuthority' in item:
+        return False
+    evidence=item.get('evidence') if label=='transactions' else {op:item.get('result')}
+    if (type(evidence) is not dict or not evidence or any(type(e) is not dict
+            or (e.get('authorizationReviewRequired') is not None and e.get('authorizationReviewRequired') is not False)
+            or e.get('pairedDisposition')=='review_required'
+            or (e.get('automaticRetryAllowed') is not None and e.get('automaticRetryAllowed') is not False) for e in evidence.values())):
+        return False
+    terminal=evidence.get(op)
+    if type(terminal) is not dict or not isinstance(terminal.get('status'),str):
+        return False
+    if label=='runs':
+        return (state=='failed' and terminal.get('ok') is False
+                and terminal['status'] in ('RELEASE_CONTROLLER_FAILED','RELEASE_CONTROLLER_EXCEPTION',
+                                           'RELEASE_BROKER_WORKER_FAILED'))
+    if type(item.get('schemaVersion')) is not int or item['schemaVersion']!=1:
+        return False
+    binding=item.get('deploymentBinding')
+    if binding is not None:
+        if (type(binding) is not dict or binding.get('candidate')!=item['sha'] or binding.get('sourceSHA')!=item['sha']
+                or not isinstance(binding.get('deploymentGeneration'),str)
+                or binding['deploymentGeneration']==validated.get('checkpoint')):
+            return False
+    if state in ('prepared','validated'):
+        return (type(binding) is dict and state=={'prepare':'prepared','validate':'validated'}.get(op)
+                and terminal.get('ok') is True and prepare_evidence_matches(item,item['sha']))
+    return (state==op+'_failed' and terminal.get('ok') is False
+            and terminal['status'] in ('RELEASE_CONTROLLER_FAILED','RELEASE_CONTROLLER_EXCEPTION',
+                                       'RELEASE_SOURCE_NOT_CONFIGURED','RELEASE_ALREADY_ACTIVE',
+                                       'RELEASE_BROKER_WORKER_FAILED'))
+
+
+def owner_handoff_receipts(validated=None, *, history=None):
     """Conservative durable inventory: unknown receipts require reconciliation."""
     inventory={}
+    matched=False
+    retired=set()
+    if history is not None and (validated is None or type(history) is not dict or type(history.get('decisions')) is not dict):
+        raise RuntimeError('RELEASE_HISTORY_APPROVAL_SCOPE')
+    if validated is not None and (type(validated) is not dict
+            or not re.fullmatch('[a-f0-9]{32}',str(validated.get('transactionId')))
+            or not re.fullmatch('[a-f0-9]{64}',str(validated.get('transactionSha256')))):
+        raise RuntimeError('RELEASE_OWNER_VALIDATED_PIN_INVALID')
     for label,folder,field,allowed in (
             ('runs',RUNS,'runId',{'succeeded'}),
             ('transactions',TRANSACTIONS,'transactionId',{'activated','rolled_back'})):
@@ -751,11 +865,30 @@ def owner_handoff_receipts():
                 raise RuntimeError('RELEASE_OWNER_RECEIPT_UNKNOWN')
             raw=stable_member(entry,limit=1024*1024)
             item=exact_json(raw)
+            exact_validated=(validated is not None and label=='transactions'
+                and entry.stem==validated['transactionId'] and hashlib.sha256(raw).hexdigest()==validated['transactionSha256']
+                and type(item) is dict and item.get('state')=='validated' and item.get('operation')=='validate')
+            key=label+'/'+entry.name
+            digest=hashlib.sha256(raw).hexdigest()
+            approved=history['decisions'].get(key) if history is not None else None
+            historical=(approved is not None and not exact_validated and type(item) is dict
+                and item.get('state') not in allowed and approved.get('receiptSha256')==digest
+                and historical_receipt_eligible(label,item,validated))
             if (type(item) is not dict or item.get(field)!=entry.stem
                     or not isinstance(item.get('sha'),str) or not SHA.fullmatch(item['sha'])
-                    or item.get('state') not in allowed):
+                    or (item.get('state') not in allowed and not exact_validated and not historical)):
                 raise RuntimeError('RELEASE_OWNER_TRANSACTION_UNRESOLVED')
-            if label=='transactions':
+            if exact_validated:
+                evidence=item.get('evidence')
+                if (type(item.get('schemaVersion')) is not int or item['schemaVersion']!=1 or type(evidence) is not dict
+                        or set(evidence)!={'prepare','validate'} or any(type(e) is not dict or e.get('ok') is not True
+                            or e.get('authorizationReviewRequired') is not False or e.get('dispatchAttempted') is not True
+                            for e in evidence.values())):
+                    raise RuntimeError('RELEASE_OWNER_TRANSACTION_UNRESOLVED')
+                matched=True
+            elif historical:
+                retired.add(key)
+            elif label=='transactions':
                 evidence=item.get('evidence')
                 operation=item.get('operation')
                 terminal=evidence.get(operation) if type(evidence) is dict and isinstance(operation,str) else None
@@ -768,8 +901,71 @@ def owner_handoff_receipts():
                     raise RuntimeError('RELEASE_OWNER_TRANSACTION_UNRESOLVED')
             elif type(item.get('result')) is not dict or item['result'].get('ok') is not True or item['result'].get('authorizationReviewRequired') is True:
                 raise RuntimeError('RELEASE_OWNER_TRANSACTION_UNRESOLVED')
-            inventory[label+'/'+entry.name]=hashlib.sha256(raw).hexdigest()
+            inventory[key]=digest
+    if validated is not None and not matched:raise RuntimeError('RELEASE_OWNER_VALIDATED_RECEIPT_MISSING')
+    if history is not None:
+        if retired!=set(history['decisions']) or hashlib.sha256(json.dumps(inventory,sort_keys=True,separators=(',',':')).encode()).hexdigest()!=history['receiptInventorySha256']:
+            raise RuntimeError('RELEASE_HISTORY_INVENTORY_DRIFT')
     return inventory
+
+
+def legacy_owner_handoff_witness(expected_generation,owner,transaction_id,observer,*,history=None):
+    """Evidence-only expired legacy retirement under both existing locks.
+
+    The installed root caller must independently pin the fixed validated-incumbent
+    observer bytes before loading them. No ordinary validated receipt is terminal.
+    """
+    def configuration():
+        cfg=policy();lease=cfg.get('authorizationLease');sha=cfg.get('authorizedSha')
+        if (getattr(cfg,'generation',None)!=expected_generation or 'ownerLifecycle' in cfg
+                or 'premergeAuthorization' in cfg or 'authorizedTransactionId' in cfg
+                or type(lease) is not dict or lease.get('owner')!=owner
+                or type(lease.get('expiresAt')) not in (int,float) or not math.isfinite(lease['expiresAt'])
+                or lease['expiresAt']>time.time() or cfg.get('enabledOperations')!=['prepare','validate']
+                or not isinstance(sha,str) or not SHA.fullmatch(sha)):
+            raise RuntimeError('RELEASE_OWNER_LEGACY_POLICY_MISMATCH')
+        return cfg
+    if (not isinstance(owner,str) or not re.fullmatch('[A-Za-z0-9_.:-]{1,128}',owner)
+            or not isinstance(transaction_id,str) or not re.fullmatch('[a-f0-9]{32}',transaction_id)
+            or not callable(observer)):
+        raise RuntimeError('RELEASE_OWNER_LEGACY_REQUEST_INVALID')
+    config=configuration();sha=config['authorizedSha']
+    baseline=premerge_production_snapshot()
+    runtime=baseline['runtime']['runtime'];phase=baseline['runtime'].get('transactionPhase')
+    if phase not in ('committed','rolled_back') or runtime.get('loadedRelease')==sha:
+        raise RuntimeError('RELEASE_OWNER_LEGACY_INCUMBENT_INVALID')
+    binding=deployment_binding(sha)
+    if (runtime.get('loadedRelease')!=binding.get('rollbackIdentity') or str(runtime.get('pid'))!=str(binding.get('oldPid'))
+            or baseline['protectedState']['registry.json']!=binding.get('registrySha256')):
+        raise RuntimeError('RELEASE_OWNER_LEGACY_INCUMBENT_INVALID')
+    observation=observer();proof=observation.get('validatedIncumbent') if type(observation) is dict else None
+    if (type(proof) is not dict or proof.get('transactionId')!=transaction_id
+            or proof.get('validationUnitsRetired') is not True or proof.get('activationEligible') is not False
+            or proof.get('checkpoint')!=binding.get('rollbackCheckpoint')
+            or proof.get('checkpointManifestSha256')!=binding.get('pairedJournalBinding',{}).get('checkpointManifestSha256')
+            or observation.get('brokerPolicySha256')!=expected_generation
+            or observation.get('registrySha256')!=baseline['protectedState']['registry.json']
+            or observation.get('transactionSha256')!=baseline['protectedState']['transaction.json']
+            or observation.get('loadedRelease')!=runtime.get('loadedRelease')
+            or str(observation.get('runtime',{}).get('MainPID'))!=str(runtime.get('pid'))
+            or any(observation.get('processIdentity',{}).get(k)!=baseline['processIdentity'].get(k) for k in ('bootId','startTicks'))):
+        raise RuntimeError('RELEASE_OWNER_LEGACY_OBSERVATION_UNPROVEN')
+    history_pin=history_approval(history,observation,owner,transaction_id) if history is not None else None
+    def receipt_inventory():
+        return owner_handoff_receipts(proof,history=history) if history is not None else owner_handoff_receipts(proof)
+    inventory=receipt_inventory()
+    tx=read_transaction(transaction_id).get('transaction')
+    if (type(tx) is not dict or tx.get('sha')!=sha or tx.get('deploymentBinding')!=binding
+            or 'releaseOwner' in tx or not prepare_evidence_matches(tx,sha)):
+        raise RuntimeError('RELEASE_OWNER_LEGACY_TRANSACTION_UNPROVEN')
+    if (observer()!=observation or receipt_inventory()!=inventory
+            or premerge_production_snapshot()!=baseline or deployment_binding(sha)!=binding
+            or configuration()!=config):
+        raise RuntimeError('RELEASE_OWNER_LEGACY_WITNESS_DRIFT')
+    return dict(schemaVersion=1,owner=owner,policyGeneration=expected_generation,phase=phase,sha=sha,
+                legacyTransactionId=transaction_id,baseline=baseline,validatedIncumbent=proof,activationEligible=False,
+                **({'historyApprovalSha256':history_pin} if history_pin is not None else {}),
+                receiptInventorySha256=hashlib.sha256(json.dumps(inventory,sort_keys=True,separators=(',',':')).encode()).hexdigest())
 
 
 def owner_handoff_witness(expected_generation,owner):
@@ -914,6 +1110,98 @@ def owner_validate_witness(expected_generation,owner,transaction_id):
                 sha=sha,phase='prepared',completion=completion,transactionSha256=hashlib.sha256(
                     json.dumps(tx,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest())
 
+
+def owner_activate_witness(expected_generation,owner,transaction_id):
+    """Read-only exact paired admission, called under broker and controller locks.
+    The owner ticket is supplied independently; this code never creates it."""
+    config=policy();marker=config.get('ownerLifecycle');sha=config.get('authorizedSha')
+    if (config.generation!=expected_generation or type(marker) is not dict
+            or marker.get('state')!='held' or marker.get('owner')!=owner or marker.get('action')!='advance_validate'
+            or config.get('enabledOperations')!=['validate'] or config.get('authorizedTransactionId')!=transaction_id
+            or authorization_lease_failure(config)):
+        raise RuntimeError('RELEASE_OWNER_ACTIVATE_POLICY_MISMATCH')
+    authority=leased_phase_authority(config,'validate',sha)
+    snapshot=read_transaction(transaction_id);tx=snapshot.get('transaction')
+    if (not snapshot.get('ok') or type(tx) is not dict or tx.get('transactionId')!=transaction_id
+            or tx.get('state')!='validated' or tx.get('operation')!='validate' or tx.get('sha')!=sha
+            or transaction_owner_failure(tx,authority) or tx.get('phaseAuthority')!=authority
+            or not prepare_evidence_matches(tx,sha)):
+        raise RuntimeError('RELEASE_OWNER_ACTIVATE_TRANSACTION_UNPROVEN')
+    ev=tx.get('evidence',{});validate=ev.get('validate',{})
+    if (set(ev)!={'prepare','validate'} or any(type(e) is not dict or e.get('ok') is not True
+            or e.get('dispatchAttempted') is not True or e.get('authorizationReviewRequired') is not False
+            or e.get('automaticRetryAllowed') is not False or e.get('exitCode')!=0
+            or e.get('status')!='RELEASE_CONTROLLER_COMPLETED' for e in ev.values())
+            or validate.get('phaseAuthority')!=authority
+            or exact_json(validate.get('output',''))!={'validated':True,'sourceSHA':sha,'productionRestarted':False}):
+        raise RuntimeError('RELEASE_OWNER_ACTIVATE_VALIDATION_UNPROVEN')
+    sealed_candidate(sha)
+    completion=_prepare_completion_observation(tx)
+    if completion!=tx.get('prepareCompletion'):
+        raise RuntimeError('RELEASE_OWNER_ACTIVATE_PREPARE_DRIFT')
+    binding=tx['deploymentBinding'];registry_raw=stable_member(BASE/'registry.json');reg=exact_json(registry_raw)
+    if ('pairedJournalBinding' not in binding or hashlib.sha256(registry_raw).hexdigest()!=binding.get('registrySha256')
+            or reg.get('operatorHashes')!=binding.get('operatorHashes')):
+        raise RuntimeError('RELEASE_OWNER_ACTIVATE_PAIRED_BINDING_REQUIRED')
+    h=reg['operatorHashes'];b=binding['pairedJournalBinding']
+    def member(n):
+        raw=stable_member(BASE/n)
+        if hashlib.sha256(raw).hexdigest()!=h.get(n):
+            raise RuntimeError('RELEASE_OWNER_ACTIVATE_OPERATOR_PIN')
+        return raw
+    def module(n):
+        p=BASE/n;ns={'__name__':'broker_activation_admission','__file__':str(p)}
+        exec(compile(member(n),str(p),'exec'),ns);return ns
+    root=module('browsing-pair-root-session.py')
+    scope=root['declared_operator_scope'](member('prepare.py'),h)
+    for n in scope:member(n)
+    prep=module('prepare.py');deploy=module('deploy.py');gates=module('gates.py')
+    admission=module('browsing-pair-activation-admission.py')
+    import inspect
+    for fn in (deploy['apply'],root['dispatch'],admission['admit_forward']):
+        if 'expected_admission_sha256' not in inspect.signature(fn).parameters:
+            raise RuntimeError('RELEASE_OWNER_ACTIVATE_CONTROLLER_PROTOCOL')
+    # Read-only adapter for the existing admission contract. Both locks are
+    # held by the installed provisioning caller; the real root session will
+    # independently repeat its own dirfd/fence and admission checks at apply.
+    g=b['checkpoint'].rsplit('-',1)[-1]
+    if not re.fullmatch('[a-f0-9]{32}',g):raise RuntimeError('RELEASE_OWNER_ACTIVATE_GENERATION')
+    allowed={'activation-admission-'+g+'.json','canonical-derivation-'+g+'.json','maintenance-admission-'+g+'.json'}
+    class ReadOnly:
+        def guard(self):
+            if stable_member(BASE/'registry.json')!=registry_raw:raise RuntimeError('RELEASE_OWNER_ACTIVATE_REGISTRY_DRIFT')
+        def read_member(self,n):
+            if n not in allowed:raise RuntimeError('RELEASE_OWNER_ACTIVATE_MEMBER_SCOPE')
+            p=BASE/n;before=p.lstat()
+            if stat.S_IMODE(before.st_mode)!=0o600:raise RuntimeError('RELEASE_OWNER_ACTIVATE_PRIVATE_MEMBER')
+            raw=stable_member(p,limit=65536)
+            after=p.lstat()
+            if (before.st_dev,before.st_ino,before.st_mode,before.st_ctime_ns)!=(after.st_dev,after.st_ino,after.st_mode,after.st_ctime_ns):
+                raise RuntimeError('RELEASE_OWNER_ACTIVATE_MEMBER_DRIFT')
+            return raw
+        def pin_member(self,n,pin):
+            raw=self.read_member(n)
+            if hashlib.sha256(raw).hexdigest()!=pin:raise RuntimeError('RELEASE_OWNER_ACTIVATE_MEMBER_PIN')
+            return raw
+    session=ReadOnly();session.reg=reg;session.registry_raw=registry_raw
+    journal_raw=stable_member(BASE/'transaction.json');prior=exact_json(journal_raw)
+    sandbox=prep['admit_sandbox'](reg,deploy,gates)
+    raw,basis,pins=admission['read_basis'](session,b,sandbox=sandbox)
+    record=admission['forward'](raw,basis,prior,time.time())
+    if record['expiresAt']>authority['expiresAt']:
+        raise RuntimeError('RELEASE_OWNER_ACTIVATE_TICKET_OUTLIVES_LEASE')
+    for n,pin in pins.items():session.pin_member(n,pin)
+    for n in scope:member(n)
+    if (stable_member(BASE/'transaction.json')!=journal_raw or read_transaction(transaction_id)!=snapshot
+            or policy().generation!=expected_generation or _prepare_completion_observation(tx)!=completion):
+        raise RuntimeError('RELEASE_OWNER_ACTIVATE_WITNESS_DRIFT')
+    session.guard()
+    return dict(schemaVersion=1,owner=owner,policyGeneration=expected_generation,transactionId=transaction_id,
+                sha=sha,phase='validated',completion=completion,transactionSha256=hashlib.sha256(
+                    json.dumps(tx,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest(),
+                activationAdmissionSha256=record['admissionSha256'],activationAdmissionExpiresAt=record['expiresAt'],
+                canonicalBindingSha256=basis['canonicalBindingSha256'],candidateSandboxSha256=basis['candidateSandboxSha256'],
+                rollbackSandboxSha256=basis['rollbackSandboxSha256'],activationAuthorized=False)
 
 def reconcile_completed_prepare(transaction, config):
     """Reclassify only an already witnessed success, never rerun prepare."""
