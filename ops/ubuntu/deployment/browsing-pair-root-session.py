@@ -204,7 +204,7 @@ def verify_operator_member(parent,name,h):
     raw=p.read_bytes()
     need(stamp(p.lstat())==stamp(s) and type(h.get(name)) is str and digest(raw)==h[name],'ROOT_SESSION_OPERATOR_PIN')
     return raw
-def dispatch(lock,reg,deploy,*,recover=False):
+def dispatch(lock,reg,deploy,*,recover=False,expected_admission_sha256=None):
     """Only callable by the admitted branch of existing deploy.main.
     Host construction comes from fixed sealed operator source.
     Preflight denial occurs before transaction creation.
@@ -234,6 +234,7 @@ def dispatch(lock,reg,deploy,*,recover=False):
             backend=life['Lifecycle'](b,host)
             authority=load_operator('browsing-pair-activation-admission.py',h)
             if recover:
+                need(expected_admission_sha256 is None,'ROOT_SESSION_RECOVERY_ORIGINAL_TICKET_ONLY')
                 authority['admit_recovery'](session,b,state)
                 return cut['recover'](state,reg,session.write,backend)
             # All declared operators were verified above. Fresh validation is
@@ -246,6 +247,6 @@ def dispatch(lock,reg,deploy,*,recover=False):
                 need(binding==b,'ROOT_SESSION_ADMISSION_BINDING')
                 sandbox=prep['admit_sandbox'](reg,deploy,gates)
                 import time
-                return authority['admit_forward'](session,b,sandbox,time.time())
+                return authority['admit_forward'](session,b,sandbox,time.time(),expected_admission_sha256=expected_admission_sha256)
             return cut['apply'](reg,session.write,backend,activation_admission=admit)
     finally:session.close()

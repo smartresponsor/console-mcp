@@ -538,9 +538,92 @@ class OwnerLifecycleTest(unittest.TestCase):
         next_owner=self.transition('acquire',owner='two',now=132,desired=self.desired)
         self.assertEqual(next_owner['owner'],'two')
 
+    def test_explicit_expired_legacy_release_is_transaction_bound(self):
+        legacy=dict(self.initial,enabledOperations=['prepare','validate'],authorizationLease={'owner':'one','expiresAt':130})
+        self.policy.write_text(json.dumps(legacy));controller=self.base/'controller.lock';controller.touch(mode=0o600);controller.chmod(0o644)
+        old=self.snapshot();tx='e'*32
+        record=dict(schemaVersion=1,owner='one',policyGeneration=old['generation'],phase='committed',
+                    legacyTransactionId=tx,sha=legacy['authorizedSha'],activationEligible=False)
+        pin=cas.generation(json.dumps(record,sort_keys=True,separators=(',',':')).encode())
+        def release(now=131,transaction=tx,owner='one',digest=pin):
+            return cas._release_owner_with_witness(self.policy,self.lock,controller,old['generation'],owner,digest,
+                lambda *args:record,trusted_uid=os.geteuid(),now=now,legacy_transaction_id=transaction)
+        before=self.policy.read_bytes()
+        with self.assertRaises(FileNotFoundError):release()
+        self.assertFalse(self.lock.exists());self.assertEqual(self.policy.read_bytes(),before)
+        self.lock.touch(mode=0o600)
+        controller.chmod(0o666)
+        with self.assertRaisesRegex(RuntimeError,'CONTROLLER_LOCK_CUSTODY'):release()
+        self.assertEqual(self.policy.read_bytes(),before)
+        controller.chmod(0o644)
+        for args in ({'now':129},{'transaction':'d'*32},{'owner':'two'},{'digest':'f'*64},{'transaction':None}):
+            with self.assertRaises((cas.PolicyConflict,RuntimeError)):release(**args)
+            self.assertEqual(self.policy.read_bytes(),before)
+        with controller.open('rb') as lock:
+            cas.fcntl.flock(lock,cas.fcntl.LOCK_EX|cas.fcntl.LOCK_NB)
+            with self.assertRaisesRegex(cas.PolicyConflict,'CONTROLLER_BUSY'):release()
+        original=cas._write_atomic_at
+        def publish(*args):
+            for path in (self.lock,controller):
+                with path.open('rb') as lock:
+                    with self.assertRaises(BlockingIOError):cas.fcntl.flock(lock,cas.fcntl.LOCK_EX|cas.fcntl.LOCK_NB)
+            return original(*args)
+        with patch.object(cas,'_write_atomic_at',side_effect=publish):receipt=release()
+        self.assertEqual(receipt['ownerLifecycle']['action'],'release')
+        self.assertEqual(self.snapshot()['policy']['enabledOperations'],[])
+        self.assertNotIn('authorizationLease',self.snapshot()['policy'])
+        with self.assertRaises(cas.PolicyConflict):release()
+        self.transition('acquire',owner='two',now=132,desired=self.desired)
+
+    def test_acquire_requires_released_marker_and_holds_dual_locks(self):
+        controller=self.base/'controller.lock';controller.touch(mode=0o600);controller.chmod(0o644)
+        def acquire(s,record,pin,desired=None):
+            return cas._acquire_owner_with_witness(self.policy,self.lock,controller,s['generation'],'two',30,
+                self.desired if desired is None else desired,pin,lambda *args:record,
+                trusted_uid=os.geteuid(),now=132)
+        with self.assertRaisesRegex(cas.PolicyConflict,'EXPLICIT_RELEASE_REQUIRED'):
+            acquire(self.snapshot(),{},'f'*64)
+        first=self.transition('acquire',desired=self.desired)
+        with self.assertRaisesRegex(cas.PolicyConflict,'EXPLICIT_RELEASE_REQUIRED'):
+            acquire(self.snapshot(),{},'f'*64)
+        self.transition('release',now=131)
+        released=self.snapshot();before=self.policy.read_bytes()
+        record=dict(schemaVersion=1,owner='two',policyGeneration=released['generation'],phase='released',
+            releasedMarker=released['policy']['ownerLifecycle'],desiredPolicy=self.desired,leaseSeconds=30,activationEligible=False)
+        pin=cas.generation(json.dumps(record,sort_keys=True,separators=(',',':')).encode())
+        self.lock.unlink()
+        with self.assertRaises(FileNotFoundError):acquire(released,record,pin)
+        self.assertFalse(self.lock.exists())
+        self.lock.touch(mode=0o600)
+        with controller.open('rb') as lock:
+            cas.fcntl.flock(lock,cas.fcntl.LOCK_EX|cas.fcntl.LOCK_NB)
+            with self.assertRaisesRegex(cas.PolicyConflict,'CONTROLLER_BUSY'):acquire(released,record,pin)
+        with self.assertRaisesRegex(cas.PolicyConflict,'ACQUIRE_WITNESS_DRIFT'):
+            acquire(released,record,'f'*64)
+        for change in ({'releasedMarker':{}},{'leaseSeconds':31},{'activationEligible':True},{'owner':'other'}):
+            with self.assertRaisesRegex(RuntimeError,'ACQUIRE_WITNESS_INVALID'):
+                acquire(released,dict(record,**change),pin)
+        with self.assertRaisesRegex(ValueError,'ACQUIRE_SCOPE_INVALID'):
+            acquire(released,record,pin,dict(self.desired,enabledOperations=['prepare','validate']))
+        self.assertEqual(self.policy.read_bytes(),before)
+        original=cas._write_atomic_at
+        def publish(*args):
+            for path in (self.lock,controller):
+                with path.open('rb') as lock:
+                    with self.assertRaises(BlockingIOError):cas.fcntl.flock(lock,cas.fcntl.LOCK_EX|cas.fcntl.LOCK_NB)
+            return original(*args)
+        with patch.object(cas,'_write_atomic_at',side_effect=publish):
+            receipt=acquire(released,record,pin)
+        self.assertEqual(receipt['attestationSha256'],pin)
+        self.assertEqual(receipt['ownerLifecycle']['action'],'acquire')
+        self.assertEqual(receipt['expiresAt'],162)
+        self.assertEqual(self.snapshot()['policy']['enabledOperations'],['prepare'])
+        with self.assertRaisesRegex(cas.PolicyConflict,'EXPLICIT_RELEASE_REQUIRED'):
+            acquire(released,record,pin)
+
     def test_managed_validate_transition(self):
         first=self.transition('acquire',desired=self.desired)
-        controller=self.base/'controller.lock';controller.touch(mode=0o600)
+        controller=self.base/'controller.lock';controller.touch(mode=0o600);controller.chmod(0o644)
         tx='e'*32
         record=dict(schemaVersion=1,owner='one',policyGeneration=first['generation'],phase='prepared',transactionId=tx,sha=self.desired['authorizedSha'])
         pin=cas.generation(json.dumps(record,sort_keys=True,separators=(',',':')).encode())
@@ -568,6 +651,38 @@ class OwnerLifecycleTest(unittest.TestCase):
         renewed=self.transition('renew',now=115,seconds=60)
         self.assertEqual(self.snapshot()['policy']['authorizedTransactionId'],tx)
         self.assertEqual(renewed['expiresAt'],175)
+
+    def test_controller_lock_role_specific_custody(self):
+        controller=self.base/'controller.lock';controller.touch(mode=0o600)
+        directory=os.open(self.base,os.O_DIRECTORY|os.O_RDONLY)
+        try:
+            for mode in (0o600,0o644):
+                controller.chmod(mode)
+                fd=cas._open_controller_lock_at(directory,controller.name,os.geteuid())
+                try:
+                    cas.fcntl.flock(fd,cas.fcntl.LOCK_EX|cas.fcntl.LOCK_NB)
+                    cas._check_controller_lock_at(directory,controller.name,fd,os.geteuid())
+                    if mode==0o644:
+                        with self.assertRaisesRegex(RuntimeError,'UNTRUSTED_PATH'):
+                            cas._open_regular_at(directory,controller.name,os.O_RDONLY,os.geteuid())
+                    controller.chmod(0o666)
+                    with self.assertRaisesRegex(RuntimeError,'CONTROLLER_LOCK_CUSTODY'):
+                        cas._check_controller_lock_at(directory,controller.name,fd,os.geteuid())
+                finally:os.close(fd)
+            for mode in (0o666,0o660,0o646,0o755,0o4644):
+                controller.chmod(mode)
+                with self.assertRaisesRegex(RuntimeError,'CONTROLLER_LOCK_CUSTODY'):
+                    cas._open_controller_lock_at(directory,controller.name,os.geteuid())
+            controller.chmod(0o644)
+            with patch.object(cas.os,'getxattr',return_value=b'extended ACL'):
+                with self.assertRaisesRegex(RuntimeError,'EXTENDED_ACL'):
+                    cas._open_controller_lock_at(directory,controller.name,os.geteuid())
+            alias=self.base/'alias';os.link(controller,alias)
+            with self.assertRaisesRegex(RuntimeError,'CONTROLLER_LOCK_CUSTODY'):
+                cas._open_controller_lock_at(directory,controller.name,os.geteuid())
+            alias.unlink();controller.rename(alias);controller.symlink_to(alias)
+            with self.assertRaises(OSError):cas._open_controller_lock_at(directory,controller.name,os.geteuid())
+        finally:os.close(directory)
 
     def test_acl_custody_fails_closed(self):
         import errno
