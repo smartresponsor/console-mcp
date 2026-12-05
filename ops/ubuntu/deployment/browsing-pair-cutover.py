@@ -117,6 +117,27 @@ def execute(state,reg,write,backend):
     durable(write,state)
     return copy.deepcopy(state)
 
+def reconciliation_candidate(state,reg):
+    """Classify the interrupted cutover, without authorizing any host effect.
+
+    This is deliberately not a terminal transaction or a recovery decision.
+    The caller must separately establish current runtime identity, retained
+    outcomes and producer exclusion under the existing root lock.
+    """
+    validate(state,reg)
+    require(state['phase']=='pending' and state['direction']=='rollback'
+            and state['decision'] is None and state['intent']=='restart_legacy'
+            and state['completed']==list(ROLLBACK[:4]),'PAIR_RECONCILE_SCOPE')
+    require(state['binding'].get('guardedRollback') is not None
+            and state['binding'].get('maintenanceBootstrap') is not None
+            and state.get('resumeProgress') is None,'PAIR_RECONCILE_MAINTENANCE')
+    p=PRODUCER['validate'](state)
+    PRODUCER['complete'](state,'close')
+    require(not p['opened'] and p['openIntent'] is None,'PAIR_RECONCILE_PRODUCERS')
+    return dict(candidate=state['candidate'],bindingSha256=state['bindingSha256'],
+                journalSha256=pin(state),producerOutcomeSha256=p['outcomeSha256'])
+
+
 def recover(state,reg,write,backend,explicit=False):
     validate(state,reg)
     if state['phase']=='rolled_back':return copy.deepcopy(state)
