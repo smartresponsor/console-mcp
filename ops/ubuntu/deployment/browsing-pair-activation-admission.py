@@ -78,7 +78,9 @@ GIT_BINDING_FIELDS={'signed','canonical','tree','parents','pr','signedObjectSha2
 def decode_derivation(raw):
     need(type(raw) is bytes and 0<len(raw)<=65536,'ADMISSION_DERIVATION_SIZE')
     p=json.loads(raw,object_pairs_hook=unique,parse_constant=lambda v:need(False,'ADMISSION_NONFINITE'))
-    need(type(p) is dict and set(p)==DERIVATION_FIELDS and type(p['schemaVersion']) is int and p['schemaVersion']==1 and p['kind']=='canonical-pair-derivation','ADMISSION_DERIVATION_SCHEMA')
+    need(type(p) is dict and (set(p)==DERIVATION_FIELDS or set(p)==DERIVATION_FIELDS|{'workerSource','workerSha256'}) and type(p['schemaVersion']) is int and p['schemaVersion']==1 and p['kind']=='canonical-pair-derivation','ADMISSION_DERIVATION_SCHEMA')
+    if 'workerSource' in p:
+        need(p['workerSource']=='console' and type(p['workerSha256']) is str and PIN.fullmatch(p['workerSha256']),'ADMISSION_DERIVATION_WORKER')
     need(p['recompiled'] is False and p['activationEligible'] is False and p['productionChanged'] is False,'ADMISSION_DERIVATION_BOUNDARY')
     need(all(type(p[k]) is str and PIN.fullmatch(p[k]) for k in DERIVATION_FIELDS if k.endswith('Sha256')),'ADMISSION_DERIVATION_PIN')
     need(type(p['buildFingerprint']) is str and re.fullmatch('[0-9a-f]{16}',p['buildFingerprint']),'ADMISSION_DERIVATION_BUILD')
@@ -104,6 +106,8 @@ def read_basis(session,b,*,sandbox=None,journal=None):
     c,z=proof['console'],proof['browsing']
     need(c['canonical']==b['candidate']==b['sourceSHA']==pair['consoleSHA'] and z['canonical']==pair['browsingSHA'],'ADMISSION_CANONICAL_PAIR')
     need(proof['consoleManifestSha256']==pair['consoleManifestSha256'] and proof['browsingManifestSha256']==pair['browsingManifestSha256'],'ADMISSION_CANONICAL_MANIFEST')
+    if 'workerSource' in pair or 'workerSource' in proof:
+        need(pair.get('workerSource')==proof.get('workerSource')=='console' and proof['workerSha256']==pair['workerSha256'],'ADMISSION_CANONICAL_WORKER')
     approval=b['maintenanceBootstrap']['activationApprovalSha256']
     need(approval==b['guardedRollback']['admissionSha256'],'ADMISSION_MAINTENANCE_PIN')
     session.pin_member('maintenance-admission-'+g+'.json',approval)
@@ -121,8 +125,10 @@ def read_basis(session,b,*,sandbox=None,journal=None):
     session.guard()
     need(session.read_member(ticket_name)==raw and session.read_member(derivation_name)==proof_raw,'ADMISSION_INPUT_DRIFT')
     return raw,basis,{ticket_name:digest(raw),derivation_name:digest(proof_raw),'maintenance-admission-'+g+'.json':approval}
-def admit_forward(session,b,sandbox,now):
+def admit_forward(session,b,sandbox,now,*,expected_admission_sha256=None):
     raw,basis,pins=read_basis(session,b,sandbox=sandbox)
+    if expected_admission_sha256 is not None:
+        need(type(expected_admission_sha256) is str and PIN.fullmatch(expected_admission_sha256) and digest(raw)==expected_admission_sha256,'ADMISSION_BROKER_TICKET_PIN')
     record=forward(raw,basis,session.read(),now)
     session.bind_activation(record,pins,recover=False)
     return record

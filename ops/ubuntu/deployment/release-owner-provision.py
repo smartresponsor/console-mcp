@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Installed root-only managed validate provisioning; never execute from checkout."""
+"""Installed root-only managed validate and explicit legacy retirement; never execute from checkout."""
 import argparse
 import errno
 import fcntl
@@ -9,6 +9,9 @@ import os
 from pathlib import Path
 import re
 import stat
+import math
+import time
+import subprocess
 import types
 
 BASE=Path('/opt/console-mcp-deploy')
@@ -38,7 +41,7 @@ def open_base():
         os.close(fd);raise
 
 def read_pinned(fd,name,expected,*,trusted_uid=0):
-    if name not in ('release-broker.py','release-policy-cas.py') or not re.fullmatch('[a-f0-9]{64}',expected):
+    if name not in ('release-broker.py','release-policy-cas.py','premerge-provision.py','release-preparer.py','release-owner-provision.py') or not re.fullmatch('[a-f0-9]{64}',expected):
         raise ValueError('OWNER_PROVISION_OPERATOR_PIN_INVALID')
     def stamp(s):return (s.st_dev,s.st_ino,s.st_mode,s.st_uid,s.st_nlink,s.st_size,s.st_mtime_ns,s.st_ctime_ns)
     member=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC,dir_fd=fd)
@@ -59,37 +62,287 @@ def load_verified(name,raw):
     exec(compile(raw,module.__file__,'exec'),module.__dict__)
     return module
 
-def inspect_validate(cas,broker,expected,owner,transaction):
+def inspect_witness(cas,witness,expected,owner,transaction):
     fd,name=cas._open_parent(BASE/'broker.lock',0)
     locks=[]
     try:
         for lock_name in (name,'lock'):
-            lock=cas._open_regular_at(fd,lock_name,os.O_RDONLY,0);locks.append(lock)
+            lock=(cas._open_regular_at(fd,lock_name,os.O_RDONLY,0) if lock_name==name
+                  else cas._open_controller_lock_at(fd,lock_name,0));locks.append(lock)
             no_acl(lock)
             fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
             if not cas._same_inode_at(fd,lock_name,lock):raise RuntimeError('OWNER_PROVISION_LOCK_DRIFT')
-        result=broker.owner_validate_witness(expected,owner,transaction)
+        result=witness(expected,owner,transaction)
+        broker_stat=os.fstat(locks[0])
+        if (not stat.S_ISREG(broker_stat.st_mode) or broker_stat.st_uid!=0
+                or broker_stat.st_nlink!=1 or broker_stat.st_mode&0o077
+                or not cas._same_inode_at(fd,name,locks[0])):
+            raise RuntimeError('OWNER_PROVISION_LOCK_DRIFT')
+        no_acl(locks[0])
+        cas._check_controller_lock_at(fd,'lock',locks[1],0)
         return dict(witness=result,witnessSha256=pin(result),mutationPerformed=False)
     finally:
         for lock in reversed(locks):os.close(lock)
         os.close(fd)
 
+def archive_retirement(cas,fd,record,expected_pin,policy_raw,history_raw,*,trusted_uid=0):
+    """Persist exact pre-CAS evidence under both locks; never adopt an archive as authority.
+
+    All writers cooperate under the existing broker and controller locks.
+    A matching abandoned archive is harmless and reusable; a conflict denies
+    release. Policy publication is separate and the released marker must bind
+    the exact witness before any successor can consume it.
+    """
+    witness_raw=json.dumps(record,sort_keys=True,separators=(',',':'),allow_nan=False).encode()
+    digest=lambda raw:hashlib.sha256(raw).hexdigest()
+    if (not re.fullmatch('[a-f0-9]{64}',expected_pin) or digest(witness_raw)!=expected_pin
+            or record.get('activationEligible') is not False or digest(policy_raw)!=record.get('policyGeneration')
+            or (history_raw is None)!=('historyApprovalFileSha256' not in record)
+            or (history_raw is not None and digest(history_raw)!=record.get('historyApprovalFileSha256'))):
+        raise RuntimeError('OWNER_PROVISION_ARCHIVE_PIN_MISMATCH')
+    members={
+        'owner-retirement-policy-'+digest(policy_raw)+'.json':policy_raw,
+        'owner-retirement-witness-'+expected_pin+'.json':witness_raw}
+    if history_raw is not None:
+        members['owner-retirement-history-'+digest(history_raw)+'.json']=history_raw
+    for name,raw in members.items():
+        try:existing=cas._read_regular_at(fd,name,trusted_uid)
+        except FileNotFoundError:
+            # The protected directory and both locks exclude cooperating writers.
+            cas._write_atomic_at(fd,name,raw)
+            existing=cas._read_regular_at(fd,name,trusted_uid)
+        if existing!=raw:raise RuntimeError('OWNER_PROVISION_ARCHIVE_CONFLICT')
+    os.fsync(fd)
+    if any(cas._read_regular_at(fd,name,trusted_uid)!=raw for name,raw in members.items()):
+        raise RuntimeError('OWNER_PROVISION_ARCHIVE_DRIFT')
+    return sorted(members)
+
+
+def pinned_private(cas,fd,name,expected):
+    if not re.fullmatch('[a-f0-9]{64}',str(expected)):
+        raise RuntimeError('OWNER_ACQUIRE_PIN_INVALID')
+    raw=cas._read_regular_at(fd,name,0)
+    if hashlib.sha256(raw).hexdigest()!=expected:
+        raise RuntimeError('OWNER_ACQUIRE_PIN_MISMATCH')
+    return raw
+
+
+def retired_legacy_proof(cas,broker,fd,config,observation,baseline,transaction):
+    marker=config.get('ownerLifecycle')
+    if (type(marker) is not dict or marker.get('state')!='released' or marker.get('action')!='release'
+            or config.get('enabledOperations')!=[] or 'authorizationLease' in config):
+        raise RuntimeError('OWNER_ACQUIRE_RELEASE_REQUIRED')
+    previous=marker.get('previousGeneration');witness_pin=marker.get('attestationSha256')
+    if any(not re.fullmatch('[a-f0-9]{64}',str(v)) for v in (previous,witness_pin)):
+        raise RuntimeError('OWNER_ACQUIRE_RELEASE_PIN_INVALID')
+    old=cas._decode(pinned_private(cas,fd,'owner-retirement-policy-'+previous+'.json',previous))
+    witness=broker.exact_json(pinned_private(cas,fd,'owner-retirement-witness-'+witness_pin+'.json',witness_pin))
+    lease=old.get('authorizationLease')
+    expected=dict(old,enabledOperations=[],ownerLifecycle=marker);expected.pop('authorizationLease',None)
+    if (expected!=dict(config) or 'ownerLifecycle' in old or type(lease) is not dict
+            or lease.get('owner')!=marker.get('owner') or type(lease.get('expiresAt')) not in (int,float)
+            or not math.isfinite(lease['expiresAt']) or lease['expiresAt']>time.time()
+            or old.get('enabledOperations')!=['prepare','validate']
+            or type(witness) is not dict or witness.get('schemaVersion')!=1
+            or witness.get('owner')!=marker.get('owner') or witness.get('policyGeneration')!=previous
+            or witness.get('sha')!=old.get('authorizedSha') or witness.get('legacyTransactionId')!=transaction
+            or witness.get('activationEligible') is not False or witness.get('phase') not in ('committed','rolled_back')
+            or witness.get('baseline')!=baseline or observation.get('validatedIncumbent')!=witness.get('validatedIncumbent')):
+        raise RuntimeError('OWNER_ACQUIRE_RELEASE_PROOF_DRIFT')
+    proof=observation.get('validatedIncumbent')
+    if (type(proof) is not dict or proof.get('transactionId')!=transaction
+            or proof.get('validationUnitsRetired') is not True or proof.get('activationEligible') is not False
+            or observation.get('brokerPolicySha256')!=config.generation
+            or observation.get('registrySha256')!=baseline['protectedState']['registry.json']
+            or observation.get('transactionSha256')!=baseline['protectedState']['transaction.json']
+            or observation.get('processIdentity')!=baseline['processIdentity']
+            or observation.get('loadedRelease')!=baseline['runtime']['runtime']['loadedRelease']):
+        raise RuntimeError('OWNER_ACQUIRE_INCUMBENT_DRIFT')
+    history=None
+    if 'historyApprovalFileSha256' in witness:
+        hp=witness['historyApprovalFileSha256']
+        if not re.fullmatch('[a-f0-9]{64}',str(hp)):raise RuntimeError('OWNER_ACQUIRE_HISTORY_PIN_INVALID')
+        history=broker.exact_json(pinned_private(cas,fd,'owner-retirement-history-'+hp+'.json',hp))
+        if broker.history_approval(history,dict(observation,brokerPolicySha256=previous),
+                marker['owner'],transaction)!=witness.get('historyApprovalSha256'):
+            raise RuntimeError('OWNER_ACQUIRE_HISTORY_DRIFT')
+    elif 'historyApprovalSha256' in witness:
+        raise RuntimeError('OWNER_ACQUIRE_HISTORY_MISSING')
+    inventory=broker.owner_handoff_receipts(proof,history=history)
+    if pin(inventory)!=witness.get('receiptInventorySha256'):
+        raise RuntimeError('OWNER_ACQUIRE_RECEIPT_DRIFT')
+    return dict(retirementWitnessSha256=witness_pin,receiptInventorySha256=pin(inventory),validatedIncumbent=proof)
+
+
+def m7_retired_admission(observer,broker,request,observation):
+    m=request['m7'];sha=request['desiredPolicy']['authorizedSha']
+    fields={'retiredPolicySha256','retiredIntentSha256','capsuleSha256','bundleSha256','cacheManifestSha256',
+            'journalSha256','attemptSha256','receiptSha256','cleanupSha256','runId','signerFingerprint'}
+    if (type(m) is not dict or set(m)!=fields
+            or any(not re.fullmatch('[a-f0-9]{64}',str(m[k])) for k in fields if k.endswith('Sha256'))
+            or not re.fullmatch('m7-[a-f0-9]{8}',str(m['runId']))
+            or not re.fullmatch('SHA256:[A-Za-z0-9+/]{43}',str(m['signerFingerprint']))
+            or os.path.lexists(BASE/'premerge-policy.json')):
+        raise RuntimeError('OWNER_ACQUIRE_M7_RETIREMENT_REQUIRED')
+    stem=sha+'-'+m['retiredPolicySha256'];archive=BASE/'premerge-retired'
+    def read(path,expected,limit=16*1024*1024):
+        raw=observer.raw(path,limit)
+        if hashlib.sha256(raw).hexdigest()!=expected:raise RuntimeError('OWNER_ACQUIRE_M7_PIN_DRIFT')
+        return raw
+    pol=broker.exact_json(read(archive/(stem+'.policy.json'),m['retiredPolicySha256']))
+    intent=broker.exact_json(read(archive/(stem+'.intent.json'),m['retiredIntentSha256']))
+    members={'journal':m['journalSha256'],'attempt':m['attemptSha256'],'run-receipt':m['receiptSha256'],
+             'cleanup':m['cleanupSha256'],'capsule':m['capsuleSha256'],'cache-manifest':m['cacheManifestSha256']}
+    if (intent.get('archiveMembers')!=members or intent.get('policySha256')!=m['retiredPolicySha256']
+            or intent.get('runId')!=m['runId'] or intent.get('sourceBundleSha256')!=m['bundleSha256']
+            or intent.get('cacheManifestSha256')!=m['cacheManifestSha256']):
+        raise RuntimeError('OWNER_ACQUIRE_M7_ARCHIVE_INVALID')
+    raw={k:read(archive/(stem+'.'+k+'.json'),v) for k,v in members.items()}
+    j,a,r,c,cap=(broker.exact_json(raw[k]) for k in ('journal','attempt','run-receipt','cleanup','capsule'))
+    identity=j.get('identity');proof=r.get('proof',{})
+    if (type(identity) is not dict or identity!=intent.get('identity') or j.get('phase')!='accepted'
+            or j.get('runId')!=m['runId'] or j.get('attempt')!=intent.get('attempt')
+            or intent.get('journalSha256')!=m['journalSha256'] or intent.get('receiptSha256')!=m['attemptSha256']
+            or identity.get('sourceSHA')!=sha or identity.get('signerFingerprint')!=m['signerFingerprint']
+            or identity.get('capsuleSha256')!=m['capsuleSha256']
+            or observer.policy_identity(cap)!=identity.get('policy')
+            or pol!=dict(identity['policy'],expiresAt=j['policyExpiresAt'])
+            or pol.get('bundleSha256')!=m['bundleSha256'] or pol.get('cacheManifestSha256')!=m['cacheManifestSha256']
+            or a.get('status')!='M7_ADMIN_ATTEMPT_PASS' or a.get('sourceSHA')!=sha or a.get('runId')!=m['runId']
+            or a.get('attempt')!=j['attempt'] or a.get('failures')!=[] or a.get('errorType') is not None
+            or a.get('activationEligible') is not False or a.get('productionChanged') is not False
+            or a.get('before')!=j.get('before') or a.get('after')!=j.get('before')
+            or j['before'].get('loadedRelease')!=observation.get('loadedRelease')
+            or j['before'].get('processIdentity')!=observation.get('processIdentity')
+            or a.get('acceptance')!=dict(r,receiptPath=str(BASE/'premerge-evidence'/m['runId']/'receipt.json'))
+            or r.get('status')!='RELEASE_PREMERGE_ACCEPTANCE_PASS' or r.get('sourceSHA')!=sha
+            or r.get('signerFingerprint')!=m['signerFingerprint'] or r.get('sourceBundleSha256')!=m['bundleSha256']
+            or r.get('cacheManifestSha256')!=m['cacheManifestSha256'] or r.get('cleanupSha256')!=m['cleanupSha256']
+            or r.get('activationEligible') is not False or r.get('productionChanged') is not False
+            or not all(proof.get(k) is True for k in ('expectedBaselineVerified','independentWireWitness','ownerDenied'))
+            or proof.get('ownerUid')!=1000 or proof.get('clientUid')!=993 or proof.get('isolationBackend')!='bubblewrap'
+            or c.get('status')!='M7_ADMISSION_CLEANUP_PASS' or c.get('runId')!=m['runId'] or c.get('sourceSHA')!=sha
+            or c.get('failures')!=[] or c.get('errorType') is not None or c.get('activationEligible') is not False
+            or c.get('before')!=j['before'] or c.get('after')!=j['before']):
+        raise RuntimeError('OWNER_ACQUIRE_M7_CHAIN_INVALID')
+    units=observer.cleanup_run(m['runId'],verify_only=True)
+    roles=[re.fullmatch('cmcp-premerge-(source|build|proof)-[a-f0-9]{12}',u) for u in units]
+    if (len(units)!=3 or not all(roles) or {u.group(1) for u in roles}!={'source','build','proof'}
+            or units!=a.get('cleanedUnits') or units!=c.get('cleanedUnits') or units!=intent.get('quiescentUnits')):
+        raise RuntimeError('OWNER_ACQUIRE_M7_UNITS_DRIFT')
+    read(BASE/'premerge-inputs'/sha/'source.bundle',m['bundleSha256'],512*1024*1024)
+    read(BASE/'premerge-inputs'/sha/'npm-cache.json',m['cacheManifestSha256'])
+    return dict(m,cleanedUnits=units)
+
+
+def acquire_request(raw,broker,expected,owner,transaction,operator_pins):
+    req=broker.exact_json(raw)
+    keys={'schemaVersion','purpose','policyGeneration','owner','legacyTransactionId','desiredPolicy','leaseSeconds',
+          'sourceTree','originMaster','sealerSha256','operators','brokerProcessIdentity','m7'}
+    if (type(req) is not dict or set(req)!=keys or type(req['schemaVersion']) is not int or req['schemaVersion']!=1
+            or req['purpose']!='independently_admitted_prepare_only_acquire'
+            or req['policyGeneration']!=expected or req['owner']!=owner or req['legacyTransactionId']!=transaction
+            or req['operators']!=operator_pins or type(req['leaseSeconds']) is not int or not 1<=req['leaseSeconds']<=3600
+            or any(not isinstance(req[k],str) or not re.fullmatch('[a-f0-9]{40}',req[k]) for k in ('sourceTree','originMaster'))
+            or not re.fullmatch('[a-f0-9]{64}',str(req['sealerSha256']))):
+        raise RuntimeError('OWNER_ACQUIRE_REQUEST_INVALID')
+    desired=req['desiredPolicy']
+    if (type(desired) is not dict or set(desired)!={'schemaVersion','authorizedSha','sourcePath','enabledOperations'}
+            or type(desired['schemaVersion']) is not int or desired['schemaVersion']!=1 or desired['enabledOperations']!=['prepare']
+            or not re.fullmatch('[a-f0-9]{40}',str(desired['authorizedSha'])) or not isinstance(desired['sourcePath'],str)
+            or not desired['sourcePath'].startswith('/home/alex/smartresponse/mcp/.worktrees/')
+            or str(Path(desired['sourcePath']))!=desired['sourcePath'] or '..' in Path(desired['sourcePath']).parts):
+        raise RuntimeError('OWNER_ACQUIRE_SCOPE_INVALID')
+    identity=req['brokerProcessIdentity']
+    if (type(identity) is not dict or set(identity)!={'bootId','pid','startTicks'}
+            or any(not isinstance(v,str) for v in identity.values())
+            or not re.fullmatch('[0-9a-f-]{36}',identity['bootId'])
+            or not re.fullmatch('[1-9][0-9]*',identity['pid']) or not identity['startTicks'].isdecimal()):
+        raise RuntimeError('OWNER_ACQUIRE_BROKER_IDENTITY_INVALID')
+    return req
+
+
+def source_witness(fd,request):
+    raw=read_pinned(fd,'release-preparer.py',request['sealerSha256'])
+    sealer=load_verified('release-preparer.py',raw)
+    desired=request['desiredPolicy']
+    evidence=sealer.source_attestation(Path(desired['sourcePath']),desired['authorizedSha'])
+    if (evidence.get('sha')!=desired['authorizedSha'] or evidence.get('tree')!=request['sourceTree']
+            or evidence.get('originMaster')!=request['originMaster'] or evidence.get('owner')!=1000
+            or evidence.get('source')!=desired['sourcePath']
+            or read_pinned(fd,'release-preparer.py',request['sealerSha256'])!=raw):
+        raise RuntimeError('OWNER_ACQUIRE_SOURCE_DRIFT')
+    return evidence
+
+
+def broker_process_witness(broker,request):
+    raw=subprocess.check_output(['/usr/bin/systemctl','show','console-mcp-release-broker.service',
+        '-p','MainPID','-p','ActiveState'],env={'PATH':'/usr/bin:/bin','LC_ALL':'C'},text=True,timeout=10)
+    fields=dict(line.split('=',1) for line in raw.splitlines() if '=' in line)
+    if fields.get('ActiveState')!='active' or broker.premerge_process_identity(fields.get('MainPID'))!=request['brokerProcessIdentity']:
+        raise RuntimeError('OWNER_ACQUIRE_BROKER_PROCESS_DRIFT')
+    # An independent administrator attests loaded code identity in the request.
+    # The live PID and installed bytes alone are not proof of loaded Python code.
+    return request['brokerProcessIdentity']
+
+
+def successor_witness(cas,broker,observer,fd,expected,owner,transaction,request,request_pin):
+    def observe():
+        config=broker.policy()
+        if config.generation!=expected:raise RuntimeError('OWNER_ACQUIRE_POLICY_DRIFT')
+        observation=observer.snapshot();baseline=broker.premerge_production_snapshot()
+        if observation.get('brokerSha256')!=request['operators']['release-broker.py']:
+            raise RuntimeError('OWNER_ACQUIRE_BROKER_PIN_DRIFT')
+        retirement=retired_legacy_proof(cas,broker,fd,config,observation,baseline,transaction)
+        m7=m7_retired_admission(observer,broker,request,observation)
+        source=source_witness(fd,request)
+        process=broker_process_witness(broker,request)
+        return dict(schemaVersion=1,phase='released',owner=owner,policyGeneration=expected,
+                    releasedMarker=config['ownerLifecycle'],desiredPolicy=request['desiredPolicy'],
+                    leaseSeconds=request['leaseSeconds'],retirement=retirement,m7=m7,source=source,
+                    baseline=baseline,brokerProcessIdentity=process,acquireRequestSha256=request_pin,activationEligible=False)
+    result=observe()
+    if observe()!=result:raise RuntimeError('OWNER_ACQUIRE_WITNESS_DRIFT')
+    return result
+
+
+def inspect_validate(cas,broker,expected,owner,transaction):
+    return inspect_witness(cas,broker.owner_validate_witness,expected,owner,transaction)
+
+
 def main():
     if os.geteuid()!=0 or Path(__file__).resolve(strict=True)!=BASE/'release-owner-provision.py':
         raise RuntimeError('OWNER_PROVISION_INSTALLED_ROOT_REQUIRED')
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action',choices=('inspect-validate','apply-validate'))
+    parser.add_argument('action',choices=('inspect-validate','apply-validate','inspect-legacy-release','apply-legacy-release','inspect-acquire','apply-acquire','inspect-activate','apply-activate'))
     parser.add_argument('--generation',required=True)
     parser.add_argument('--owner',required=True)
     parser.add_argument('--transaction',required=True)
     parser.add_argument('--broker-sha256',required=True)
     parser.add_argument('--cas-sha256',required=True)
     parser.add_argument('--witness-sha256')
+    parser.add_argument('--observer-sha256')
+    parser.add_argument('--history-sha256',help='Exact installed private legacy history approval document')
+    parser.add_argument('--acquire-sha256',help='Exact private independently admitted successor request')
+    parser.add_argument('--activation-admission-sha256')
+    parser.add_argument('--activation-expires-at',type=float)
     args=parser.parse_args()
+    applying_activation=args.action=='apply-activate'
+    if (applying_activation!=(args.activation_admission_sha256 is not None)
+            or applying_activation!=(args.activation_expires_at is not None)
+            or (applying_activation and not re.fullmatch('[a-f0-9]{64}',args.activation_admission_sha256))):
+        raise ValueError('OWNER_PROVISION_ACTIVATION_REQUEST_INVALID')
+    legacy=args.action.endswith('legacy-release')
+    acquire=args.action.endswith('acquire')
     if (not re.fullmatch('[a-f0-9]{64}',args.generation) or not re.fullmatch('[A-Za-z0-9_.:-]{1,128}',args.owner)
             or not re.fullmatch('[a-f0-9]{32}',args.transaction)
-            or (args.action=='apply-validate')!=(args.witness_sha256 is not None)
-            or (args.witness_sha256 is not None and not re.fullmatch('[a-f0-9]{64}',args.witness_sha256))):
+            or args.action.startswith('apply-')!=(args.witness_sha256 is not None)
+            or (args.witness_sha256 is not None and not re.fullmatch('[a-f0-9]{64}',args.witness_sha256))
+            or (legacy or acquire)!=(args.observer_sha256 is not None)
+            or ((legacy or acquire) and not re.fullmatch('[a-f0-9]{64}',args.observer_sha256))
+            or acquire!=(args.acquire_sha256 is not None)
+            or (acquire and not re.fullmatch('[a-f0-9]{64}',args.acquire_sha256))
+            or (args.history_sha256 is not None and (not legacy or not re.fullmatch('[a-f0-9]{64}',args.history_sha256)))):
         raise ValueError('OWNER_PROVISION_REQUEST_INVALID')
     fd=open_base()
     try:
@@ -98,9 +351,91 @@ def main():
             raise RuntimeError('OWNER_PROVISION_SELF_CUSTODY')
         broker_raw=read_pinned(fd,'release-broker.py',args.broker_sha256)
         cas_raw=read_pinned(fd,'release-policy-cas.py',args.cas_sha256)
+        observer_raw=read_pinned(fd,'premerge-provision.py',args.observer_sha256) if legacy or acquire else None
         broker=load_verified('release-broker.py',broker_raw)
         cas=load_verified('release-policy-cas.py',cas_raw)
-        if args.action=='inspect-validate':
+        if acquire:
+            observer=load_verified('premerge-provision.py',observer_raw)
+            self_pin=hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+            request_raw=pinned_private(cas,fd,'successor-acquire-approval.json',args.acquire_sha256)
+            operator_pins={'release-broker.py':args.broker_sha256,'release-policy-cas.py':args.cas_sha256,
+                'premerge-provision.py':args.observer_sha256,'release-owner-provision.py':self_pin}
+            request=acquire_request(request_raw,broker,args.generation,args.owner,args.transaction,operator_pins)
+            def acquire_witness(generation,owner,transaction=args.transaction):
+                def verify_inputs():
+                    if (pinned_private(cas,fd,'successor-acquire-approval.json',args.acquire_sha256)!=request_raw
+                            or read_pinned(fd,'release-broker.py',args.broker_sha256)!=broker_raw
+                            or read_pinned(fd,'release-policy-cas.py',args.cas_sha256)!=cas_raw
+                            or read_pinned(fd,'premerge-provision.py',args.observer_sha256)!=observer_raw
+                            or read_pinned(fd,'release-owner-provision.py',self_pin)!=Path(__file__).read_bytes()):
+                        raise RuntimeError('OWNER_ACQUIRE_OPERATOR_DRIFT')
+                verify_inputs()
+                result=successor_witness(cas,broker,observer,fd,generation,owner,transaction,request,args.acquire_sha256)
+                verify_inputs()
+                return result
+            if args.action=='inspect-acquire':
+                result=inspect_witness(cas,acquire_witness,args.generation,args.owner,args.transaction)
+            else:
+                receipt=cas._acquire_owner_with_witness(BASE/'broker-policy.json',BASE/'broker.lock',BASE/'lock',
+                    args.generation,args.owner,request['leaseSeconds'],request['desiredPolicy'],args.witness_sha256,
+                    acquire_witness,trusted_uid=0)
+                result=dict(receipt=receipt,mutationPerformed=True,activationAuthorized=False)
+        elif legacy:
+            observer=load_verified('premerge-provision.py',observer_raw)
+            def read_history():
+                if args.history_sha256 is None:return None
+                raw=cas._read_regular_at(fd,'legacy-history-approval.json',0)
+                if hashlib.sha256(raw).hexdigest()!=args.history_sha256:
+                    raise RuntimeError('OWNER_PROVISION_HISTORY_PIN_MISMATCH')
+                return raw
+            def witness(generation,owner,transaction=args.transaction):
+                if read_pinned(fd,'premerge-provision.py',args.observer_sha256)!=observer_raw:
+                    raise RuntimeError('OWNER_PROVISION_OBSERVER_DRIFT')
+                history_raw=read_history()
+                history=broker.exact_json(history_raw) if history_raw is not None else None
+                if history_raw is not None and type(history) is not dict:
+                    raise RuntimeError('OWNER_PROVISION_HISTORY_INVALID')
+                result=broker.legacy_owner_handoff_witness(generation,owner,transaction,observer.snapshot,history=history)
+                if read_history()!=history_raw:
+                    raise RuntimeError('OWNER_PROVISION_HISTORY_DRIFT')
+                if history_raw is not None:result['historyApprovalFileSha256']=args.history_sha256
+                if read_pinned(fd,'premerge-provision.py',args.observer_sha256)!=observer_raw:
+                    raise RuntimeError('OWNER_PROVISION_OBSERVER_DRIFT')
+                return result
+            if args.action=='inspect-legacy-release':
+                result=inspect_witness(cas,witness,args.generation,args.owner,args.transaction)
+            else:
+                archived=[]
+                def witnessed_archive(generation,owner):
+                    record=witness(generation,owner)
+                    policy_raw=cas._read_regular_at(fd,'broker-policy.json',0)
+                    history_raw=read_history()
+                    archived[:]=archive_retirement(cas,fd,record,args.witness_sha256,policy_raw,history_raw)
+                    if (witness(generation,owner)!=record or read_history()!=history_raw
+                            or cas._read_regular_at(fd,'broker-policy.json',0)!=policy_raw):
+                        raise RuntimeError('OWNER_PROVISION_ARCHIVE_WITNESS_DRIFT')
+                    return record
+                receipt=cas._release_owner_with_witness(BASE/'broker-policy.json',BASE/'broker.lock',BASE/'lock',
+                    args.generation,args.owner,args.witness_sha256,witnessed_archive,trusted_uid=0,legacy_transaction_id=args.transaction)
+                result=dict(receipt=receipt,retirementArchive=archived,mutationPerformed=True,activationAuthorized=False)
+        elif args.action in ('inspect-activate','apply-activate'):
+            def activation_witness(generation,owner,transaction):
+                if (read_pinned(fd,'release-broker.py',args.broker_sha256)!=broker_raw
+                        or read_pinned(fd,'release-policy-cas.py',args.cas_sha256)!=cas_raw):
+                    raise RuntimeError('OWNER_ACTIVATION_OPERATOR_DRIFT')
+                result=broker.owner_activate_witness(generation,owner,transaction)
+                if (read_pinned(fd,'release-broker.py',args.broker_sha256)!=broker_raw
+                        or read_pinned(fd,'release-policy-cas.py',args.cas_sha256)!=cas_raw):
+                    raise RuntimeError('OWNER_ACTIVATION_OPERATOR_DRIFT')
+                return result
+            if args.action=='inspect-activate':
+                result=inspect_witness(cas,activation_witness,args.generation,args.owner,args.transaction)
+            else:
+                receipt=cas._advance_owner_activate(BASE/'broker-policy.json',BASE/'broker.lock',BASE/'lock',
+                    args.generation,args.owner,args.transaction,args.witness_sha256,args.activation_admission_sha256,
+                    args.activation_expires_at,activation_witness,trusted_uid=0)
+                result=dict(receipt=receipt,mutationPerformed=True,activationAuthorized=True)
+        elif args.action=='inspect-validate':
             result=inspect_validate(cas,broker,args.generation,args.owner,args.transaction)
         else:
             receipt=cas._advance_owner_validate(BASE/'broker-policy.json',BASE/'broker.lock',BASE/'lock',

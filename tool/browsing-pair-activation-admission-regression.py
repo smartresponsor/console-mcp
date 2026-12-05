@@ -116,6 +116,34 @@ class Fixture(unittest.TestCase):
         p=copy.deepcopy(self.derivation);p['console']['canonical']='9'*40;r=raw(p)
         self.put(self.proofname,r);self.put(self.ticketname,raw({**self.ticket,'canonicalBindingSha256':h(r)}))
         self.denied(self.begin,'ADMISSION_CANONICAL_PAIR');self.no_journal()
+    def bind_console_worker(self,*,worker_pin=None,include_receipt=True):
+        pair=self.reg['browsingPair'];pair['workerSource']='console'
+        self.reg['browsingRuntimePlan']['pair']=pair;self.sandbox['browsingPair']=pair
+        if include_receipt:
+            self.derivation.update(workerSource='console',workerSha256=worker_pin or pair['workerSha256'])
+        self.b=C['binding'](self.reg);self.registry=raw(self.reg)
+        self.put('registry.json',self.registry);self.put(self.proofname,raw(self.derivation))
+        self.ticket.update(registrySha256=h(self.registry),bindingSha256=C['pin'](self.b),
+            canonicalBindingSha256=h(raw(self.derivation)),candidateSandboxSha256=h(raw(self.sandbox)))
+        self.put(self.ticketname,raw(self.ticket));self.bind(False)
+    def test_console_worker_exact_canonical_binding(self):
+        self.bind_console_worker()
+        self.assertEqual(self.begin()['phase'],'committed')
+    def test_console_worker_missing_receipt_fields_denied(self):
+        self.bind_console_worker(include_receipt=False)
+        self.denied(self.begin,'ADMISSION_CANONICAL_WORKER');self.no_journal()
+    def test_console_worker_wrong_pin_denied(self):
+        self.bind_console_worker(worker_pin='0'*64)
+        self.denied(self.begin,'ADMISSION_CANONICAL_WORKER');self.no_journal()
+    def test_broker_ticket_pin_exact(self):
+        ticket=h(raw(self.ticket))
+        s=C['apply'](self.reg,self.session.write,self,
+            activation_admission=lambda b:A['admit_forward'](self.session,b,self.sandbox,time.time(),expected_admission_sha256=ticket))
+        self.assertEqual(s['activationAdmission']['admissionSha256'],ticket)
+    def test_broker_ticket_pin_mismatch_no_effect(self):
+        self.denied(lambda:C['apply'](self.reg,self.session.write,self,
+            activation_admission=lambda b:A['admit_forward'](self.session,b,self.sandbox,time.time(),expected_admission_sha256='0'*64)),'ADMISSION_BROKER_TICKET_PIN')
+        self.no_journal()
     def test_sandbox_drift(self):
         self.sandbox['rollbackProofSha256']='0'*64
         self.denied(self.begin,'ADMISSION_BASIS_DRIFT');self.no_journal()
