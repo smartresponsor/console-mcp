@@ -222,58 +222,70 @@ Workspace — граница организации проекта и исход
 
 Это целевая семантическая модель, а не полный результат текущего ACL audit.
 
-## 9. Предлагаемый каноничный MCP workspace
+## 9. Каноничный MCP workspace — уточнение владельца от 2026-12-05
 
-**Решение для рассмотрения:** MCP_ROOT является общим namespace всего MCP family: Console, Browsing, transport, facades, consumers, deployment, watchdog, scanning integrations и machine-readable inventory. Предпочтение sibling components рядом с Console MCP, а не бесконтрольное поглощение всех компонентов его runtime-репозиторием.
+Самостоятельные MCP runtimes с суффиксом -mcp располагаются непосредственно в MCP_ROOT. Каталог consumer не создаётся. Фасады без собственного runtime группируются в facade/. Все функциональные каталоги именуются в единственном числе. Отдельный scanning/ и новый репозиторий Scanning не создаются: scanner, относящийся к инфраструктуре развёртывания, относится к infrastructure/. Именование -ing для scanner не утверждено.
 
 ```text
 MCP_ROOT/
-  console-mcp/                 # existing runtime source
-  browsing-mcp/                # logical component; actual repo naming to verify
-  deployment/                  # proposed canonical control-plane source/contract
-  watchdog/                    # proposed independent supervision component
-  transports/                  # proposed transport ownership/catalog
-  facades/                     # proposed facade ownership/catalog
-  consumers/                   # proposed consumer ownership/catalog
-  scanning/                    # proposed scanning integration/ownership
-  infrastructure/              # proposed cross-component topology + contracts
+  console-mcp/
+  browsing-mcp/
+  <name>-mcp/
+  facade/
+  transport/
+  watchdog/
+  deployment/
+  infrastructure/
+    scanner/
+    script/
+    service/
     inventory/
-    policies/                  # non-secret policy schemas/templates only
+    policy/
+    diagnostic/
     documentation/
-  .worktrees/                  # existing convention
-  .releases/                   # read-only artifact view, not second authority
-  .infrastructure/             # proposed read-only, sanitized host projections
+  .worktree/
+  .release/
 ```
 
-Это концептуальная целевая структура, НЕ утверждение о наличии этих каталогов и НЕ команда на миграцию. Имена существующих репозиториев и фактическое размещение фасадов, transports и consumers следует инвентаризировать до окончательного утверждения. Нельзя создавать дублирующие canonical source trees: либо существующие репозитории становятся sibling components, либо общий catalog ссылается на них. Первоначально допустим один repo с чётким ownership и независимыми packages, если выделение repo создаёт лишний overhead. Ни один новый repo не создаётся этим документом.
+Это логическая целевая структура, не перечень фактически существующих каталогов. GitHub repo smartresponsor/browsing существует; его точный локальный checkout path требует проверки. <name>-mcp — обозначение самостоятельных consumers, не буквальный путь. Вложенные каталоги infrastructure/ предложены для обсуждения. Внешний CanonScanning и source CI не перемещаются автоматически; queue scanner внутри gates.py не выделяется без доказанной необходимости.
 
-### 9.1. Что должно находиться внутри каноничного namespace
+### 9.1. Ownership: одна ответственность — одно место
 
-- Исходники и contracts каждого компонента, versioned manifests, install templates, docs, tests, CI definitions.
-- Декларативная карта всех systemd units, runtime users, installed paths, entrypoints и их source SHA.
-- Каталог consumers/facades/transports и явные зависимости.
-- Read-only safe projection статусов, версий, blockers, enabled operations и last-known state.
-- Ссылки на защищённые физические stores; отсутствие дублирующей production authority.
+| Каталог | Ответственность |
+|---|---|
+| console-mcp/ и sibling *-mcp/ | Самостоятельный runtime, исходники, тесты |
+| facade/ | Фасадные реализации без отдельного runtime |
+| transport/ | Транспортные механизмы и контракты |
+| watchdog/ | Health observation и разрешённое recovery |
+| deployment/ | Broker, Controller, Gates, release transactions, rollback |
+| infrastructure/ | Общие host-level scripts/services, scanner, provisioning, inventory, diagnostics |
 
-### 9.2. Что допустимо физически оставить за workspace
+Если скрипт является частью Deployment Controller, его canonical owner — deployment/, без копии в infrastructure/script/. Аналогично watchdog-specific source принадлежит watchdog/. Общий inventory ссылается на них. infrastructure/ содержит общие межкомпонентные механизмы, а не дублирующий controller.
 
-- Trusted installed root binaries/scripts и immutable release payloads при необходимости защитить parent chain.
-- systemd native units/drop-ins, /run sockets, /var/lib private state.
-- Root-only policy values, credentials, browser authentication data, private checkpoints и locks.
-- Kernel-level state и journal.
+### 9.2. Worktree и canonical checkout
 
-Критерий — внешнее размещение оправдано функцией ОС или trust boundary, а не случайностью исторической реализации. Каждый внешний объект обязан иметь отражение в каноничном inventory, owner, source reference, installed path, version/hash и способ безопасной диагностики. Любое исключение документируется.
+Разработка infrastructure ведётся в canonical source infrastructure/ либо в Git worktree соответствующего repo. Git worktree — дополнительный checkout конкретного репозитория, а не постоянный контейнер каноничных исходников.
 
-### 9.3. Возможные варианты physical layout
+Рекомендуемый вариант: единый MCP_ROOT/.worktree/<repository>/<task>/ для всех MCP family repositories. Даже если infrastructure/ станет самостоятельным Git repository, ему необязательно иметь вложенный .worktree/. Альтернативный вариант — infrastructure/.worktree/ и аналогичные per-repository каталоги. Не смешивать две конвенции. Выбор общего или локального worktree ещё не утверждён. Leading dot сохранён как предлагаемая конвенция; singular naming задан владельцем.
+
+Самостоятельный repository infrastructure не создаётся автоматически: решение о границе репозитория принимается отдельно от directory layout. Не помещать единственную canonical копию infrastructure в временный worktree.
+
+### 9.3. Один infrastructure/, без .infrastructure/
+
+Исходники diagnostic/inventory находятся внутри infrastructure/. Generated sanitized state может быть явно обозначенным read-only представлением, например infrastructure/inventory/runtime/ (предложенное имя), отделённым от tracked source. Не публиковать secrets и не предоставлять право модификации root state. Persistent collector state может храниться в /var/lib с отражением в inventory. Второй canonical namespace не нужен.
+
+### 9.4. Физические исключения
+
+Trusted installed root scripts, immutable release payloads, systemd units/drop-ins, /run sockets, /var/lib private state, root-only policy, credentials, private checkpoints, locks и kernel state могут оставаться в системных каталогах. Каждый внешний объект должен иметь canonical inventory entry: owner, source, installed path, version/hash, safe diagnostics. Root executor не должен доверять mutable checkout или заменяемому ancestor.
 
 | Вариант | Оценка |
 |---|---|
-| A. Все mutable source и root executable в обычном developer-owned MCP_ROOT | Не рекомендован: доверенная root authority зависит от mutable ancestor |
-| B. Canonical source и safe views в MCP_ROOT, protected installed authority в системном каталоге | Рекомендуемый ближайший путь; минимальная миграция, ясные границы |
-| C. Protected physical subtree внутри MCP_ROOT с доказанной защитой всей parent chain | Возможен только после отдельного mount/ownership/namespace design и qualification; может конфликтовать с dev workspace |
-| D. Независимые дублирующие stores в MCP_ROOT и /opt | Не рекомендован: drift и неоднозначность source of truth |
+| A. Mutable source и root executable в обычном developer-owned MCP_ROOT | Не рекомендован |
+| B. Canonical source и safe views в MCP_ROOT, protected installed authority в системном каталоге | Рекомендуемый ближайший путь |
+| C. Protected physical subtree внутри MCP_ROOT с защищённой parent chain | Возможен после отдельной qualification |
+| D. Дублирующие independent stores в MCP_ROOT и /opt | Не рекомендован |
 
-При варианте B пользователю и ChatGPT не требуется знать, где расположен каждый системный файл на уровне ручных команд: inventory явно отображает его место и authority. Никакое изменение физического пути не должно выполняться раньше проверки активного и rollback artifacts и recovery.
+Имена .worktrees/ и .releases/ в разделе 7 описывают исторический/source layout. Переименование в .worktree/ и .release/ требует отдельной migration task: проверить git registrations, path references, mounts, policy selectors, active/rollback identity и recovery. Никакие файлы, репозитории, units или mounts на хосте не перемещены.
 
 ## 10. Independent diagnostics — функциональный контракт
 
@@ -371,7 +383,7 @@ Live inspection must be approved and read-only, with least privilege and no disc
 
 ## 14. Open decisions and proposed ADRs
 
-- ADR-A: MCP_ROOT is canonical logical namespace of all MCP-related infrastructure; external OS installation is allowed only with explicit ownership and inventory.
+- ADR-A: MCP_ROOT is canonical logical namespace; independent *-mcp runtimes are siblings of console-mcp; singular facade, transport, watchdog, deployment, infrastructure, worktree and release; no consumer/ or scanning/ grouping, no duplicate .infrastructure/. Global vs per-repository worktree placement remains open. External installation requires explicit ownership and inventory.
 - ADR-B: root deployment authority remains protected and is not executable from mutable source checkout.
 - ADR-C: every infrastructure component exposes safe, versioned, independent observability; main runtime is not a single point of failure for management status.
 - ADR-D: runtime lifecycle and control-plane lifecycle are independently versioned; conditional checks follow reviewed scope/compatibility contracts.
