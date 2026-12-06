@@ -45,8 +45,8 @@ export async function requestDesktopSessionAgent(operation: DesktopAgentOperatio
 }
 
 /** Status-only IPC never proves GUI visibility. */
-export async function inspectDesktopSessionAgent(uid: number, timeoutMs = 1000): Promise<DesktopAgentStatus> {
-  const body = uid !== 1000 ? {status: "DESKTOP_AGENT_INVALID_UID", ok: false} : !Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 3000 ? {status: "DESKTOP_AGENT_INVALID_TIMEOUT", ok: false} : await requestDesktopSessionAgent("status", timeoutMs);
+export async function inspectDesktopSessionAgent(uid: number, timeoutMs = 8000): Promise<DesktopAgentStatus> {
+  const body = uid !== 1000 ? {status: "DESKTOP_AGENT_INVALID_UID", ok: false} : !Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 15000 ? {status: "DESKTOP_AGENT_INVALID_TIMEOUT", ok: false} : await requestDesktopSessionAgent("status", timeoutMs);
   const status = String(body.status);
   const eligible = body.ok === true && status === "DESKTOP_SESSION_ELIGIBLE";
   return { ok: eligible, status, desktopEligible: eligible, visibilityVerified: false, userInteractionReady: false };
