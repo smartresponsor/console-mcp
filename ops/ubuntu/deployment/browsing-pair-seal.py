@@ -20,7 +20,7 @@ BASE=Path('/opt/console-mcp-deploy')
 SHA=re.compile('[a-f0-9]{40}')
 PIN=re.compile('[a-f0-9]{64}')
 RUN=re.compile('m7-[a-f0-9]{8}')
-PROVISION='e74f929ac068aaa2a0e4530760bdf1f7493b7a38a9e7b86a9be5087af91000d4'
+PROVISION='97e81a2f84a65cf5a75d7d44550b641cee1804a0824ef7009c8d1512ff14ea9a'
 
 def require(ok,msg):
     if not ok:raise ValueError(msg)
@@ -141,14 +141,14 @@ def main():
     for path in (BASE/'broker.lock',BASE/'lock'):protected(path)
     with (BASE/'broker.lock').open('rb') as lock,(BASE/'lock').open('rb') as deploy_lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB);fcntl.flock(deploy_lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        before=helper['snapshot']()
+        before=helper['seal_snapshot'](deploy_lock)
         try:
             store=BASE/'browsing-releases'
             evidence(run,args.browsing_sha,args.receipt_sha,args.inventory_sha,args.cleanup_sha,0,v)
             v['verify_tree'](console,args.console_sha,args.console_manifest_sha,0)
             ensure_dir(store,0)
             result=seal(console,args.console_sha,args.console_manifest_sha,run,args.browsing_sha,args.receipt_sha,args.inventory_sha,args.cleanup_sha,store,0,v)
-        finally:require(helper['snapshot']()==before,'SEAL_PRODUCTION_CONTINUITY')
+        finally:require(helper['seal_snapshot'](deploy_lock)==before,'SEAL_PRODUCTION_CONTINUITY')
     print(json.dumps(dict(result,consoleSHA=args.console_sha,browsingSHA=args.browsing_sha,consoleManifestSha256=args.console_manifest_sha,productionChanged=False,policyChanged=False)))
 
 if __name__=='__main__':main()

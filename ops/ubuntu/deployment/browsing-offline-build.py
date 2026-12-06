@@ -21,7 +21,7 @@ CAP_ROOT=Path('/home/alex/smartresponse/mcp')
 OPS={
  'premerge-admission.py':'4c05cf8122dc945e1e7f86446cc26eebf23c6a70dafdfaad1bfd47380459cf1e',
  'premerge-bwrap-launcher.py':'9467f3a39a9d746d0beaf5ce652c252791d8b7f8b268e6a2a6d2e214dab76794',
- 'premerge-provision.py':'e74f929ac068aaa2a0e4530760bdf1f7493b7a38a9e7b86a9be5087af91000d4'}
+ 'premerge-provision.py':'97e81a2f84a65cf5a75d7d44550b641cee1804a0824ef7009c8d1512ff14ea9a'}
 SIGNERS='34143d3a95f7c4fdcb4725ad73e64b5801a20dd2ffae4bfdc87bb20d94d14bcc'
 SIGNER='SHA256:Bt2B2CF6uL5A9VwIjUkPfzIr48lT0Eqv5rvo2Oj4rWo'
 LOCKS=('mcp-server/package-lock.json','playwright-worker/package-lock.json')

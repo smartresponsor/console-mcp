@@ -302,6 +302,110 @@ def guarded_validated_incumbent(selected,registry_raw,loaded,pid,controller,iden
                 candidateSandboxSha256=records['candidate'][1],rollbackSandboxSha256=records['rollback'][1],
                 validationUnitsRetired=True,activationEligible=False)
 
+def terminal_rollback_seal_route(selected,loaded,seal_lock):
+    # This narrow route is not available to admission, retirement or activation.
+    bridge=selected.get('guardedRollback')
+    return seal_lock is not None and type(bridge) is dict and bridge.get('sourceSHA')==loaded
+
+def historical_seal_admission(authority,ticket,basis,record):
+    """Verify the original issuance, not a new lease or a recovery intent."""
+    doc=authority['decode'](ticket)
+    authority['verify_basis'](doc,basis)
+    at=record.get('admittedAt') if type(record) is dict else None
+    if (type(record) is not dict or type(record.get('schemaVersion')) is not int
+            or not authority['finite'](at) or not doc['issuedAt']<=at<doc['expiresAt']
+            or record!=authority['durable_record'](ticket,doc,at)):
+        raise RuntimeError('PROVISION_TERMINAL_ADMISSION_DRIFT')
+    return digest(ticket)
+
+def terminal_seal_runtime_pin(pid,proc_identity):
+    value=dict(direction='rollback',consolePid=pid,consoleIdentity=list(proc_identity))
+    return digest(json.dumps(value,sort_keys=True,separators=(',',':')).encode())
+
+def guarded_terminal_rollback_seal(selected,registry_raw,loaded,pid,controller,identity,lock):
+    """Evidence-only continuity for sealing with the existing deployment lock.
+
+    Keep the original registry, journal, and owner tickets. Never create a
+    pending transaction, bind activation, dispatch recovery, or write state.
+    The sealer already owns broker.lock and lock in that order.
+    """
+    def need(ok,reason):
+        if not ok:raise RuntimeError('PROVISION_TERMINAL_'+reason)
+    need(os.getuid()==os.geteuid()==0 and selected.get('schemaVersion')==2,'ROOT_SCHEMA')
+    need(type(controller) is dict and controller.get('phase')==controller.get('decision')=='rolled_back'
+         and controller.get('direction')=='rollback' and controller.get('intent') is None,'JOURNAL')
+    hashes=selected.get('operatorHashes')
+    need(type(hashes) is dict,'OPERATORS')
+    # The existing RootSession contract requires checking the exact literal
+    # preparation inventory before executing any dependent installed module.
+    def pinned(name):
+        value=raw(BASE/name,1024*1024)
+        need(type(hashes.get(name)) is str and digest(value)==hashes[name],'OPERATOR_PIN:'+name)
+        return value
+    def module(name,content):
+        ns={'__name__':'terminal_seal_observer','__file__':str(BASE/name)}
+        exec(compile(content,str(BASE/name),'exec'),ns)
+        return ns
+    root_name='browsing-pair-root-session.py'
+    root=module(root_name,pinned(root_name))
+    names=root['declared_operator_scope'](pinned('prepare.py'),hashes)
+    for name in names:pinned(name)
+    cut=module('browsing-pair-cutover.py',pinned('browsing-pair-cutover.py'))
+    deploy=module('deploy.py',pinned('deploy.py'))
+    authority=module('browsing-pair-activation-admission.py',pinned('browsing-pair-activation-admission.py'))
+    fixed=module('browsing-pair-fixed-host.py',pinned('browsing-pair-fixed-host.py'))
+    fence=module('browsing-pair-release-fence.py',pinned('browsing-pair-release-fence.py'))
+    service=module('browsing-pair-host-service.py',pinned('browsing-pair-host-service.py'))
+    session=root['RootSession'](lock,selected,deploy)
+    try:
+        # bind_transaction with recover=True only reads and validates the exact
+        # journal, including terminal state. No admit_recovery/bind_activation.
+        state=session.bind_transaction(cut['validate'],recover=True)
+        need(state==controller and session.registry_raw==registry_raw,'STATE_DRIFT')
+        b=cut['binding'](selected);g=b['checkpoint'].rsplit('-',1)[-1]
+        bridge=b.get('guardedRollback');m=b.get('maintenanceBootstrap')
+        need(type(bridge) is dict and type(m) is dict and bridge['sourceSHA']==loaded
+             and m['bootId']==identity['bootId'],'BRIDGE_IDENTITY')
+        ticket,basis,pins=authority['read_basis'](session,b,journal=state)
+        admission=historical_seal_admission(authority,ticket,basis,state['activationAdmission'])
+        need(fence['require_retired'](service['empty']) is True,'VALIDATION_UNITS')
+        host=fixed['factory'](session,b,cut,deploy)
+        need(host.verify_recovery_identity(b) is True and host.verify_maintenance_authority(b) is True,'OWNER_CHECKPOINT')
+        switch=host.ops.switch
+        live=host.m['live'];show=fixed['fixed_show'];wp=fixed['WORKER'];cp=int(pid)
+        need(switch.verify_console('rollback')==cp,'LIVE_BRIDGE')
+        process=live['proc_identity'](cp)
+        need(process[0]==identity['startTicks'],'PROCESS_START')
+        evidence=state['resumeProgress']['evidence']
+        need(terminal_seal_runtime_pin(cp,process)==evidence['runtimeIdentitySha256'],'RUNTIME_PIN')
+        need(show(wp,'ActiveState')=='inactive' and show(wp,'MainPID')=='0' and show(wp,'Job')=='','PAIR_WORKER_ACTIVE')
+        need(host.verify_replay_hold(g,b) is True,'REPLAY_HOLD')
+        static=host.exposure_static_pins(b,g,state,evidence['coldFenceSha256'])
+        need(static=={k:v for k,v in evidence.items() if k!='runtimeIdentitySha256'},'EXPOSURE_EVIDENCE')
+        # Actual post-rollback boundaries: no maintenance ingress marker or
+        # maintenance TCP table. The deny-only replay hold remains installed.
+        ingress=host.files.m['ingress'];fd=ingress['open_production_parent']()
+        try:need(ingress['read'](fd,0) is None,'UNIX_INGRESS_CLOSED')
+        finally:os.close(fd)
+        tcp=host.m['tcp'];boot,net,hostnet=tcp['identity']()
+        need(boot==identity['bootId'] and net==hostnet,'NETWORK_NAMESPACE')
+        tables=json.loads(tcp['invoke'](['-j','list','tables']))
+        need(not any(x.get('table',{}).get('name','').startswith('cmcp_maintenance_') for x in tables['nftables']),'TCP_FENCE_PRESENT')
+        for name,pin in pins.items():session.pin_member(name,pin)
+        for name in names:pinned(name)
+        need(fence['require_retired'](service['empty']) is True and host.verify_replay_hold(g,b) is True
+             and live['proc_identity'](cp)==process and live['listener_pid'](3334)==cp
+             and session.read()==state and session.guard() is True,'POST_DRIFT')
+        return dict(checkpoint=b['checkpoint'],bridgeSHA=loaded,manifestSha256=bridge['manifestSha256'],
+                    activationAdmissionSha256=admission,bindingSha256=state['bindingSha256'],
+                    runtimeIdentitySha256=evidence['runtimeIdentitySha256'],
+                    replayHoldSha256=evidence['replayHoldSha256'],sealingOnly=True,activationEligible=False)
+    finally:session.close()
+
+def seal_snapshot(deployment_lock):
+    # Deliberately not a replacement for general snapshot()/retirement_observation().
+    return _snapshot(require_admissible=True,seal_lock=deployment_lock)
+
 def snapshot():
     return _snapshot(require_admissible=True)
 
@@ -310,7 +414,7 @@ def retirement_observation():
     # authorize build, proof, activation, or successor policy provisioning.
     return _snapshot(require_admissible=False)
 
-def _snapshot(*,require_admissible):
+def _snapshot(*,require_admissible,seal_lock=None):
     r=raw(BASE/'registry.json',1024*1024)
     journal=BASE/'transaction.json'
     def journal_bytes():
@@ -329,12 +433,15 @@ def _snapshot(*,require_admissible):
         parts=binding.split(':')
         if len(parts)>=2 and parts[1]=='/home/alex/smartresponse/mcp/console-mcp/dist':loaded.append(Path(parts[0]).parent.name)
     if len(loaded)!=1 or not SHA.fullmatch(loaded[0]):raise RuntimeError('PROVISION_LOADED_RELEASE_UNKNOWN')
-    failed=None;validated=None
+    failed=None;validated=None;terminal=None
     identity=process_identity(fields['MainPID'])
     controller=json.loads(prior_journal,object_pairs_hook=unique) if prior_journal is not None and (not require_admissible or selected.get('candidate')!=loaded[0]) else None
     if require_admissible and selected.get('candidate')!=loaded[0]:
-        validated=guarded_validated_incumbent(selected,r,loaded[0],fields['MainPID'],controller,identity)
-        if validated is None:failed=failed_validation_incumbent(selected,loaded[0],fields['MainPID'],controller)
+        if terminal_rollback_seal_route(selected,loaded[0],seal_lock):
+            terminal=guarded_terminal_rollback_seal(selected,r,loaded[0],fields['MainPID'],controller,identity,seal_lock)
+        else:
+            validated=guarded_validated_incumbent(selected,r,loaded[0],fields['MainPID'],controller,identity)
+            if validated is None:failed=failed_validation_incumbent(selected,loaded[0],fields['MainPID'],controller)
     if not require_admissible:
         if not isinstance(controller,dict) or controller.get('phase') not in ('committed','rolled_back'):
             raise RuntimeError('PROVISION_RETIRE_OBSERVATION_NOT_QUIESCENT')
@@ -353,7 +460,11 @@ def _snapshot(*,require_admissible):
         if runtime()!=fields or process_identity(fields['MainPID'])!=identity or raw(BASE/'registry.json',1024*1024)!=r or journal_bytes()!=prior_journal:
             raise RuntimeError('PROVISION_RUNTIME_RACE')
         result['validatedIncumbent']=validated
-    if not require_admissible or validated is not None:
+    if terminal is not None:
+        result['terminalGuardedRollback']=terminal
+        if runtime()!=fields or process_identity(fields['MainPID'])!=identity or raw(BASE/'registry.json',1024*1024)!=r or journal_bytes()!=prior_journal:
+            raise RuntimeError('PROVISION_RUNTIME_RACE')
+    if not require_admissible or validated is not None or terminal is not None:
         if (digest(raw(BASE/'release-broker.py',1024*1024))!=result['brokerSha256']
                 or digest(raw(BASE/'broker-policy.json',1024*1024))!=result['brokerPolicySha256']):
             raise RuntimeError('PROVISION_RETIRE_OBSERVATION_DRIFT')

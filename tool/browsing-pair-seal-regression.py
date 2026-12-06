@@ -86,4 +86,78 @@ class Test(unittest.TestCase):
     def test_manifest_in_evidence(self):
         self.write(self.tree/'release.json',b'{}')
         with self.assertRaisesRegex(ValueError,'SEAL_EVIDENCE_DRIFT'):self.seal()
+class TerminalRollbackSealTest(unittest.TestCase):
+    def setUp(self):
+        self.p=runpy.run_path(str(D/'premerge-provision.py'))
+        self.a=runpy.run_path(str(D/'browsing-pair-activation-admission.py'))
+        self.bridge='b'*40
+        self.selected={'guardedRollback':{'sourceSHA':self.bridge}}
+    def test_terminal_route_requires_explicit_seal_lock_and_bridge(self):
+        route=self.p['terminal_rollback_seal_route'];lock=object()
+        self.assertTrue(route(self.selected,self.bridge,lock))
+        self.assertFalse(route(self.selected,self.bridge,None))
+        self.assertFalse(route(self.selected,'a'*40,lock))
+        self.assertFalse(route({},self.bridge,lock))
+    def test_general_snapshot_not_replaced(self):
+        from unittest.mock import patch
+        lock=object();scope=self.p['seal_snapshot'].__globals__
+        with patch.dict(scope,{'_snapshot':__import__('unittest.mock',fromlist=['Mock']).Mock(return_value='fixture')}):
+            self.assertEqual(self.p['snapshot'](),'fixture')
+            scope['_snapshot'].assert_called_once_with(require_admissible=True)
+            scope['_snapshot'].reset_mock()
+            self.assertEqual(self.p['seal_snapshot'](lock),'fixture')
+            scope['_snapshot'].assert_called_once_with(require_admissible=True,seal_lock=lock)
+    def ticket(self):
+        a=self.a
+        doc={k:'a'*64 for k in a['PINS']}
+        doc.update({k:'b'*40 for k in ('candidate','signedConsoleSHA','canonicalSHA','browsingSHA','signedBrowsingSHA','browsingCanonicalSHA')})
+        doc.update(schemaVersion=1,kind='owner-paired-activation-admission',checkpoint='20261205T180532Z-'+'a'*32,issuedAt=10,expiresAt=20)
+        raw=json.dumps(doc,sort_keys=True,separators=(',',':')).encode()
+        basis={k:doc[k] for k in a['STATIC']}
+        return raw,basis,a['durable_record'](raw,doc,15)
+    def test_historical_lease_is_not_new_activation(self):
+        raw,basis,record=self.ticket()
+        self.assertEqual(self.p['historical_seal_admission'](self.a,raw,basis,record),H(raw))
+        with self.assertRaisesRegex(ValueError,'ADMISSION_NOT_CURRENT'):
+            self.a['forward'](raw,basis,None,21)
+    def test_historical_record_pin_and_time_fail_closed(self):
+        raw,basis,record=self.ticket();check=self.p['historical_seal_admission']
+        for field,value in (('admissionSha256','0'*64),('registrySha256','0'*64),('admittedAt',20),('candidate','c'*40)):
+            with self.subTest(field=field),self.assertRaisesRegex(RuntimeError,'PROVISION_TERMINAL_ADMISSION_DRIFT'):
+                check(self.a,raw,basis,dict(record,**{field:value}))
+        with self.assertRaisesRegex(ValueError,'ADMISSION_BASIS_DRIFT'):
+            check(self.a,raw,dict(basis,registrySha256='0'*64),record)
+    def test_runtime_pin_binds_pid_namespace_start_and_cgroup(self):
+        pin=self.p['terminal_seal_runtime_pin'];identity=('123','mnt:[42]','0::/system.slice/console-mcp.service\n')
+        expected=H(json.dumps(dict(direction='rollback',consolePid=830149,consoleIdentity=list(identity)),sort_keys=True,separators=(',',':')).encode())
+        self.assertEqual(pin(830149,identity),expected)
+        self.assertNotEqual(pin(830150,identity),expected)
+        self.assertNotEqual(pin(830149,('124',*identity[1:])),expected)
+        self.assertNotEqual(pin(830149,(identity[0],'mnt:[43]',identity[2])),expected)
+    def test_pending_journal_rejected_before_operator_execution(self):
+        from unittest.mock import Mock,patch
+        fn=self.p['guarded_terminal_rollback_seal'];scope=fn.__globals__
+        reader=Mock(side_effect=AssertionError('must not read operators'))
+        with patch.dict(scope,{'raw':reader}),patch.object(scope['os'],'getuid',return_value=0),patch.object(scope['os'],'geteuid',return_value=0):
+            for journal in ({'phase':'pending','direction':'rollback','decision':None,'intent':'resume_ingress'}, {'phase':'rolled_back','direction':'rollback','decision':'rolled_back','intent':'resume_ingress'}, {'phase':'committed','direction':'forward','decision':'committed','intent':None}):
+                with self.subTest(journal=journal),self.assertRaisesRegex(RuntimeError,'PROVISION_TERMINAL_JOURNAL'):
+                    fn({'schemaVersion':2},b'{}',self.bridge,'7',journal,{},object())
+        reader.assert_not_called()
+    def test_terminal_route_cannot_fall_back_to_old_pid(self):
+        from unittest.mock import Mock,patch
+        scope=self.p['_snapshot'].__globals__
+        selected={'candidate':'a'*40,'guardedRollback':{'sourceSHA':self.bridge}}
+        controller={'phase':'pending'}
+        values={'registry.json':json.dumps(selected).encode(),'transaction.json':json.dumps(controller).encode()}
+        runtime='MainPID=7\nActiveState=active\nBindReadOnlyPaths=/opt/console-mcp-deploy/releases/'+self.bridge+'/dist:/home/alex/smartresponse/mcp/console-mcp/dist:rbind\n'
+        strict=Mock(side_effect=RuntimeError('STRICT_PATH'))
+        terminal=Mock(side_effect=RuntimeError('TERMINAL_PATH'))
+        with patch.dict(scope,{'raw':lambda p,*a:values[p.name],'process_identity':lambda p:{'pid':p},'guarded_validated_incumbent':strict,'guarded_terminal_rollback_seal':terminal}),patch.object(scope['subprocess'],'check_output',return_value=runtime):
+            with self.assertRaisesRegex(RuntimeError,'TERMINAL_PATH'):
+                self.p['seal_snapshot'](object())
+            strict.assert_not_called();terminal.assert_called_once()
+            with self.assertRaisesRegex(RuntimeError,'STRICT_PATH'):
+                self.p['snapshot']()
+            strict.assert_called_once()
+
 if __name__=='__main__':unittest.main(verbosity=2)
