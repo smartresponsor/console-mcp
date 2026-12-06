@@ -80,7 +80,9 @@ class Receiver:
             self.sock.setsockopt(socket.SOL_SOCKET,socket.SO_PASSCRED,1)
             self.sock.bind(str(self.path))
             os.chown(self.path,0,gid);os.chmod(self.path,0o620)
-            self.sp=self.socket_pin();self.sock.listen(4);self.guard('bind')
+            self.sp=self.socket_pin();self.guard('bind')
+            # Do not accept connections while expensive authority checks run.
+            # Publishers retry until a listening socket is available.
         except BaseException:
             self.sock.close()
             # Do not unlink an unpinned or substituted pathname.
@@ -110,6 +112,9 @@ class Receiver:
         expected=(pid,uid,self.gid)
         need(pin[1]==(uid,)*4 and pin[2]==(self.gid,)*4,'DIAG_PROCESS_CREDENTIALS')
         deadline=time.monotonic()+timeout
+        # Only now, after authority and process checks, allow connections.
+        # This avoids a stale queued client whose 1.5s deadline expired.
+        self.sock.listen(4)
         self.sock.settimeout(remaining(deadline))
         try:conn,_=self.sock.accept()
         except TimeoutError as e:raise RuntimeError('DIAG_TIMEOUT') from e
