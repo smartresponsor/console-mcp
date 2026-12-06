@@ -343,14 +343,18 @@ def protected():
         listeners[str(port)]=executable(int(next(iter(pids))))
     return {'units':out,'cdp':listeners}
 def checked_scan(label):
-    for attempt in range(3):
+    # A full, independent, race-free pass is still mandatory. Retry only
+    # transient process churn; never merge partial inventories or accept
+    # incomplete namespace/descriptor coverage. Bound new attempts by time.
+    deadline=time.monotonic()+120
+    for attempt in range(12):
+        if attempt and time.monotonic()>=deadline:break
         a,owners,refs,races,errors,mounts,metrics=scan(label+':'+str(attempt+1))
-        # Retry churn only. All access, table and namespace coverage failures
-        # remain fail-closed. Never merge partial observations into a pass.
         need(not (errors or mounts or metrics['deadlineReached'] or metrics['unverifiedThreadTables']),'HOST_WITNESS_SCAN_INCOMPLETE')
         need(len(refs)<=64,'HOST_WITNESS_NAMESPACE_LIMIT')
         if not races:return a,owners,refs
-    raise RuntimeError('HOST_WITNESS_SCAN_INCOMPLETE')
+        progress(label+': transient process churn; retry '+str(attempt+1))
+    raise RuntimeError('HOST_WITNESS_SCAN_CHURN_EXHAUSTED')
 def host_namespace():return os.readlink('/proc/1/ns/net')
 def no_old_unix(old,selected_pid=None):
     need(type(old) is list and len(old)<=4096 and old==sorted(set(old)) and all(type(i) is int and i>0 for i in old),'HOST_WITNESS_OLD_INODE_PIN')
