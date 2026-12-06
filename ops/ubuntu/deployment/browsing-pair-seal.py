@@ -20,7 +20,7 @@ BASE=Path('/opt/console-mcp-deploy')
 SHA=re.compile('[a-f0-9]{40}')
 PIN=re.compile('[a-f0-9]{64}')
 RUN=re.compile('m7-[a-f0-9]{8}')
-PROVISION='41bd266c49c901f6603dad0119334431696c8bb5e53fb5195dcba97a3f4dcc7f'
+PROVISION='e74f929ac068aaa2a0e4530760bdf1f7493b7a38a9e7b86a9be5087af91000d4'
 
 def require(ok,msg):
     if not ok:raise ValueError(msg)

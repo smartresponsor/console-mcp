@@ -9,6 +9,17 @@ C='a'*40
 B='b'*40
 U=os.getuid()
 class Test(unittest.TestCase):
+    def test_provision_dependency_pins(self):
+        import ast
+        expected = H((D/'premerge-provision.py').read_bytes())
+        self.assertEqual(S['PROVISION'], expected)
+        tree = ast.parse((D/'browsing-offline-build.py').read_text())
+        ops = next(ast.literal_eval(n.value) for n in tree.body
+                   if isinstance(n, ast.Assign)
+                   and any(isinstance(t, ast.Name) and t.id == 'OPS'
+                           for t in n.targets))
+        self.assertEqual(ops['premerge-provision.py'], expected)
+
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory()
         self.root=Path(self.tmp.name)
