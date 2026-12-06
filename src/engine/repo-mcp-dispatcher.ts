@@ -1,0 +1,54 @@
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { authorizeRequest, type ConsoleAuthConfig } from "../Security/Auth/ConsoleAuth.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { createConsumerFilteredServer, type ConsumerToolProjection } from "./canonical-tool-registry.js";
+import { REPO_FACADE_TOOL_NAMES } from "./repo-facade-tools.js";
+
+/** Inject the existing canonical registrar, never duplicate Git handlers. */
+export function createRepoMcpHandler(projection: ConsumerToolProjection, register: (server: McpServer) => void, auth: ConsoleAuthConfig, transcriptDir: string) {
+  if (!auth || !transcriptDir || (auth.mode === "bearer" && !auth.bearerTokens.some(token => token.length >= 16))) throw new Error("Repo MCP requires explicit valid authentication configuration");
+  if (projection.consumer !== "chatgpt" || projection.toolNames.size !== REPO_FACADE_TOOL_NAMES.length || projection.toolCount !== REPO_FACADE_TOOL_NAMES.length || REPO_FACADE_TOOL_NAMES.some(name => !projection.toolNames.has(name))) {
+    throw new Error("Repo MCP projection must be exactly eight ChatGPT tools");
+  }
+  return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    const decision = await authorizeRequest(req, auth, transcriptDir);
+    if (!decision.authorized) {
+      res.writeHead(decision.statusCode, { "Content-Type": "application/json", "WWW-Authenticate": decision.challenge });
+      res.end(JSON.stringify({ error: "Unauthorized" }));
+      return;
+    }
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+    const server = new McpServer({ name: "console-repo-facade", version: "0.1.0" });
+    let closed = false;
+    const cleanup = () => {
+      if (closed) return;
+      closed = true;
+      void transport.close();
+      void server.close();
+    };
+    res.once("close", cleanup);
+    try {
+      const chunks: Buffer[] = [];
+      let totalBytes = 0;
+      for await (const chunk of req) {
+        const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        totalBytes += bytes.byteLength;
+        if (totalBytes > 1048576) throw new Error("Repo MCP request too large");
+        chunks.push(bytes);
+      }
+      const raw = Buffer.concat(chunks).toString("utf8");
+      const body: unknown = JSON.parse(raw);
+      register(createConsumerFilteredServer(server, projection));
+      await server.connect(transport);
+      await transport.handleRequest(req, res, body);
+    } catch {
+      if (!res.headersSent) {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ jsonrpc: "2.0", error: { code: -32600, message: "Invalid request" }, id: null }));
+      } else if (!res.writableEnded) res.end();
+    } finally {
+      if (res.writableEnded) cleanup();
+    }
+  };
+}
