@@ -133,7 +133,7 @@ def rollback(output):
             'commit','-q','--allow-empty','-m','Synthetic worktree fixture'],check=True,
             env={'HOME':str(scratch),'PATH':os.environ['PATH'],'GIT_CONFIG_NOSYSTEM':'1'})
         phases=[]
-        for phase,label in [('baseline','baseline'),('candidate','master'),('restore_baseline','baseline')]:
+        for phase,label in [('baseline','baseline'),('candidate','candidate'),('restore_baseline','baseline')]:
             parent=scratch/phase
             parent.mkdir()
             archive=output/f'repo-facade-{label}-linux-lab.tar.gz'
