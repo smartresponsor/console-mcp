@@ -1,6 +1,7 @@
 # Operations
 
-This is the working runbook for the local Windows toolkit.
+This runbook is for operators of the supervised Windows runtime. For a
+source checkout, use [Windows bootstrap](bootstrap-windows.md) instead.
 
 ## Bootstrap and doctor
 
@@ -14,27 +15,30 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\tool\dev-console.ps1 check-confi
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\tool\dev-console.ps1 check-cloudflared
 ```
 
-These commands only inspect local state. They do not add tools, do not deploy anything, and do not print secrets.
+These are diagnostics, not service lifecycle commands. Review and redact
+diagnostic output before sharing it.
 
 ## Start order
 
-1. `start-chatgpt-oauth`
-2. `start-codex-bearer`
-3. `start-tunnel`
-
-For tunnel startup, the supervisor resolves `cloudflared.exe` in this order:
-
-1. `CONSOLE_MCP_CLOUDFLARED_BIN`
-2. `C:\Tools\cloudflared\cloudflared.exe`
-3. `cloudflared.exe` from `PATH`
-4. fail closed
-
-`%TEMP%\cloudflared.exe` is not a supported runtime location.
-
-## Restart all
+For an approved Windows runtime change, verify the interactive watchdog first.
+If it is unavailable, investigate its status rather than starting separate
+processes from SSH. The unified runtime is started through the watchdog relay.
 
 ```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\tool\dev-console.ps1 restart-all
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\tool\dev-console.ps1 watchdog-loop-status
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\tool\dev-console.ps1 start-server
+```
+
+Validate the intended local endpoint before starting a separately approved
+public route. See the [tunnel guide](cloudflared-tunnel.md). Never route public
+traffic to the local bearer endpoint.
+
+## Restart the supervised runtime
+
+For an approved maintenance operation, use the same relay:
+
+```powershell
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\tool\dev-console.ps1 restart-server
 ```
 
 ## Startup task
@@ -57,7 +61,8 @@ Remove it:
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\tool\dev-console.ps1 uninstall-startup-task
 ```
 
-The task runs without admin by default, triggers at user logon, and executes `restart-all` from the repo root.
+The task runs under the current Windows user with limited privileges. At
+logon it runs `start-watchdog-loop` from the registered checkout.
 
 ## Shortcuts
 
@@ -99,11 +104,13 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\tool\dev-console.ps1 smoke-local
 Local Codex bearer:
 
 ```powershell
-$env:CONSOLE_MCP_BEARER_TOKEN = "replace-with-a-long-random-token"
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\tool\dev-console.ps1 smoke-local-codex
 ```
 
-Public origin:
+The bearer result must include a successful authenticated smoke; a skipped
+probe does not verify the configured token.
+
+Public origin (only for the approved public profile):
 
 ```powershell
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\tool\dev-console.ps1 smoke-public
@@ -120,7 +127,7 @@ Recommended flow:
 3. Ask the user for explicit approval.
 4. Call `write.repo.patch.apply` with `dryRun=true` first.
 5. If the dry run reports `ok=true` and `applicable=true`, call `write.repo.patch.apply` again with `dryRun=false`.
-6. Run safe checks through `read_.repo.gate.check.run`, for example `app_cache_clear_dev`, `app_cache_clear_prod`, `app_composer_validate`, `app_phpunit`, `app_git_status`, `app_git_diff_stat`, or `app_git_diff`.
+6. Run safe checks through `read_.repo.gate.check.run`, for example `app_git_status`, `app_git_diff_stat`, or `app_git_diff`. Cache changes are not read-only verification.
 
 Safety notes:
 
@@ -168,17 +175,9 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\tool\dev-console.ps1 tail-tunnel
 
 ## Restore note
 
-The repo is portable. User-level config stays in `C:\Users\Admin\.codex\config.toml` and Cloudflare files stay under `C:\Users\Admin\.cloudflared\`.
-
-Default workspace root used by the supervisor:
-
-- `D:\PhpstormProjects\www`
-
-Optional override:
-
-- `CONSOLE_MCP_WORKSPACE_ROOT=<absolute workspace path>`
-
-See also `docs/bootstrap-windows.md` and `docs/restore-windows.md`.
+Use [Windows restore](restore-windows.md) to rebuild from Git and restore
+approved machine-local settings. Do not copy another host's workspace root
+or credentials.
 
 ## Runtime-stable development
 
