@@ -78,7 +78,13 @@ GIT_BINDING_FIELDS={'signed','canonical','tree','parents','pr','signedObjectSha2
 def decode_derivation(raw):
     need(type(raw) is bytes and 0<len(raw)<=65536,'ADMISSION_DERIVATION_SIZE')
     p=json.loads(raw,object_pairs_hook=unique,parse_constant=lambda v:need(False,'ADMISSION_NONFINITE'))
-    need(type(p) is dict and (set(p)==DERIVATION_FIELDS or set(p)==DERIVATION_FIELDS|{'workerSource','workerSha256'}) and type(p['schemaVersion']) is int and p['schemaVersion']==1 and p['kind']=='canonical-pair-derivation','ADMISSION_DERIVATION_SCHEMA')
+    need(type(p) is dict and type(p.get('schemaVersion')) is int and p.get('kind')=='canonical-pair-derivation','ADMISSION_DERIVATION_SCHEMA')
+    version=p['schemaVersion']
+    need(version in (1,2),'ADMISSION_DERIVATION_SCHEMA')
+    fields=DERIVATION_FIELDS if version==1 else DERIVATION_FIELDS|{'consoleBuildSource'}
+    need(set(p)==fields or set(p)==fields|{'workerSource','workerSha256'},'ADMISSION_DERIVATION_SCHEMA')
+    if version==2:
+        need(p['consoleBuildSource']=='canonical' and p['originalConsoleManifestSha256']==p['consoleManifestSha256'],'ADMISSION_NATIVE_CONSOLE_BINDING')
     if 'workerSource' in p:
         need(p['workerSource']=='console' and type(p['workerSha256']) is str and PIN.fullmatch(p['workerSha256']),'ADMISSION_DERIVATION_WORKER')
     need(p['recompiled'] is False and p['activationEligible'] is False and p['productionChanged'] is False,'ADMISSION_DERIVATION_BOUNDARY')

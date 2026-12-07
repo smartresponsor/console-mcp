@@ -909,6 +909,117 @@ def owner_handoff_receipts(validated=None, *, history=None):
     return inventory
 
 
+
+def terminal_receipt_inventory():
+    """Pin all records without adopting, retiring, or rewriting them.
+    Releasing one expired activation lease is not successor acquisition.
+    Other unresolved historical records are retained as independent gates.
+    """
+    inventory={};unresolved=[]
+    for label,folder,field,allowed in (
+            ('runs',RUNS,'runId',{'succeeded'}),
+            ('transactions',TRANSACTIONS,'transactionId',{'activated','rolled_back'})):
+        protected(folder)
+        if not folder.is_dir():raise RuntimeError('RELEASE_TERMINAL_RECEIPT_DIRECTORY')
+        entries=sorted(folder.iterdir())
+        if len(entries)>4096:raise RuntimeError('RELEASE_TERMINAL_RECEIPT_CAPACITY')
+        for entry in entries:
+            if not re.fullmatch('[a-f0-9]{32}[.]json',entry.name):raise RuntimeError('RELEASE_TERMINAL_RECEIPT_UNKNOWN')
+            raw=stable_member(entry,limit=1024*1024);item=exact_json(raw)
+            if (type(item) is not dict or item.get(field)!=entry.stem or not SHA.fullmatch(str(item.get('sha')))
+                    or not isinstance(item.get('state'),str)
+                    or item['state'] in ('accepted','running','queued','pending')
+                    or item['state'].endswith('_running')):
+                raise RuntimeError('RELEASE_TERMINAL_RECEIPT_BUSY_OR_UNKNOWN')
+            key=label+'/'+entry.name;inventory[key]=hashlib.sha256(raw).hexdigest()
+            if item['state'] not in allowed:unresolved.append(key)
+    return {'pins':inventory,'unresolved':unresolved}
+
+def terminal_owner_handoff_witness(expected_generation,owner,transaction_id,observer,lock):
+    """Exact expired managed activation -> release-only witness.
+    Installed owner caller pins observer bytes and holds broker/controller locks.
+    No evidence synthesis, automatic retry, registry reconciliation or acquire.
+    """
+    if (not re.fullmatch('[a-f0-9]{64}',str(expected_generation))
+            or not re.fullmatch('[A-Za-z0-9_.:-]{1,128}',str(owner))
+            or not re.fullmatch('[a-f0-9]{32}',str(transaction_id)) or not callable(observer)):
+        raise RuntimeError('RELEASE_TERMINAL_REQUEST')
+    def sample():
+        cfg=policy();marker=cfg.get('ownerLifecycle');lease=cfg.get('authorizationLease');sha=cfg.get('authorizedSha')
+        if (cfg.generation!=expected_generation or 'premergeAuthorization' in cfg or not SHA.fullmatch(str(sha))
+                or type(marker) is not dict or marker.get('state')!='held' or marker.get('action')!='advance_activate'
+                or marker.get('owner')!=owner or type(lease) is not dict or lease.get('owner')!=owner
+                or type(lease.get('expiresAt')) not in (int,float) or not math.isfinite(lease['expiresAt'])
+                or lease['expiresAt']>time.time() or cfg.get('enabledOperations')!=['activate']
+                or cfg.get('authorizedTransactionId')!=transaction_id
+                or cfg.get('activationAdmissionExpiresAt')!=lease['expiresAt']
+                or not re.fullmatch('[a-f0-9]{64}',str(cfg.get('activationAdmissionSha256')))):
+            raise RuntimeError('RELEASE_TERMINAL_POLICY')
+        baseline=premerge_production_snapshot();runtime=baseline['runtime']['runtime']
+        obs=observer(lock);proof=obs.get('terminalGuardedRollback') if type(obs) is dict else None
+        if (type(proof) is not dict or proof.get('sealingOnly') is not True or proof.get('activationEligible') is not False
+                or obs.get('brokerPolicySha256')!=expected_generation
+                or obs.get('registrySha256')!=baseline['protectedState']['registry.json']
+                or obs.get('transactionSha256')!=baseline['protectedState']['transaction.json']
+                or obs.get('loadedRelease')!=runtime.get('loadedRelease') or proof.get('bridgeSHA')!=runtime.get('loadedRelease')
+                or str(obs.get('runtime',{}).get('MainPID'))!=str(runtime.get('pid'))
+                or runtime.get('activeState')!='active' or runtime.get('loadedRelease')==sha
+                or baseline['runtime'].get('transactionPhase')!='rolled_back'
+                or any(obs.get('processIdentity',{}).get(k)!=baseline['processIdentity'].get(k) for k in ('bootId','startTicks'))
+                or proof.get('activationAdmissionSha256')!=cfg['activationAdmissionSha256']):
+            raise RuntimeError('RELEASE_TERMINAL_LIVE_WITNESS')
+        binding=deployment_binding(sha);regraw=stable_member(BASE/'registry.json');jraw=stable_member(BASE/'transaction.json')
+        reg=exact_json(regraw);j=exact_json(jraw)
+        paired_validator(reg)['validate'](j,reg)
+        ar=j['activationAdmission'];b=j['binding']
+        if (j.get('phase')!='rolled_back' or j.get('decision')!='rolled_back' or j.get('direction')!='rollback'
+                or j.get('intent') is not None or j.get('candidate')!=sha
+                or j.get('bindingSha256')!=binding.get('pairedJournalBindingSha256')
+                or b!=binding.get('pairedJournalBinding') or proof.get('checkpoint')!=b['checkpoint']
+                or proof.get('bindingSha256')!=j['bindingSha256'] or proof.get('bridgeSHA')!=b['guardedRollback']['sourceSHA']
+                or ar.get('admissionSha256')!=cfg['activationAdmissionSha256'] or ar.get('expiresAt')!=lease['expiresAt']
+                or ar.get('registrySha256')!=hashlib.sha256(regraw).hexdigest()
+                or obs['registrySha256']!=hashlib.sha256(regraw).hexdigest() or obs['transactionSha256']!=hashlib.sha256(jraw).hexdigest()):
+            raise RuntimeError('RELEASE_TERMINAL_JOURNAL')
+        path=TRANSACTIONS/(transaction_id+'.json');raw=stable_member(path,limit=1024*1024)
+        tx=exact_json(raw);ev=tx.get('evidence',{});attempt=ev.get('activate',{})
+        source=cfg.get('sourcePath')
+        if not isinstance(source,str):raise RuntimeError('RELEASE_TERMINAL_SOURCE')
+        authority=dict(owner=owner,sourcePathSha256=hashlib.sha256(source.encode()).hexdigest(),
+            sha=sha,operation='activate',policyGeneration=expected_generation,expiresAt=lease['expiresAt'])
+        owner_binding={k:authority[k] for k in ('owner','sourcePathSha256','sha')}
+        if (type(tx.get('schemaVersion')) is not int or tx['schemaVersion']!=1 or tx.get('transactionId')!=transaction_id
+                or tx.get('sha')!=sha or tx.get('operation')!='activate' or tx.get('state')!='review_required'
+                or tx.get('deploymentBinding')!=binding or tx.get('releaseOwner')!=owner_binding or tx.get('phaseAuthority')!=authority
+                or not prepare_evidence_matches(tx,sha)
+                or type(attempt) is not dict or attempt.get('ok') is not False
+                or attempt.get('status')!='RELEASE_PAIRED_RECOVERY_REQUIRED' or attempt.get('journalPhase')!='pending'
+                or attempt.get('durableDecision') is not None or attempt.get('pairedDisposition')!='review_required'
+                or attempt.get('dispatchAttempted') is not True or attempt.get('automaticRetryAllowed') is not False
+                or attempt.get('authorizationReviewRequired') is not False or attempt.get('phaseAuthority')!=authority):
+            raise RuntimeError('RELEASE_TERMINAL_TRANSACTION')
+        after=attempt.get('authorizationAfterDispatch')
+        if (type(after) is not dict or after.get('acceptedPolicyGeneration')!=expected_generation
+                or after.get('observedPolicyGeneration')!=expected_generation or after.get('status')!='unchanged'
+                or after.get('automaticRetryAllowed') is not False):
+            raise RuntimeError('RELEASE_TERMINAL_DISPATCH')
+        inventory=terminal_receipt_inventory();txpin=hashlib.sha256(raw).hexdigest()
+        if inventory['pins'].get('transactions/'+transaction_id+'.json')!=txpin:
+            raise RuntimeError('RELEASE_TERMINAL_RECEIPT_DRIFT')
+        if (stable_member(path,limit=1024*1024)!=raw or stable_member(BASE/'registry.json')!=regraw
+                or stable_member(BASE/'transaction.json')!=jraw or premerge_production_snapshot()!=baseline
+                or policy().generation!=expected_generation):
+            raise RuntimeError('RELEASE_TERMINAL_OBSERVATION_DRIFT')
+        invpin=hashlib.sha256(json.dumps(inventory,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
+        return dict(schemaVersion=1,kind='terminal-rollback-owner-retirement',phase='rolled_back',owner=owner,
+             policyGeneration=expected_generation,transactionId=transaction_id,sha=sha,transactionSha256=txpin,
+             activationAdmissionSha256=cfg['activationAdmissionSha256'],baseline=baseline,terminalGuardedRollback=proof,
+             receiptInventorySha256=invpin,unresolvedReceiptCount=len(inventory['unresolved']),
+             activationEligible=False,automaticRetryAllowed=False)
+    result=sample()
+    if sample()!=result:raise RuntimeError('RELEASE_TERMINAL_WITNESS_DRIFT')
+    return result
+
 def legacy_owner_handoff_witness(expected_generation,owner,transaction_id,observer,*,history=None):
     """Evidence-only expired legacy retirement under both existing locks.
 

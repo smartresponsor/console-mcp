@@ -116,6 +116,7 @@ def guarded_contract(reg,intent,plan_raw,approval_raw,bridge_manifest,bridge_man
     # generated approval. This schema is not itself activation permission:
     # the independent host admission denials remain in force.
     expected={'schemaVersion':1,'kind':'owner-maintenance-admission','candidate':result['candidate'],'checkpoint':result['checkpoint'],'incumbent':result['rollback'],'bridge':b['sourceSHA'],'bridgeManifestSha256':b['manifestSha256'],'bootId':m['bootId'],'externalFencePlanSha256':m['externalFencePlanSha256'],'browserIdentitySha256':m['browserIdentitySha256'],'outstandingInventorySha256':m['outstandingInventorySha256'],'unknownOutcomePolicy':m['unknownOutcomePolicy']}
+    if b['schemaVersion']==2:expected.update(schemaVersion=2,predecessor=b['predecessor'])
     require(guarded_json(approval_raw)==expected,'GUARDED_PREPARE_APPROVAL_BINDING')
     # The checkpoint pin is added only after the existing checkpoint
     # mechanism completes. Validate the real cutover schema whenever present.
@@ -131,7 +132,7 @@ def load_guarded_intent():
     return raw,i
 
 
-def verify_guarded_inputs(reg,source,deploy,intent_raw):
+def verify_guarded_inputs(reg,source,deploy,intent_raw,*,deployment_lock=None):
     current,i=load_guarded_intent()
     if current!=intent_raw:raise RuntimeError('GUARDED_PREPARE_INTENT_DRIFT')
     g=i['checkpoint'].rsplit('-',1)[-1]
@@ -142,6 +143,8 @@ def verify_guarded_inputs(reg,source,deploy,intent_raw):
     if deploy['pair_required'](tree) is not False:raise RuntimeError('GUARDED_PREPARE_BRIDGE_PAIR')
     deploy['preservation_admission'](tree)
     result=guarded_contract(reg,i,plan,approval,manifest,(tree/'release.json').read_bytes(),source)
+    if result['guardedRollback']['schemaVersion']==2:
+        successor_evidence(result,source,deployment_lock)
     # All observations are fresh and independently obtained. Root namespace
     # admission and no-replay are intentionally NOT inferred here.
     m=result['maintenanceBootstrap'];w=runpy.run_path(str(source/'browsing-pair-independent-witness.py'),run_name='guarded_prepare_witness')
@@ -156,6 +159,58 @@ def verify_guarded_inputs(reg,source,deploy,intent_raw):
         raise RuntimeError('GUARDED_PREPARE_OBSERVATION_DRIFT')
     return result,tree
 
+
+def successor_evidence(reg,source,lock):
+    """Protected pre-prepare observation, before any registry/operator change.
+    Called under the deployment lock; managed caller also owns broker.lock.
+    The reviewed observer is pinned to exact sealed and installed bytes.
+    """
+    if lock is None or os.getuid()!=0 or os.geteuid()!=0:
+        raise RuntimeError('SUCCESSOR_PREPARE_LOCK_REQUIRED')
+    fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    operator=B/'premerge-provision.py';protected(operator)
+    if digest(operator)!='97e81a2f84a65cf5a75d7d44550b641cee1804a0824ef7009c8d1512ff14ea9a' or operator.read_bytes()!=(source/operator.name).read_bytes():
+        raise RuntimeError('SUCCESSOR_PREPARE_OBSERVER_PIN')
+    observer=runpy.run_path(str(operator),run_name='successor_prepare_observer')
+    snapshot=observer['seal_snapshot'](lock)
+    witness=snapshot.get('terminalGuardedRollback')
+    if type(witness) is not dict or snapshot.get('loadedRelease')!=reg['rollback'] or int(snapshot['runtime']['MainPID'])!=reg['oldPid']:
+        raise RuntimeError('SUCCESSOR_PREPARE_LIVE_IDENTITY')
+    rr=observer['raw'](B/'registry.json',4*1024*1024)
+    jr=observer['raw'](B/'transaction.json',4*1024*1024)
+    if observer['digest'](rr)!=snapshot['registrySha256'] or observer['digest'](jr)!=snapshot['transactionSha256']:
+        raise RuntimeError('SUCCESSOR_PREPARE_PREDECESSOR_DRIFT')
+    # seal_snapshot already authenticated the historical operator inventory.
+    prior=runpy.run_path(str(B/'browsing-pair-cutover.py'),run_name='successor_prior_cutover')
+    bridge=runpy.run_path(str(source/'browsing-pair-guarded-rollback.py'),run_name='successor_bridge')
+    bridge['successor_binding'](reg,rr,jr,prior['validate'],witness)
+    ingress=runpy.run_path(str(source/'browsing-pair-ingress-publication.py'))
+    publication=runpy.run_path(str(source/'browsing-pair-publication.py'))
+    replay=runpy.run_path(str(source/'browsing-pair-replay-publication.py'))
+    fd=ingress['open_production_parent']()
+    try:
+        hold=publication['read_member'](fd,replay['NAME'],0)
+        resume=publication['read_member'](fd,replay['RESUME_NAME'],0)
+    finally:os.close(fd)
+    if hold!=replay['expected'](witness['checkpoint'].rsplit('-',1)[-1],guarded_json(jr)) or resume is not None:
+        raise RuntimeError('SUCCESSOR_PREPARE_DENY_ONLY_REQUIRED')
+    if observer['digest'](hold)!=witness['replayHoldSha256'] or observer['seal_snapshot'](lock)!=snapshot:
+        raise RuntimeError('SUCCESSOR_PREPARE_WITNESS_DRIFT')
+    return rr,jr,witness,hold
+
+def capture_successor_checkpoint(generation,pid,*,destination,reg,source,lock):
+    rr,jr,witness,hold=successor_evidence(reg,source,lock)
+    dest=checkpoint(generation,pid,destination=destination)
+    archive=dest/'deployment-controller'
+    if (archive/'registry.json').read_bytes()!=rr or (archive/'transaction.json').read_bytes()!=jr:
+        raise RuntimeError('SUCCESSOR_CHECKPOINT_PREDECESSOR_DRIFT')
+    raw=(json.dumps(witness,sort_keys=True,separators=(',',':'),allow_nan=False)+'\n').encode()
+    for name,data in (('successor-predecessor-witness.json',raw),('successor-predecessor-hold',hold)):
+        with os.fdopen(os.open(dest/name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600),'wb') as f:
+            f.write(data);f.flush();os.fsync(f.fileno())
+    if successor_evidence(reg,source,lock)!=(rr,jr,witness,hold):
+        raise RuntimeError('SUCCESSOR_CHECKPOINT_CAPTURE_DRIFT')
+    return dest
 
 def check_pending():
     state = B / 'transaction.json'
@@ -322,7 +377,7 @@ def native_proof_diagnostic(result, target):
     return summary
 
 
-def prepare(sha, source, deploy, gates):
+def prepare(sha, source, deploy, gates, *, deployment_lock=None):
     check_pending()
     candidate = STORE_SELECTOR(B) / sha
     manifest = deploy['verify'](candidate)
@@ -364,14 +419,19 @@ def prepare(sha, source, deploy, gates):
     if pair is not None:
         reg['browsingPair']=pair
         reg['browsingRuntimePlan']=runtime_plan
-        reg,rollback_runtime=verify_guarded_inputs(reg,source,deploy,guarded[0])
+        reg,rollback_runtime=verify_guarded_inputs(reg,source,deploy,guarded[0],deployment_lock=deployment_lock)
     if pair is None:
         saved_checkpoint=checkpoint(generation,pid)
     else:
         checkpoint_module=runpy.run_path(str(source/'browsing-pair-checkpoint.py'),run_name='pair_checkpoint')
         origin=dict(schemaVersion=1,candidate=sha,checkpoint=generation,incumbent=old.name,
                     processIdentity=gates['process_identity'](pid),guardedIntentSha256=hashlib.sha256(guarded[0]).hexdigest())
-        saved_checkpoint,pin,reused=publish_guarded_checkpoint(generation,pid,checkpoint_module,origin)
+        if reg['guardedRollback']['schemaVersion']==2:
+            from functools import partial
+            capture=partial(capture_successor_checkpoint,reg=reg,source=source,lock=deployment_lock)
+            saved_checkpoint,pin,reused=publish_guarded_checkpoint(generation,pid,checkpoint_module,origin,capture=capture)
+        else:
+            saved_checkpoint,pin,reused=publish_guarded_checkpoint(generation,pid,checkpoint_module,origin)
         reg['checkpointManifestSha256']=pin
         if gates['process_identity'](pid)!=origin['processIdentity'] or int(gates['show']('console-mcp.service','MainPID'))!=pid:
             raise RuntimeError('PREPARE_CHECKPOINT_INCUMBENT_DRIFT')
@@ -381,7 +441,7 @@ def prepare(sha, source, deploy, gates):
             if fence['require_retired'](service['empty']) is not True:
                 raise RuntimeError('PREPARE_CHECKPOINT_REVIEW_REQUIRED')
         checkpoint_module['verify_console_config'](saved_checkpoint,generation,reg['checkpointManifestSha256'],SYSTEM/'console-mcp.service',SYSTEM/'console-mcp.service.d',Path('/etc/console-mcp/console-mcp.env'))
-        checked,selected=verify_guarded_inputs(reg,source,deploy,guarded[0])
+        checked,selected=verify_guarded_inputs(reg,source,deploy,guarded[0],deployment_lock=deployment_lock)
         if checked!=reg or selected!=rollback_runtime:raise RuntimeError('GUARDED_PREPARE_BINDING_DRIFT')
     for name in OPERATORS:
         deploy['atomic'](B / name, (source / name).read_bytes(), 0o644)
@@ -603,7 +663,7 @@ def main():
     with (B / 'lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if args.action == 'prepare':
-            prepare(args.sha, source, deploy, gates)
+            prepare(args.sha, source, deploy, gates, deployment_lock=lock)
         else:
             validate_with_admission(args.sha, deploy, gates)
 

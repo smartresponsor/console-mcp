@@ -438,7 +438,7 @@ def owner_transition(expected_generation,owner,action,lease_seconds,desired,atte
 
 
 def _release_owner_with_witness(path,broker_lock,controller_lock,expected_generation,owner,
-                                expected_witness_sha256,witness,*,trusted_uid,now=None,legacy_transaction_id=None):
+                                expected_witness_sha256,witness,*,trusted_uid,now=None,legacy_transaction_id=None,terminal_transaction_id=None):
     """Hold controller exclusion from witness collection through policy CAS.
     The CAS acquires broker.lock first; never reverse this lock order.
     """
@@ -448,9 +448,22 @@ def _release_owner_with_witness(path,broker_lock,controller_lock,expected_genera
         raise ValueError('RELEASE_POLICY_HANDOFF_LOCK_SCOPE')
     if legacy_transaction_id is not None and (not isinstance(legacy_transaction_id,str) or not re.fullmatch('[a-f0-9]{32}',legacy_transaction_id)):
         raise ValueError('RELEASE_POLICY_LEGACY_TRANSACTION_INVALID')
+    if terminal_transaction_id is not None and (legacy_transaction_id is not None or not isinstance(terminal_transaction_id,str)
+            or not re.fullmatch('[a-f0-9]{32}',terminal_transaction_id)):
+        raise ValueError('RELEASE_POLICY_TERMINAL_TRANSACTION_INVALID')
     snapshot=_inspect(path,trusted_uid)
     if snapshot['generation']!=expected_generation:
         raise PolicyConflict('RELEASE_POLICY_GENERATION_CONFLICT')
+    if terminal_transaction_id is not None:
+        old=snapshot['policy'];marker=old.get('ownerLifecycle') or {};lease=old.get('authorizationLease') or {}
+        if (old.get('enabledOperations')!=['activate'] or old.get('authorizedTransactionId')!=terminal_transaction_id
+                or marker.get('state')!='held' or marker.get('action')!='advance_activate'
+                or marker.get('owner')!=owner or lease.get('owner')!=owner
+                or type(lease.get('expiresAt')) not in (int,float) or not math.isfinite(lease['expiresAt'])
+                or lease['expiresAt']>(time.time() if now is None else now)
+                or old.get('activationAdmissionExpiresAt')!=lease['expiresAt']
+                or not re.fullmatch('[a-f0-9]{64}',str(old.get('activationAdmissionSha256')))):
+            raise PolicyConflict('RELEASE_POLICY_TERMINAL_SCOPE')
     directory_fd,lock_name=_open_parent(controller_lock,trusted_uid)
     fd=None
     try:
@@ -461,7 +474,11 @@ def _release_owner_with_witness(path,broker_lock,controller_lock,expected_genera
             except BlockingIOError as error:
                 raise PolicyConflict('RELEASE_POLICY_CONTROLLER_BUSY') from error
             _check_controller_lock_at(directory_fd,lock_name,fd,trusted_uid)
-            record=witness(expected_generation,owner)
+            if terminal_transaction_id is None:record=witness(expected_generation,owner)
+            else:
+                # Same open file description, not a second lock acquisition.
+                with os.fdopen(os.dup(fd),'rb') as held:
+                    record=witness(expected_generation,owner,held)
             if (type(record) is not dict or record.get('schemaVersion')!=1 or record.get('owner')!=owner
                     or record.get('policyGeneration')!=expected_generation or record.get('phase') not in ('committed','rolled_back')):
                 raise RuntimeError('RELEASE_POLICY_HANDOFF_WITNESS_INVALID')
@@ -469,13 +486,20 @@ def _release_owner_with_witness(path,broker_lock,controller_lock,expected_genera
                     or record.get('sha')!=snapshot['policy'].get('authorizedSha')
                     or record.get('activationEligible') is not False):
                 raise RuntimeError('RELEASE_POLICY_LEGACY_WITNESS_INVALID')
+            if terminal_transaction_id is not None and (
+                    record.get('kind')!='terminal-rollback-owner-retirement' or record.get('phase')!='rolled_back'
+                    or record.get('transactionId')!=terminal_transaction_id or record.get('sha')!=snapshot['policy'].get('authorizedSha')
+                    or record.get('activationAdmissionSha256')!=snapshot['policy'].get('activationAdmissionSha256')
+                    or record.get('activationEligible') is not False or record.get('automaticRetryAllowed') is not False):
+                raise RuntimeError('RELEASE_POLICY_TERMINAL_WITNESS_INVALID')
             pin=generation(json.dumps(record,sort_keys=True,separators=(',',':'),allow_nan=False).encode())
             if pin!=expected_witness_sha256:
                 raise PolicyConflict('RELEASE_POLICY_HANDOFF_WITNESS_DRIFT')
             _check_controller_lock_at(directory_fd,lock_name,fd,trusted_uid)
             return pin
         return _replace_if_generation(path,broker_lock,expected_generation,owner,1,snapshot['policy'],
-                now,trusted_uid,binding_check=attest,lifecycle='release',legacy_release=legacy_transaction_id is not None)
+                now,trusted_uid,binding_check=attest,lifecycle='release',legacy_release=legacy_transaction_id is not None,
+                existing_lock_required=terminal_transaction_id is not None)
     finally:
         if fd is not None:os.close(fd)
         os.close(directory_fd)
@@ -492,7 +516,7 @@ def release_owner_with_witness(expected_generation,owner,expected_witness_sha256
 
 
 def _acquire_owner_with_witness(path,broker_lock,controller_lock,expected_generation,owner,
-                                lease_seconds,desired,expected_witness_sha256,witness,*,trusted_uid,now=None):
+                                lease_seconds,desired,expected_witness_sha256,witness,*,trusted_uid,now=None,terminal=False):
     """Only an explicit released generation may acquire prepare-only authority."""
     if (not isinstance(expected_witness_sha256,str) or not re.fullmatch('[a-f0-9]{64}',expected_witness_sha256)
             or not callable(witness) or controller_lock.parent!=path.parent
@@ -514,7 +538,12 @@ def _acquire_owner_with_witness(path,broker_lock,controller_lock,expected_genera
             except BlockingIOError as error:
                 raise PolicyConflict('RELEASE_POLICY_CONTROLLER_BUSY') from error
             _check_controller_lock_at(directory_fd,lock_name,fd,trusted_uid)
-            record=witness(expected_generation,owner)
+            if terminal:
+                with os.fdopen(os.dup(fd),'rb') as held:
+                    record=witness(expected_generation,owner,held)
+            else:record=witness(expected_generation,owner)
+            if terminal and (type(record) is not dict or record.get('kind')!='terminal-successor-prepare-only' or record.get('automaticRetryAllowed') is not False):
+                raise RuntimeError('RELEASE_POLICY_TERMINAL_ACQUIRE_WITNESS_INVALID')
             if (type(record) is not dict or record.get('schemaVersion')!=1 or record.get('owner')!=owner
                     or record.get('policyGeneration')!=expected_generation or record.get('releasedMarker')!=marker
                     or record.get('desiredPolicy')!=desired or record.get('leaseSeconds')!=lease_seconds
