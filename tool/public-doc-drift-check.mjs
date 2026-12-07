@@ -13,6 +13,7 @@ const documents = [
   "docs/codex-local-bearer.md",
   "docs/chatgpt-oauth-auth0.md",
   "docs/cloudflared-tunnel.md",
+  "docs/runtime-port-authority.md",
   "ops/auth0/checklist.md",
   "ops/windows/bootstrap-checklist.md",
   "ops/ubuntu/runbook/bootstrap.md",
