@@ -1,70 +1,55 @@
-# console-mcp
+# Console MCP
 
-Portable cross-platform MCP runtime for controlled workspace access, with Windows-specific desktop supervision and an Ubuntu system-service deployment contour.
+Console MCP is a cross-platform Streamable HTTP runtime for controlled
+workspace access. It supports Windows desktop supervision and Ubuntu
+system-service deployment. Console owns the canonical tool registry and
+guarded handlers; facades select tools from that registry rather than
+defining a second set of commands.
 
-The server itself remains minimal. This repository now also includes local supervisor scripts, restore notes, and safe auth/runbook documentation for two local profiles:
+## Architecture at a glance
 
-- ChatGPT UI OAuth profile on `127.0.0.1:3333`
-- Codex CLI bearer profile on `127.0.0.1:3334`
+```mermaid
+flowchart LR
+    A["ChatGPT: OAuth"] --> B["Console MCP"]
+    C["Codex: local bearer"] --> B
+    B --> P["Consumer and facade projections"]
+    P --> R["Canonical tools and guarded handlers"]
+    R --> W["Approved workspaces and platform services"]
+```
 
-## Current transport
+The diagram describes the source architecture, not which profiles or
+connectors are running on a given machine. See the [architecture notes](docs/architecture.md)
+and the [Repo Facade matrix](docs/repo-facade-projection-matrix.md) for route
+and authorization differences.
 
-- MCP transport: Streamable HTTP
-- Local ChatGPT OAuth endpoint: `http://127.0.0.1:3333/mcp`
-- Local Codex bearer endpoint: `http://127.0.0.1:3334/mcp`
-- Public ChatGPT MCP endpoint: `https://console-mcp.smartresponsor.com/mcp`
+## Supported local profiles
 
-## Auth modes
+| Profile | Transport endpoint | Authentication |
+| --- | --- | --- |
+| ChatGPT UI | `http://127.0.0.1:3333/mcp` | OAuth; use this profile for the primary ChatGPT connector and its public tunnel. |
+| Codex CLI | `http://127.0.0.1:3334/mcp` | Bearer; keep this profile on localhost only. |
 
-- `oauth` for ChatGPT UI
-- `bearer` for Codex CLI
+For managed browser, desktop and application ports, use the
+[canonical port contract](docs/runtime-port-authority.md). Diagnose the
+ChatGPT connector through its OAuth path, not the local Codex bearer listener.
 
-## Port authority
+## Build from source
 
-The canonical runtime-port contract is documented in [`docs/runtime-port-authority.md`](docs/runtime-port-authority.md).
+Use Git, Node.js 22, and npm. From the repository root:
 
-- `3333` is the legal ChatGPT OAuth port and the only port for the public Cloudflare Tunnel.
-- `3334` is the legal local Codex bearer port.
-- `8000` is the **canonical local Symfony/App host** monitored and restarted by Console MCP runtime tools.
-- `8080` is the **Mobiling mobile-edge runtime**, not the Symfony/App host.
-- `9223` is the primary managed browser DevTools/CDP port; `9222` is reserved standby/compatibility.
-- `3389/TCP` is reserved on Ubuntu for GNOME **Remote Login** (independent graphical login).
-- `3390/TCP` is reserved on Ubuntu for GNOME **Desktop Sharing** (existing physical `alex` session).
-- `3334` is not a temporary drift port, but it is forbidden for ChatGPT connector diagnostics and public exposure.
-- ChatGPT connector issues must be diagnosed through the `3333` OAuth/public path.
-- Codex CLI issues must be diagnosed through the `3334` bearer path.
-
-The server code is unchanged. This repo only adds safer local operations, documentation, and restore templates.
-
-## Quick start
-
-```powershell
-cd D:\PhpstormProjects\www\console-mcp
-npm install
+```sh
+npm ci --ignore-scripts
+npm run typecheck
 npm run build
 ```
 
-Start the unified runtime through the interactive watchdog broker:
+These commands install the locked dependencies and check or compile the source.
+They do not start or restart a service. For platform-specific operation, use
+the [Windows bootstrap](docs/bootstrap-windows.md) or
+the [Ubuntu bootstrap](ops/ubuntu/runbook/bootstrap.md). See
+[CONTRIBUTING.md](CONTRIBUTING.md) for isolated validation.
 
-```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\tool\dev-console.ps1 start-server
-```
-
-`start-server` and `stop-server` are session-safe relay commands. They never launch Node directly from SSH; the interactive Scheduled Task broker owns process creation. The name `stop-server` is intentionally retained as the only public server replacement entrypoint: it stops the current runtime and the watchdog proves and starts the replacement.
-
-Start the Cloudflare Tunnel for the public ChatGPT path:
-
-```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\tool\dev-console.ps1 start-tunnel
-```
-
-Before starting anything, run the doctor:
-
-```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\tool\dev-console.ps1 doctor
-```
-
-## One-command operations
+## Windows operations
 
 ```powershell
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\tool\dev-console.ps1 status
@@ -171,7 +156,7 @@ any foreign listener on either reserved port is classified explicitly. Run
 
 ## Codex CLI profile
 
-Add a local MCP server entry to `C:\Users\Admin\.codex\config.toml`:
+Add a local MCP server entry to your Codex configuration (`~/.codex/config.toml`):
 
 ```toml
 [mcp_servers.console-mcp]
@@ -247,12 +232,7 @@ SQLite resolution prefers explicit `CONSOLE_MCP_SQLITE_<ALIAS>_URL`/`_PATH` or
 configuration. SQLite selection is alias/config based; the public tool schema does not accept an
 arbitrary database file path.
 
-For the local Host App (`D:\PhpstormProjects\www\App`), reconnaissance found PostgreSQL through
-workspace `DATABASE_URL`; the system SQLite resource is the `system` entity manager using the
-`sqlite` DBAL connection, with local override `PLATFORM_SYSTEM_DATABASE` resolving to
-`D:\PhpstormProjects\www\_data\platform_system.sqlite`. The repository default Doctrine path is
-`%kernel.project_dir%/var/platform_system.sqlite`. Do not print raw DSNs or credentials in tool
-responses.
+Do not print raw database connection strings or credentials in tool responses.
 
 ### Mobile build capabilities
 
@@ -303,27 +283,18 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\tool\dev-console.ps1 smoke-publi
 
 ## Cloudflared
 
-Preferred install path:
-
-- `C:\Tools\cloudflared\cloudflared.exe`
-
-Alternatives:
-
-- install `cloudflared.exe` on `PATH`
-- set `CONSOLE_MCP_CLOUDFLARED_BIN` to an absolute path
+On Windows, install `cloudflared.exe` on `PATH` or set
+`CONSOLE_MCP_CLOUDFLARED_BIN` to its absolute path.
 
 Do not use `%TEMP%\cloudflared.exe`.
 The repo does not store cloudflared binaries or tunnel credential JSON.
 
 ## Workspace root
 
-Default workspace root used by the supervisor:
-
-- `D:\PhpstormProjects\www`
-
-Optional override:
-
-- `CONSOLE_MCP_WORKSPACE_ROOT=<absolute workspace path>`
+The workspace root is platform- and installation-specific. Use the bootstrap
+guide for your platform, and set `CONSOLE_MCP_WORKSPACE_ROOT` to an absolute
+workspace path when an explicit override is required. Allowed-path and tool
+authorization checks still apply.
 
 ## Runtime files
 

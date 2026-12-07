@@ -1,16 +1,17 @@
 # Architecture
 
-`console-mcp` is a portable Windows execution membrane for controlled MCP access.
+Console MCP is a cross-platform runtime for controlled workspace access. The
+canonical registry and guarded handlers live in Console; consumer profiles
+and facades project the capabilities admitted to them. Windows desktop
+supervision and Ubuntu service management are platform-specific, not separate
+command definitions.
 
-It is intentionally small:
+The public overview in the [README](../README.md#architecture-at-a-glance)
+describes source ownership. The connection examples below are operator
+configuration examples, not a live inventory or a requirement for building
+the source.
 
-- no model providers
-- no arbitrary write or shell execution tools
-- one controlled patch tool with explicit user approval
-- no arbitrary shell execution tool
-- no remote process-control tool
-
-## Current contour
+## Connection profiles
 
 ### ChatGPT UI path
 
