@@ -23,15 +23,9 @@ This is the portable bootstrap path for `console-mcp` on a new Windows machine.
 
 ## Stable cloudflared locations
 
-Use one of these approaches:
-
-1. `C:\Tools\cloudflared\cloudflared.exe`
-2. `cloudflared.exe` on `PATH`
-3. `CONSOLE_MCP_CLOUDFLARED_BIN=<absolute path to cloudflared.exe>`
-
-Do not rely on `%TEMP%\cloudflared.exe`.
-Do not commit `cloudflared.exe`.
-Do not commit tunnel credential JSON.
+Follow the [Windows binary resolution order](cloudflared-tunnel.md#windows-binary-resolution)
+only if this host will operate the public OAuth tunnel. Keep the binary,
+tunnel configuration, and credentials outside Git.
 
 ## Workspace root
 
