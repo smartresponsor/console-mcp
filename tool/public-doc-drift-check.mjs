@@ -3,16 +3,22 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join, posix, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const documents = ["README.md", "docs/architecture.md"];
+const documents = [
+  "README.md",
+  "docs/architecture.md",
+  "docs/security.md",
+  "docs/bootstrap-windows.md",
+  "ops/ubuntu/runbook/bootstrap.md",
+];
 const withoutFences = (markdown) => markdown.replace(/^[ \t]{0,3}(\x60{3,}|~{3,})[^\n]*\n[\s\S]*?^[ \t]{0,3}\1[ \t]*$/gm, "");
 const headings = (markdown) => new Set(
   [...withoutFences(markdown).matchAll(/^#{1,6}[ \t]+(.+?)[ \t]*#*[ \t]*$/gm)]
     .map((match) => match[1].toLowerCase().replace(/[^\p{L}\p{N} _-]/gu, "").replace(/\s+/g, "-")),
 );
 
-function check({ read, exists, scripts }) {
+function check({ read, exists, scripts, selected = documents }) {
   const problems = [];
-  for (const file of documents) {
+  for (const file of selected) {
     const markdown = read(file);
     const commands = new Set([...markdown.matchAll(/\bnpm run\s+([a-z0-9_:-]+(?:\.[a-z0-9_:-]+)*)/gi)].map((m) => m[1]));
     for (const name of commands) {
@@ -49,7 +55,10 @@ function selfTest() {
     ["README.md", "# Build From Source\nnpm run build\n[architecture](docs/architecture.md)\n"],
     ["docs/architecture.md", "# Architecture\n[build](../README.md#build-from-source)\n"],
   ]);
-  const fixture = { scripts: { build: "tsc" }, read: (file) => files.get(file), exists: (file) => files.has(file) };
+  const fixture = {
+    scripts: { build: "tsc" }, read: (file) => files.get(file), exists: (file) => files.has(file),
+    selected: [...files.keys()],
+  };
   assert.deepEqual(check(fixture), []);
   files.set("README.md", files.get("README.md") + "npm run missing\n[bad](docs/missing.md)\n[out](../outside.md)\n");
   files.set("docs/architecture.md", files.get("docs/architecture.md") + "[bad](../README.md#missing)\n");
@@ -76,5 +85,5 @@ if (problems.length) {
   for (const problem of problems) console.error(problem);
   process.exitCode = 1;
 } else {
-  console.log("PUBLIC_DOC_DRIFT_CHECK_PASS (README, architecture, 4 negative fixtures)");
+  console.log("PUBLIC_DOC_DRIFT_CHECK_PASS (README, architecture, security, bootstrap; 4 negative fixtures)");
 }
