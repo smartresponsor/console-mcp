@@ -1,0 +1,38 @@
+# Repo Facade naming and topology
+
+Status: source and naming inventory for
+[#387 (D7)](https://github.com/smartresponsor/console-mcp/issues/387).
+Source baseline: `2521c2c06e830aa1cb6ede274c401a707aad124a`. This document does not
+rename a service, migrate a route, or approve a deployment.
+
+| Layer | Current contract or observation | Naming rule |
+| --- | --- | --- |
+| Command authority and Git repository | [`smartresponsor/console-mcp`](https://github.com/smartresponsor/console-mcp) owns the registry and primitive handlers. | Keep command implementations and policy in Console MCP. Do not extract a `repo-mcp` repository just to project commands. |
+| Facade source | The [allowlists](../src/engine/repo-facade-tools.ts), [grouped projection](../src/engine/mcp-facades.ts), and [standalone adapter](../src/engine/repo-standalone-runtime.ts) are tracked in Console MCP. | The logical workspace location for Repo projection and packaging is `mcp/facade/repo/` (singular). This is not a request to duplicate source, create a second Git root, or move the working checkout. |
+| Checkout and installed service | A checkout, installed artifact and unit identity are separate records. The historical [NET282 incident](P0-WORKSPACE-ROOT-CANONICALIZATION.md) ran from a detached worktree. Systemd currently reports the legacy `repo-mcp.service` identity; its name does not establish source authority or a sealed artifact. | Preserve installed compatibility names until the mapping, artifact ownership and rollback are reviewed. Do not derive a runtime path from a logical folder name. |
+| Tunnel | `openai-repo-tunnel.service` is a separate transport unit, not a repository consumer. | Keep transport identity and credential custody separate from the command authority. No new aliases or credential sharing here. |
+| Endpoints | The adapter and Console grouped path use `/mcp/repo` with the default main endpoint; dedicated Console OAuth uses `/repo/mcp`. Same suffix does not imply the same listener, authorization or projection. | Treat each route, listener and authentication profile as one compatibility entry. Do not rewrite paths or substitute credentials based on name alone. |
+| Connected client | Repo Facade is the connector-facing name. The connected catalog and read-only smoke test matched the legacy eight; this does not prove which executable or transport is serving the connector. | Use Repo Facade for projection-facing labels. Reserve Repo MCP for an approved orchestration consumer under the [ADR](repo-facade-orchestration-adr.md). |
+
+The [projection matrix](repo-facade-projection-matrix.md) records the exact
+catalog distinctions. The workspace proposal in
+[PR #378](https://github.com/smartresponsor/console-mcp/pull/378) covers the
+broader platform and is not superseded by this focused inventory.
+
+## Compatibility and rollback gate
+
+1. Inventory the deployed service, listener and connector independently. Match
+   an exact built artifact and source revision, not just the checkout or PID.
+   Record restart readiness separately from whether the existing process answers.
+2. Before approving any migration, pin the existing unit, route, effective
+   identity and rollback artifact. A missing or unreadable artifact from one
+   context is not proof of absence in the service namespace, but it is not
+   restart evidence either. Preserve dirty work and the previous service path.
+3. Verify that existing clients can initialize, enumerate the same approved
+   names and schemas, and make a read-only call under their established identity.
+   Only add an alias if its scope is equivalent and independently verified;
+   there is no implicit fallback to owner credentials.
+4. Confirm rollback can restore the exact prior route, artifact and effective
+   permissions. Do not rename or deactivate the old unit until separately
+   approved and accepted. Runtime provenance and retirement are tracked in
+   [#386 (D6)](https://github.com/smartresponsor/console-mcp/issues/386).
