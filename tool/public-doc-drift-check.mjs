@@ -8,6 +8,7 @@ const documents = [
   "docs/architecture.md",
   "docs/security.md",
   "docs/bootstrap-windows.md",
+  "docs/restore-windows.md",
   "ops/ubuntu/runbook/bootstrap.md",
 ];
 const withoutFences = (markdown) => markdown.replace(/^[ \t]{0,3}(\x60{3,}|~{3,})[^\n]*\n[\s\S]*?^[ \t]{0,3}\1[ \t]*$/gm, "");
@@ -85,5 +86,5 @@ if (problems.length) {
   for (const problem of problems) console.error(problem);
   process.exitCode = 1;
 } else {
-  console.log("PUBLIC_DOC_DRIFT_CHECK_PASS (README, architecture, security, bootstrap; 4 negative fixtures)");
+  console.log("PUBLIC_DOC_DRIFT_CHECK_PASS (README, architecture, security, bootstrap, Windows restore; 4 negative fixtures)");
 }

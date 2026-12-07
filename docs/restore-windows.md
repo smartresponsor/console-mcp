@@ -1,142 +1,45 @@
 # Restore on Windows
 
-This is the minimal restore path for a new Windows machine.
+Restore from Git and from the approved configuration for the destination
+machine. Do not copy another host's workspace root, credentials, or startup
+tasks verbatim.
 
-## 1. Install prerequisites
+## Rebuild from a known revision
 
-- Node.js 20+ or current LTS
-- PowerShell 7
-- Git
-- `cloudflared`
+Follow [Windows bootstrap](bootstrap-windows.md#bootstrap-order) for tooling
+and the locked source build. Use the approved Git tag or commit for the
+restore. Record the output of `git rev-parse HEAD` with the recovery notes.
+A successful build does not mean the connector is running.
 
-Prefer a stable `cloudflared` install:
+## Restore only the profiles you need
 
-1. `C:\Tools\cloudflared\cloudflared.exe`
-2. `cloudflared.exe` on `PATH`
-3. `CONSOLE_MCP_CLOUDFLARED_BIN=<absolute path to cloudflared.exe>`
+Use the templates in [`ops/env`](../ops/env) and the
+[Windows bootstrap list of files kept outside Git](bootstrap-windows.md#what-lives-outside-git).
+Recreate machine-local settings and obtain secrets from their approved
+source. Keep credentials, trace logs, and copied profile files out of Git.
 
-Do not use `%TEMP%\cloudflared.exe`.
+- **Local Codex:** follow the [local bearer setup](codex-local-bearer.md).
+  Keep the bearer listener on localhost. Do not forward it through a tunnel.
+- **Public ChatGPT:** follow the [OAuth setup](chatgpt-oauth-auth0.md) and
+  [tunnel guide](cloudflared-tunnel.md) only if this host is approved to serve
+  the public route. Use that deployment's configured issuer and origin, not the
+  credentials or example values of another installation.
 
-## 2. Clone the repo
+## Verify before starting anything
 
-```powershell
-git clone <repo-url> D:\PhpstormProjects\www\console-mcp
-cd D:\PhpstormProjects\www\console-mcp
-```
+From the repository root, run `npm run dev:doctor`. For a host expected to
+run the tunnel, also run `npm run dev:check-cloudflared`. Check that the
+workspace root and enabled profiles are the ones intended for this machine.
 
-## 3. Install and build
+## Activate and verify the intended profile
 
-```powershell
-npm install
-npm run build
-```
+Use the [Windows operations runbook](operations.md) for start order,
+profile-specific smoke checks, and diagnostics. Start only the selected
+profile under the approved operator workflow. For OAuth, verify the local
+profile before validating any approved public route. Public reachability
+does not prove that a particular ChatGPT conversation has the connector.
 
-## 4. Prepare local env templates
-
-Copy the examples from `ops/env/` and fill them locally.
-
-If you want a short bootstrap checklist, use `ops/windows/bootstrap-checklist.md`.
-
-## 5. Configure Auth0
-
-See `docs/chatgpt-oauth-auth0.md` and `ops/auth0/checklist.md`.
-
-## 6. Configure ChatGPT OAuth profile
-
-Use the ChatGPT connector / custom MCP app with:
-
-- public origin: `https://console-mcp.smartresponsor.com`
-- resource metadata URL: `https://console-mcp.smartresponsor.com/.well-known/oauth-protected-resource`
-- issuer: `https://dev-zdyugcgamq4bca8f.us.auth0.com/`
-- audience: `https://console-mcp.smartresponsor.com`
-- scope: `console:read`
-
-## 7. Configure the local Codex bearer profile
-
-Add this to `C:\Users\Admin\.codex\config.toml`:
-
-```toml
-[mcp_servers.console-mcp]
-url = "http://127.0.0.1:3334/mcp"
-bearer_token_env_var = "CONSOLE_MCP_BEARER_TOKEN"
-```
-
-Set `CONSOLE_MCP_BEARER_TOKEN` in the shell before using the local bearer profile.
-
-Default workspace root:
-
-- `D:\PhpstormProjects\www`
-
-Optional override:
-
-- `CONSOLE_MCP_WORKSPACE_ROOT=<absolute workspace path>`
-
-## 8. Configure Cloudflare Tunnel
-
-See `docs/cloudflared-tunnel.md` and `ops/cloudflared/console-mcp.example.yml`.
-Tunnel credentials stay under `C:\Users\<USER>\.cloudflared\`.
-
-## 9. Start services
-
-```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\tool\dev-console.ps1 start-chatgpt-oauth
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\tool\dev-console.ps1 start-codex-bearer
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\tool\dev-console.ps1 start-tunnel
-```
-
-If you want the local stack to come up automatically when you log in, install the startup task:
-
-```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\tool\dev-console.ps1 install-startup-task
-```
-
-If you want Start Menu shortcuts for common actions, generate them after the repo is restored:
-
-```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\tool\dev-console.ps1 create-shortcuts
-```
-
-Before or after starting services, run:
-
-```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\tool\dev-console.ps1 doctor
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\tool\dev-console.ps1 check-cloudflared
-```
-
-## 10. Smoke-test
-
-```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\tool\dev-console.ps1 smoke-local-chatgpt
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\tool\dev-console.ps1 smoke-local-codex
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\tool\dev-console.ps1 smoke-public
-```
-
-## 11. Restore signals
-
-If `smoke-public` fails:
-
-- check `var/log/cloudflared-console-mcp.log`
-- check `var/log/console-mcp-chatgpt-oauth.log`
-- inspect `var/transcript/http-trace.ndjson`
-- inspect `var/transcript/oauth-debug.ndjson`
-- run `doctor-json`
-
-## 12. Remove local automation
-
-To remove the startup task:
-
-```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\tool\dev-console.ps1 uninstall-startup-task
-```
-
-To remove the shortcuts:
-
-```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\tool\dev-console.ps1 remove-shortcuts
-```
-
-## 13. Recreate on another machine
-
-Copy only the repo and the documented user-level configs. Do not copy secrets into Git.
-
-See also `docs/bootstrap-windows.md`.
+Do not install a logon task or recreate shortcuts as part of a source-only
+restore. If persistent startup is explicitly needed, use the
+[Startup task](operations.md#startup-task) instructions and verify the task
+points to this checkout. The same section explains how to remove it.
