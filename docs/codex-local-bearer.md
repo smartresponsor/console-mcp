@@ -11,7 +11,7 @@ This is the local-only Codex profile for `console-mcp`.
 
 ## Codex config
 
-Add this to `C:\Users\Admin\.codex\config.toml`:
+Add this to `%USERPROFILE%\.codex\config.toml` (or the configured Codex home):
 
 ```toml
 [mcp_servers.console-mcp]
@@ -21,23 +21,24 @@ bearer_token_env_var = "CONSOLE_MCP_BEARER_TOKEN"
 
 ## Environment
 
-Use a long random token and keep it in the shell, not in Git:
-
-```powershell
-$env:CONSOLE_MCP_BEARER_TOKEN = "replace-with-a-long-random-token"
-```
+Load the approved runtime token into the environment that launches Codex.
+A newly generated token will not authenticate unless the runtime is
+configured to use it. Keep the actual value out of Git and diagnostic output.
 
 ## Start
 
-```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\tool\dev-console.ps1 start-codex-bearer
-```
+The bearer endpoint is part of the unified Windows runtime. If it is not
+running, follow the [supervised start procedure](operations.md#start-order)
+rather than launching a separate bearer process. Do not start a tunnel for
+this profile.
 
 ## Smoke
 
 ```powershell
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\tool\dev-console.ps1 smoke-local-codex
 ```
+
+A skipped authenticated probe does not verify bearer access.
 
 ## Security
 

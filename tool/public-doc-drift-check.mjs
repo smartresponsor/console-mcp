@@ -9,6 +9,9 @@ const documents = [
   "docs/security.md",
   "docs/bootstrap-windows.md",
   "docs/restore-windows.md",
+  "docs/operations.md",
+  "docs/codex-local-bearer.md",
+  "ops/windows/bootstrap-checklist.md",
   "ops/ubuntu/runbook/bootstrap.md",
 ];
 const withoutFences = (markdown) => markdown.replace(/^[ \t]{0,3}(\x60{3,}|~{3,})[^\n]*\n[\s\S]*?^[ \t]{0,3}\1[ \t]*$/gm, "");
@@ -17,7 +20,12 @@ const headings = (markdown) => new Set(
     .map((match) => match[1].toLowerCase().replace(/[^\p{L}\p{N} _-]/gu, "").replace(/\s+/g, "-")),
 );
 
-function check({ read, exists, scripts, selected = documents }) {
+function devConsoleCommands(source) {
+  const block = source.match(/\[ValidateSet\(([^\r]*?)\)\][ \t]*\n[ \t]*\[string\]\$Command\b/)?.[1] ?? "";
+  return new Set([...block.matchAll(/^[ \t]*'([a-z0-9-]+)'[ \t]*,?[ \t]*$/gim)].map((match) => match[1].toLowerCase()));
+}
+
+function check({ read, exists, scripts, powershellCommands, selected = documents }) {
   const problems = [];
   for (const file of selected) {
     const markdown = read(file);
@@ -26,6 +34,10 @@ function check({ read, exists, scripts, selected = documents }) {
       if (!Object.hasOwn(scripts, name) || typeof scripts[name] !== "string") {
         problems.push(file + ": missing npm script " + name);
       }
+    }
+    const psExamples = new Set([...markdown.matchAll(/(?:^|[ \t])-File[ \t]+(?:\.[\\/])?tool[\\/]dev-console\.ps1[ \t]+([a-z0-9-]+)/gi)].map((match) => match[1].toLowerCase()));
+    for (const command of psExamples) {
+      if (!powershellCommands.has(command)) problems.push(file + ": unknown dev-console command " + command);
     }
     for (const [, href] of withoutFences(markdown).matchAll(/\]\(([^)\s]+)\)/g)) {
       if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(href)) continue;
@@ -57,14 +69,17 @@ function selfTest() {
     ["docs/architecture.md", "# Architecture\n[build](../README.md#build-from-source)\n"],
   ]);
   const fixture = {
+    powershellCommands: devConsoleCommands("[ValidateSet(\n  'status'\n  # 'retired',\n)]\n[string]$Command = 'status'"),
     scripts: { build: "tsc" }, read: (file) => files.get(file), exists: (file) => files.has(file),
     selected: [...files.keys()],
   };
+  files.set("README.md", files.get("README.md") + "pwsh -File .\\tool\\dev-console.ps1 status\n");
   assert.deepEqual(check(fixture), []);
-  files.set("README.md", files.get("README.md") + "npm run missing\n[bad](docs/missing.md)\n[out](../outside.md)\n");
+  files.set("README.md", files.get("README.md") + "npm run missing\npwsh -File ./tool/dev-console.ps1 retired\n[bad](docs/missing.md)\n[out](../outside.md)\n");
   files.set("docs/architecture.md", files.get("docs/architecture.md") + "[bad](../README.md#missing)\n");
   assert.deepEqual(check(fixture), [
     "README.md: missing npm script missing",
+    "README.md: unknown dev-console command retired",
     "README.md: missing link target docs/missing.md",
     "README.md: link leaves the repository ../outside.md",
     "docs/architecture.md: missing Markdown heading ../README.md#missing",
@@ -81,10 +96,13 @@ function localPath(file) {
   return within === ".." || within.startsWith(".." + sep) || isAbsolute(within) ? null : target;
 }
 const read = (file) => readFileSync(localPath(file), "utf8").replace(/\r\n/g, "\n");
-const problems = check({ read, exists: (file) => localPath(file) !== null, scripts: JSON.parse(read("package.json")).scripts });
+const powershellCommands = devConsoleCommands(read("tool/dev-console.ps1"));
+assert.ok(powershellCommands.size > 0, "Cannot read the dev-console PowerShell command list");
+const problems = check({ read, exists: (file) => localPath(file) !== null,
+  scripts: JSON.parse(read("package.json")).scripts, powershellCommands });
 if (problems.length) {
   for (const problem of problems) console.error(problem);
   process.exitCode = 1;
 } else {
-  console.log("PUBLIC_DOC_DRIFT_CHECK_PASS (README, architecture, security, bootstrap, Windows restore; 4 negative fixtures)");
+  console.log("PUBLIC_DOC_DRIFT_CHECK_PASS (links, npm scripts, Windows operator examples; 5 negative fixtures)");
 }
