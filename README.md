@@ -64,9 +64,6 @@ Package shortcuts:
 
 ```powershell
 npm run dev:status
-npm run dev:chatgpt
-npm run dev:codex
-npm run dev:restart-all
 npm run smoke:public
 npm run smoke:local-chatgpt
 npm run smoke:local-codex
