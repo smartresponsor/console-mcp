@@ -17,12 +17,9 @@ the source.
 
 - Auth mode: `oauth`
 - Local bind: `127.0.0.1:3333`
-- Public origin: `https://console-mcp.smartresponsor.com`
-- Public MCP endpoint: `https://console-mcp.smartresponsor.com/mcp`
-- OAuth issuer: `https://dev-zdyugcgamq4bca8f.us.auth0.com/`
-- Audience / resource: `https://console-mcp.smartresponsor.com`
-- Scope: `console:read`
-- Exposure: Cloudflare Tunnel
+- Public route: approved hostname and deployment-specific issuer/audience.
+- Scope: read-only by default; follow the [OAuth profile guide](chatgpt-oauth-auth0.md)
+  for scope and the [tunnel guide](cloudflared-tunnel.md) for exposure.
 
 ### Codex CLI path
 
@@ -33,12 +30,9 @@ the source.
 
 ## Port authority
 
-- `3333` is the legal ChatGPT OAuth port.
-- `3333` is the only port allowed behind the public Cloudflare Tunnel for `console-mcp.smartresponsor.com`.
-- `3334` is a legal local Codex bearer port, not a drift port.
-- `3334` must stay localhost-only and must never be used for ChatGPT connector, public tunnel, public smoke, or ChatGPT OAuth debugging.
-- When diagnosing ChatGPT connector behavior, use the `3333` OAuth/public path only.
-- When diagnosing Codex CLI behavior, use the `3334` bearer path only.
+The [port contract](runtime-port-authority.md) distinguishes source defaults
+from active listeners. Only the OAuth listener on `3333` is a public tunnel
+upstream. The bearer listener on `3334` remains local.
 
 ## What is in Git
 
@@ -52,12 +46,9 @@ the source.
 
 ## What stays outside Git
 
-- `C:\Users\Admin\.codex\config.toml`
-- `C:\Users\Admin\.codex\auth.json`
-- `C:\Users\Admin\.cloudflared\console-mcp.yml`
-- `C:\Users\Admin\.cloudflared\<TUNNEL_ID>.json`
-- `C:\Tools\cloudflared\cloudflared.exe`
-- bearer tokens, OAuth access tokens, client secrets, refresh tokens, codes
+Keep credentials, operator configuration, and runtime observations outside
+the checkout. See the [security guide](security.md#local-files-outside-git)
+and the platform bootstrap guides.
 
 ## Runtime flow
 
@@ -65,15 +56,27 @@ the source.
 2. The public endpoint is protected by OAuth resource metadata and JWT validation.
 3. Cloudflare Tunnel forwards the public hostname to the local ChatGPT OAuth server on port 3333.
 4. Codex CLI connects locally to the bearer server on port 3334.
-5. Both servers expose the same mostly read-only tool surface, plus `write.repo.patch.apply` for controlled diffs.
+5. The selected route and profile determine the admitted tool catalog. A
+   successful connection does not make catalogs or credentials interchangeable.
+
+## Facade evidence
+
+- [Projection matrix](repo-facade-projection-matrix.md): route, authentication,
+  and source-backed catalog distinctions.
+- [Naming and topology](repo-facade-topology.md): what each layer owns and
+  what still needs live verification.
+- [Rollback regression](repo-facade-rollback-regression.md): isolated restore
+  proof, not approval to replace a deployed service.
 
 ## Logs and traces
 
 - `var/run/` contains pid files.
 - `var/log/` contains supervisor logs.
-- `var/transcript/http-trace.ndjson` contains sanitized HTTP traces.
-- `var/transcript/oauth-debug.ndjson` contains sanitized OAuth verification traces.
+- `var/transcript/http-trace.ndjson` contains HTTP traces; treat raw output as sensitive.
+- `var/transcript/oauth-debug.ndjson` contains OAuth verification traces; review before sharing.
 
 ## Restore boundary
 
-The repo is the portable part. User-level files and tunnel credentials are not committed and must be recreated or copied into the Windows profile on restore.
+Restore source from Git and recreate the approved machine-local configuration.
+See [Windows restore](restore-windows.md) or the
+[Ubuntu bootstrap](../ops/ubuntu/runbook/bootstrap.md).

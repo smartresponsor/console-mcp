@@ -93,6 +93,33 @@ Status reports:
 - tunnel check
 - public smoke summary
 
+## Watchdog diagnostics and alerts
+
+See [operational health](operational-health.md) for verdicts and what each
+probe proves across Windows and Ubuntu.
+
+For an operator checking the Windows stack without a desktop session:
+
+```powershell
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\tool\dev-console.ps1 watchdog-loop-status
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\tool\dev-console.ps1 runtime-environment-status
+```
+
+Treat `BROWSER_HEALTHY_REMOTE_ONLY` as evidence for CDP and the configured
+target, not proof of a visible window. A heal tick can report
+`DEGRADED_BROWSER_RECOVERY_UNAVAILABLE` when server checks pass but visible
+recovery is blocked by the session boundary. Preserve that distinction when
+reporting status; do not start another browser from SSH to clear it.
+
+The alert transport uses `CONSOLE_MCP_ALERT_WEBHOOK_URL`, or both
+`CONSOLE_MCP_TELEGRAM_BOT_TOKEN` and `CONSOLE_MCP_TELEGRAM_CHAT_ID`. Keep
+the configured values out of Git and shared diagnostics. A manual test
+sends a real notification, so confirm the destination and approval first:
+
+```powershell
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\tool\dev-console.ps1 test-alert
+```
+
 ## Smoke checks
 
 Local ChatGPT OAuth:

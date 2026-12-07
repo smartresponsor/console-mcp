@@ -51,105 +51,22 @@ the [Ubuntu bootstrap](ops/ubuntu/runbook/bootstrap.md). See
 
 ## Windows operations
 
-```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\tool\dev-console.ps1 status
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\tool\dev-console.ps1 start-server
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\tool\dev-console.ps1 stop-server
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\tool\dev-console.ps1 smoke-local-chatgpt
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\tool\dev-console.ps1 smoke-local-codex
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\tool\dev-console.ps1 smoke-public
-```
-
-Package shortcuts:
-
-```powershell
-npm run dev:status
-npm run smoke:public
-npm run smoke:local-chatgpt
-npm run smoke:local-codex
-npm run dev:task-install
-npm run dev:task-uninstall
-npm run dev:task-show
-npm run dev:shortcuts-create
-npm run dev:shortcuts-remove
-npm run dev:doctor
-npm run dev:doctor-json
-npm run dev:check-prereq
-npm run dev:check-config
-npm run dev:check-cloudflared
-```
+Use `npm run dev:status` to inspect the local stack. For authorized starts,
+restarts, and smoke checks, use the [Windows operations runbook](docs/operations.md).
+It distinguishes a local bearer check, local OAuth reachability, and the
+public route.
 
 ## Windows automation
 
-- Use `install-startup-task` to register a per-user Task Scheduler entry that runs `restart-all` at logon.
-- Use `create-shortcuts` to generate Start Menu shortcuts for ChatGPT OAuth operations.
-- Use `show-startup-task` to inspect the current scheduler entry.
-- Use `tail-http-trace`, `tail-oauth-debug`, `tail-server-log`, and `tail-tunnel-log` to inspect sanitized traces and logs.
-- Use `doctor`, `doctor-json`, `check-prereq`, `check-config`, and `check-cloudflared` for bootstrap diagnostics.
+The optional [logon task](docs/operations.md#startup-task) runs the watchdog
+loop from the registered checkout. Do not install it for a source-only build.
 
 ## Watchdog alerting (SSH-friendly, no Cloudflare/RDP required)
 
-`watchdog-heal` and the `restart-*` preflight now push a notification when something actually
-needs attention, instead of only being visible via `status`/`doctor-json`. This is plain outbound
-HTTPS (same path already used for AWS Secrets Manager calls), so it works from a pure SSH session
-with no desktop, no RDP, and no tunnel.
-
-Configure one of:
-
-```powershell
-$env:CONSOLE_MCP_ALERT_WEBHOOK_URL = "https://hooks.slack.com/services/..."   # or any Discord/generic webhook accepting {"text": "..."}
-# or
-$env:CONSOLE_MCP_TELEGRAM_BOT_TOKEN = "..."
-$env:CONSOLE_MCP_TELEGRAM_CHAT_ID   = "..."
-```
-
-Then verify delivery:
-
-```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\tool\dev-console.ps1 test-alert
-```
-
-Alerts fire on `WATCHDOG_PREFLIGHT_RED` and on `watchdog-heal` `FAILED*` statuses, and are
-de-duplicated to at most one notification per 30 minutes per status (state kept in
-`var/run/console-mcp-last-alert.json`). Note this does not remove the underlying need for an
-interactive desktop session for the ChatGPT browser-automation profile (see docs/architecture.md) —
-it only tells you, over SSH, exactly when that need has become real.
-
-`Invoke-BrowserEnsureVisible` (`tool/dev-console.d/21-browser-recovery.ps1`) still throws
-whenever the browser stack is actually unhealthy, including the classic "blocked by desktop
-boundary, and CDP/ChatGPT-target checks are also failing" case. But when the process is running
-outside the interactive console session (SSH, autologin-without-interactive-login, a service, or a
-Scheduled Task set to "run whether user is logged on or not") **and** CDP on `9223` is reachable
-**and** at least one ChatGPT target is already open, it now returns successfully with
-`status = 'BROWSER_HEALTHY_REMOTE_ONLY'` (`ok = $true`, `recovery_action =
-'NONE_REMOTE_ONLY_VERIFIED'`, and a `warning` field explaining that only the visible-window check
-was skipped) instead of throwing. This does not launch or touch any browser window — it is a
-read-only relaxation of the failure path for a stack that is demonstrably already working remotely.
-
-Also note: `restart-codex-bearer*` (any mode) no longer requires the desktop/browser preflight at
-all — only the `chatgpt-oauth` profile and `restart-all*` do, since only that profile touches Edge/CDP.
-
-`Invoke-WatchdogHeal` (the function behind the resident `watchdog-loop-run` tick) splits its overall
-result into two halves: **server recovery** (chatgpt-oauth, codex-bearer, tunnel, public smoke,
-mobile-edge — all SSH-safe and required) and **browser-visible recovery** (best-effort, needs the
-interactive desktop session). If server recovery is fully healthy but browser-visible recovery could
-only fail because this process is outside the interactive console session (the same desktop-boundary
-check `Invoke-BrowserEnsureVisible` uses, independent of whether it also happened to qualify for
-`BROWSER_HEALTHY_REMOTE_ONLY` above), the tick now reports `status =
-'DEGRADED_BROWSER_RECOVERY_UNAVAILABLE'` with `ok = $true` instead of `'FAILED'`. This keeps SSH/
-session-0 deployments out of the alerting path (`Invoke-WatchdogAlertIfNeeded` only fires when
-`ok = $false`) as long as MCP, the tunnel, and the API are actually healthy; a real browser/CDP problem
-unrelated to the desktop boundary still degrades to one of the `FAILED*` statuses as before.
-
-The watchdog also records a bounded runtime-environment sample every 60 seconds to
-`var/log/runtime-environment.ndjson` and keeps the latest sample in
-`var/run/runtime-environment-last.json`. Each sample correlates DNS, Windows connectivity/captive-
-portal evidence, direct ChatGPT reachability, active network interfaces and WLAN state, recent
-sleep/resume events, Console MCP process uptime, engine task-bank state, and ownership of the
-reserved browser DevTools ports. Port `9223` is the required primary CDP listener and must belong to
-the managed browser profile; `9222` is a reserved standby/compatibility port and may be unbound, but
-any foreign listener on either reserved port is classified explicitly. Run
-`dev-console.ps1 runtime-environment-status` for an immediate sample.
+See [watchdog diagnostics and alerts](docs/operations.md#watchdog-diagnostics-and-alerts)
+for checking the runtime over SSH. Remote health does not prove the visible
+browser session is healthy, and a test alert sends a real notification to
+the configured destination.
 
 ## Codex CLI profile
 
@@ -176,7 +93,7 @@ bearer_token_env_var = "CONSOLE_MCP_BEARER_TOKEN"
 ## Security notes
 
 - Never commit secrets, tokens, client secrets, OAuth codes, refresh tokens, or raw `Authorization` headers.
-- Runtime traces are sanitized and written to `var/transcript/`.
+- Runtime traces are written to `var/transcript/`; review them for sensitive data before sharing.
 - Local logs are written to `var/log/`.
 - PIDs live under `var/run/`.
 - User and system config files stay outside Git.
@@ -185,13 +102,17 @@ bearer_token_env_var = "CONSOLE_MCP_BEARER_TOKEN"
 
 ## Available tools
 
-The active public capability surface is prefix-free. Canonical names begin with the visible risk token, `read_` or `write`; the provider identity stays in the MCP server name `console-mcp`.
+Canonical names begin with the visible risk token, `read_` or `write`;
+the provider identity stays in the MCP server name `console-mcp`. The
+examples below describe registered tools, not a promise that every profile
+exposes them. The chosen route and its admission rules determine the actual
+catalog; see the [Repo Facade matrix](docs/repo-facade-projection-matrix.md).
 
 The runtime catalog is generated in `src/tool/catalog.ts`. Policy fragments under `policy/console-tool-catalog-*.json` are the primary declaration source for canonical names, risk, and fragment ownership. `policy/console-tool-admission-overrides.json` contains only semantic deviations from the default admission profile; `policy/console-tool-admission.json` is a deterministic generated projection of those two sources.
 
 Use `npm run admission:check` to prove the committed admission manifest matches its projection, and `npm run admission:generate` only when the primary catalog declarations or semantic overrides intentionally change. Cross-fragment canonical ownership is forbidden; one canonical capability has exactly one owning fragment.
 
-`npm run test` runs `tool/validate-console-tool-catalog.mjs`, which derives actual registrations from the TypeScript AST rather than arbitrary name literals. It resolves the current parameterized and loop-based registration forms, fails closed on unknown dynamic shapes, checks that every policy canonical name is registered, checks that every registered canonical name exists in policy, and preserves the write-alias mutation-registration gate.
+`npm run schema:validate` runs `tool/validate-console-tool-catalog.mjs`, which derives actual registrations from the TypeScript AST rather than arbitrary name literals. It resolves the current parameterized and loop-based registration forms, fails closed on unknown dynamic shapes, checks that every policy canonical name is registered, checks that every registered canonical name exists in policy, and preserves the write-alias mutation-registration gate.
 
 - `read_.system.console.describe`
 - `read_.system.console.health`
@@ -208,7 +129,6 @@ Use `npm run admission:check` to prove the committed admission manifest matches 
 - `write.package.xcode.build`
 - `write.package.xcode.test`
 - `write.package.xcodegen.generate`
-- `console.run_check`
 - `write.repo.patch.apply`
 - `write.repo.documentating.site.build`
 - `write.repo.documentating.site.publish`
@@ -247,24 +167,23 @@ The generic PowerShell runner remains intentionally restricted to repository `to
 
 ## Controlled write workflow
 
-Mutation tools are guarded and allowlisted. `write.repo.patch.apply` and `write.repo.patch.apply` accept a unified diff, enforce workspace-root and path safety checks, and reject unbounded command passthrough.
+An authenticated connection, an admitted mutation tool, workspace access,
+and approval for the concrete operation are separate checks. Use
+`console:read` for a read-only OAuth profile; add `console:write` only for
+an approved write-enabled profile. An advertised scope is not itself a
+grant. See [workspace and operation boundaries](docs/security.md#workspace-and-operation-boundaries).
 
-In OAuth mode, the connector advertises `console:read` for read-only tools and `console:write` for mutation tools.
-The first OAuth challenge now asks for both scopes so ChatGPT can see write tools in the same session.
+1. Inspect the intended workspace and agree on the exact patch.
+2. After explicit approval, call `write.repo.patch.apply` with the unified
+   diff, `expectedChangedFiles`, and `dryRun=true`.
+3. Apply the same patch only if the dry run reports `ok=true` and
+   `applicable=true`. Verify the resulting diff and run the applicable tests.
+   Cache clearing is a separate mutation, not a read-only check.
 
-Recommended workflow:
-
-1. AI analyzes the issue using the read-only tools.
-2. AI proposes the exact fix in chat.
-3. User explicitly approves the fix.
-4. AI calls `write.repo.patch.apply` with `dryRun=true` and the unified diff.
-5. If the dry run is applicable, AI calls `write.repo.patch.apply` again with `dryRun=false`.
-6. AI runs `console.run_check` with safe checks such as cache clear, `git diff --stat`, or test commands already allowed in policy.
-
-For RC repair, actual apply remains blocked unless `repairApplyApproved=true` is explicitly provided. Commit, push, and PR policies remain disabled unless explicitly enabled.
-
-`write.repo.patch.apply` refuses absolute paths, traversal, binary patches, deletes in the MVP implementation, and changes outside the selected workspace.
-If you change API scopes in Auth0, revoke the user's authorized application or refresh token and reconnect so ChatGPT receives a fresh grant.
+Keep the patch confined to the selected workspace. RC repair, commit, push,
+and PR operations have their own policy and approval checks; patch approval
+does not imply approval for those operations. See the
+[operations runbook](docs/operations.md#controlled-write-workflow).
 
 ## Smoke checks
 
