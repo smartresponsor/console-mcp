@@ -23,46 +23,34 @@ This is the portable bootstrap path for `console-mcp` on a new Windows machine.
 
 ## Stable cloudflared locations
 
-Use one of these approaches:
-
-1. `C:\Tools\cloudflared\cloudflared.exe`
-2. `cloudflared.exe` on `PATH`
-3. `CONSOLE_MCP_CLOUDFLARED_BIN=<absolute path to cloudflared.exe>`
-
-Do not rely on `%TEMP%\cloudflared.exe`.
-Do not commit `cloudflared.exe`.
-Do not commit tunnel credential JSON.
+Follow the [Windows binary resolution order](cloudflared-tunnel.md#windows-binary-resolution)
+only if this host will operate the public OAuth tunnel. Keep the binary,
+tunnel configuration, and credentials outside Git.
 
 ## Workspace root
 
-Default workspace root used by the supervisor:
-
-- `D:\PhpstormProjects\www`
-
-Optional override:
-
-- `CONSOLE_MCP_WORKSPACE_ROOT=<absolute workspace path>`
+Use an absolute directory selected for the approved projects on this machine.
+Set `CONSOLE_MCP_WORKSPACE_ROOT` when an explicit override is required. Do
+not copy a workspace root from another host.
 
 ## Bootstrap order
 
-1. Install Node.js, PowerShell 7, Git, and cloudflared.
-2. Clone the repo.
-3. Run `npm install`.
-4. Run `npm run build`.
-5. Set up Auth0 for the ChatGPT OAuth profile.
-6. Set up the local Codex bearer profile.
-7. Place tunnel config under `C:\Users\<USER>\.cloudflared\`.
-8. Run the supervisor doctor.
-9. Start the local stack.
-10. Run local and public smoke checks.
+1. Install Git, Node.js 22 (the parity CI major), npm, and PowerShell 7. Install
+   cloudflared only when setting up the approved public OAuth profile.
+2. Clone the repo. From its root, run `npm ci --ignore-scripts`,
+   `npm run typecheck`, and `npm run build`. These do not start a service.
+3. Follow the [OAuth](chatgpt-oauth-auth0.md) or [local bearer](codex-local-bearer.md)
+   guide for the intended profile. Keep bearer on localhost; only OAuth is
+   eligible for the public route.
+4. Run the diagnostics below. Install startup tasks, start services, or run
+   public smoke checks only as part of an approved operator workflow.
 
 ## Helpful commands
 
 ```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\tool\dev-console.ps1 doctor
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\tool\dev-console.ps1 check-cloudflared
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\tool\dev-console.ps1 status
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\tool\dev-console.ps1 smoke-public
+npm run dev:doctor
+npm run dev:check-cloudflared
+npm run dev:status
 ```
 
 ## Recovery

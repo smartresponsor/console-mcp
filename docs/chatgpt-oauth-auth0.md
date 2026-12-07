@@ -1,58 +1,44 @@
 # ChatGPT OAuth + Auth0
 
-This repository uses Auth0 as the OAuth / OIDC issuer for the ChatGPT UI connector.
+The public ChatGPT profile uses the approved deployment's Auth0/OIDC issuer.
+This guide describes repository configuration, not a grant to provision a
+new public endpoint or change an existing tenant.
 
-## Safe documented values
+## Profile values
 
-- Public origin: `https://console-mcp.smartresponsor.com`
-- MCP endpoint: `https://console-mcp.smartresponsor.com/mcp`
-- Auth0 issuer: `https://dev-zdyugcgamq4bca8f.us.auth0.com/`
-- Audience / resource: `https://console-mcp.smartresponsor.com`
-- Read scope: `console:read`
-- Write scope: `console:write`
-- Recommended base scopes: `openid profile email offline_access`
-- Recommended default scopes to request: `console:read console:write`
+- **Public origin:** the approved HTTPS origin for this deployment.
+- **MCP endpoint:** the public origin plus `/mcp`.
+- **Issuer:** the approved Auth0 issuer URL, with one trailing slash.
+- **Audience:** the configured resource identifier for this deployment.
+- **Read access:** request `console:read` for a read-only connector.
+- **Write access:** request `console:write` only for an approved write-enabled
+  profile and only when the task needs it. Tool admission, workspace scope,
+  and operation approval still apply. See [Security](security.md).
 
-## Auth0 dashboard setup
+Use the callback URL presented for the specific connector. Match the
+issuer, audience, and scope to that connector's profile instead of copying
+values from another environment. See the [Auth0 checklist](../ops/auth0/checklist.md)
+for the repository's existing deployment.
 
-Create:
+## Verify in order
 
-- API name: `console-mcp`
-- API identifier / audience: `https://console-mcp.smartresponsor.com`
-- Scope: `console:read`
-- Scope: `console:write`
-
-Create an application:
-
-- Recommended type: `Single Page Application`
-- Why: ChatGPT UI uses a public OAuth client pattern with PKCE
-
-Configure the app with the callback URL that the ChatGPT UI connector provides.
-If the UI asks for web origins or logout URLs, use the same ChatGPT UI origin it gives you.
-
-## What the server expects
-
-- issuer must end with exactly one trailing slash
-- audience must equal `https://console-mcp.smartresponsor.com`
-- token scopes must include `console:read` for read-only access
-- token scopes should include `console:write` to surface and use canonical write tools such as `write.repo.patch.apply`
-
-## Metadata endpoint
-
-`GET https://console-mcp.smartresponsor.com/.well-known/oauth-protected-resource`
-
-The endpoint is public and returns:
-
-- `resource`
-- `authorization_servers`
-- `scopes_supported`
-- `bearer_methods_supported`
+1. Validate the local OAuth listener. If the public route is in scope,
+   follow the [tunnel guide](cloudflared-tunnel.md).
+2. Check the protected-resource metadata at the public origin plus
+   `/.well-known/oauth-protected-resource`. It should advertise the intended
+   resource, authorization server, and supported scopes.
+3. Confirm the connector in the intended conversation can call the
+   expected read tools. The [Windows operations runbook](operations.md#chatgpt-session-availability-check)
+   explains how to separate reachability from connector availability.
 
 ## Troubleshooting
 
-- If ChatGPT shows missing permissions, reconnect the connector and approve the requested scope again.
-- If the connector still says permissions were not fully granted, confirm the Auth0 API exposes both `console:read` and `console:write` and that the app grants both.
-- If you changed API permissions after a previous login, revoke the user's authorized application in Auth0 so the next reconnect is forced to mint a fresh grant. Auth0 documents this under `User Management > Users > Authorized Applications`.
-- If the connector still reuses an old grant, revoke the refresh token or the underlying grant in Auth0, then reconnect the connector in ChatGPT and open a new chat.
-- If issuer validation fails, verify the Auth0 issuer trailing slash and the JWKS URL.
-- If the connector cannot find the metadata endpoint, confirm the tunnel is up and public DNS resolves.
+- If the route is not reachable, check the tunnel and approved hostname
+  before changing OAuth grants.
+- If the token is rejected, compare the issuer, audience, and requested
+  scope with the profile. Never paste a token, code, or raw header into a
+  report.
+- If read tools work but a write tool is absent, confirm that the intended
+  route and catalog admit that tool. Do not request broader scope just to
+  clear a generic error. Re-consent or revocation requires the operator's
+  approval because it can disrupt working sessions.
