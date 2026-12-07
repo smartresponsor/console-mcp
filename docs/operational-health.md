@@ -47,6 +47,18 @@ Consecutive attempts with the same key are suppressed for 30 minutes; a
 different verdict can alert sooner, and a healthy verdict clears this state.
 A contention or persistence failure does not authorize a notification retry loop.
 
+## Isolated verification
+
+Use the [PowerShell regression](../tool/system-ready-browser-visible-regression.ps1)
+to exercise the shipped observer and alert consumer with mocked dependencies:
+
+```powershell
+pwsh -NoProfile -File tool/system-ready-browser-visible-regression.ps1
+```
+
+The fixture does not contact a connector, send a real notification, or start
+a browser. Its result does not qualify the active service or tunnel.
+
 Production verification still needs the intended profiles, a permitted
 authenticated read, and separate recovery-eligibility evidence. For #347,
 keep the behavioral acceptance scenarios separate: transport up with
