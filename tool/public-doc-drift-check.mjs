@@ -10,6 +10,7 @@ const documents = [
   "docs/bootstrap-windows.md",
   "docs/restore-windows.md",
   "docs/operations.md",
+  "docs/operational-health.md",
   "docs/codex-local-bearer.md",
   "docs/chatgpt-oauth-auth0.md",
   "docs/cloudflared-tunnel.md",
