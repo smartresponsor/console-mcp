@@ -1,4 +1,15 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { loadConsolePolicy } from "../dist/Policy/ConsolePolicy.js";
+import { CanonicalToolRegistry, createConsumerFilteredServer } from "../dist/engine/canonical-tool-registry.js";
+import { createRepoCanonicalRegistrar } from "../dist/engine/repo-canonical-registrar.js";
+import { registerGitInspectionTools } from "../dist/tool/git-inspection.js";
+import { registerGitWorktreeTools } from "../dist/tool/git-worktree.js";
 import {
   REPO_FACADE_TOOL_NAMES, OWNER_REPO_FACADE_TOOL_NAMES,
   repoFacadeToolNames, ownerRepoFacadeToolNames, excludeOwnerRepositoryTools,
@@ -58,3 +69,48 @@ assert.ok(owner.has("write.repo.git.push.current.set.upstream"));
 assert.equal(legacy.has("write.repo.git.push.current.set.upstream"), false);
 assert.ok(legacy.has("write.repo.git.push.current.branch"));
 console.log("ENG16_M5_ROUTE_PROJECTION_DELTA_PASS");
+
+/* Compare real SDK tools/list schemas without binding a socket or executing a tool. */
+const consoleEntry = readFileSync(new URL("../src/index.ts", import.meta.url), "utf8");
+assert.match(consoleEntry, /registerGitInspectionTools\(mcpServer, policySnapshot, authConfig\);/);
+assert.match(consoleEntry, /registerGitWorktreeTools\(mcpServer, policySnapshot, authConfig\);/);
+const policy = await loadConsolePolicy(fileURLToPath(new URL("../", import.meta.url)));
+const auth = { mode: "bearer", bearerTokens: ["fixture-only-not-a-deployed-credential"] };
+const registerConsoleGit = (sink) => {
+  registerGitInspectionTools(sink, policy, auth);
+  registerGitWorktreeTools(sink, policy, auth);
+};
+const consoleGitRegistry = CanonicalToolRegistry.build(registerConsoleGit);
+const expectedProjection = consoleGitRegistry.forConsumerIncluding("chatgpt", legacy);
+const facade = createRepoCanonicalRegistrar(policy, auth);
+assert.equal(facade.projection.schemaFingerprint, expectedProjection.schemaFingerprint);
+assert.deepEqual([...facade.projection.toolNames].sort(), [...legacy].sort());
+for (const name of legacy) {
+  const lookup = (r) => r.descriptors.find((tool) => tool.name === name);
+  const expected = lookup(consoleGitRegistry);
+  assert.ok(expected?.consumers.chatgpt, name);
+  assert.deepEqual(lookup(facade.registry), expected, `schema or admission drift: ${name}`);
+}
+
+async function listFixtureTools(register, projection) {
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const server = new McpServer({ name: "repo-schema-parity-fixture", version: "0.1.0" });
+  const client = new Client({ name: "repo-schema-parity-check", version: "0.1.0" });
+  try {
+    register(createConsumerFilteredServer(server, projection));
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    const { tools } = await client.listTools();
+    return tools.sort((a, b) => a.name.localeCompare(b.name));
+  } finally {
+    await client.close();
+    await server.close();
+  }
+}
+const expectedTools = await listFixtureTools(registerConsoleGit, expectedProjection);
+const facadeTools = await listFixtureTools(facade.register, facade.projection);
+assert.equal(expectedTools.length, 8);
+assert.ok(expectedTools.every(({ inputSchema }) => inputSchema?.type === "object"));
+assert.deepEqual(facadeTools, expectedTools, "Repo Facade tools/list schema drift");
+const fingerprint = createHash("sha256").update(JSON.stringify(expectedTools)).digest("hex").slice(0, 16);
+console.log(`REPO_SDK_SCHEMA_PARITY_PASS count=${expectedTools.length} fingerprint=${fingerprint}`);
