@@ -30,11 +30,16 @@ export async function observeExpectedOutcome(target, expected) {
   if (!expected) return null;
   return target.locator(expected.element.selector).evaluateAll((nodes, text) => {
     if (nodes.length !== 1) return {count:nodes.length,visible:false,textMatched:false};
-    const node=nodes[0], style=getComputedStyle(node);
-    const visible=node.isConnected && style.visibility==='visible' &&
-      style.display!=='none' && node.getBoundingClientRect().width>0 && node.getBoundingClientRect().height>0;
-    const raw=typeof node.innerText==='string' ? node.innerText : '';
-    return {count:1,visible,textMatched:visible && raw.replace(/\s+/g,' ').trim()===text};
+    const node=nodes[0];
+    // Layout boxes can still exist under opacity:0, including on an ancestor.
+    // If the browser cannot establish paint visibility, do not confirm a save.
+    const bounds=node.getBoundingClientRect();
+    const visible=node.isConnected && bounds.width>0 && bounds.height>0 &&
+      typeof node.checkVisibility==='function' &&
+      node.checkVisibility({opacityProperty:true,visibilityProperty:true,contentVisibilityAuto:true});
+    if (!visible) return {count:1,visible:false,textMatched:false};
+    const raw=node.innerText;
+    return {count:1,visible:true,textMatched:typeof raw==='string' && raw.replace(/\s+/g,' ').trim()===text};
   }, expected.element.text);
 }
 export function expectedMatches(expected, artifact) {
