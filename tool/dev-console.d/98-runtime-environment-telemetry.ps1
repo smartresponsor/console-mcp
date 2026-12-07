@@ -164,7 +164,7 @@ function Get-RuntimeEnvironmentPortOwnership {
             $commandLine = if ($process) { Sanitize-Text ([string]$process.CommandLine) } else { $null }
             $expectedBrowserName = $processName -match '^(msedge|chrome|chromium)\.exe$'
             $expectedPortFlag = $commandLine -and $commandLine.Contains("--remote-debugging-port=$port")
-            $expectedProfile = $commandLine -and ($commandLine.Contains($browserRoot) -or $commandLine.Contains('CONSOLE_MCP_BROWSER_USER_DATA_DIR'))
+            $expectedProfile = $commandLine -and ($commandLine.IndexOf($browserRoot, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or $commandLine.Contains('CONSOLE_MCP_BROWSER_USER_DATA_DIR'))
             $ownerExpected = [bool]($expectedBrowserName -and $expectedPortFlag -and $expectedProfile)
             $records += [pscustomobject]@{
                 port = [int]$port
