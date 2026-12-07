@@ -406,6 +406,42 @@ def seal_snapshot(deployment_lock):
     # Deliberately not a replacement for general snapshot()/retirement_observation().
     return _snapshot(require_admissible=True,seal_lock=deployment_lock)
 
+def terminal_continuity(broker_fd,deployment_fd):
+    """Read-only, explicitly selected M7 continuity. Both existing locks
+    must remain held for the complete isolated admission/retirement."""
+    if os.getuid()!=0 or os.geteuid()!=0 or broker_fd==deployment_fd:
+        raise RuntimeError('PROVISION_TERMINAL_LOCK_REQUIRED')
+    def locks():
+        for fd,name in ((broker_fd,'broker.lock'),(deployment_fd,'lock')):
+            path=protect(BASE/name)
+            s=os.fstat(fd);t=path.lstat()
+            stamp=lambda x:(x.st_dev,x.st_ino,x.st_uid,x.st_gid,x.st_mode,x.st_nlink,x.st_size,x.st_mtime_ns,x.st_ctime_ns)
+            if stamp(s)!=stamp(t) or stat.S_IMODE(s.st_mode) not in ((0o600,) if name=='broker.lock' else (0o600,0o644)):
+                raise RuntimeError('PROVISION_TERMINAL_LOCK_IDENTITY')
+            fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    locks()
+    with os.fdopen(os.dup(deployment_fd),'rb') as held:
+        observed=seal_snapshot(held)
+    locks()
+    proof=observed.get('terminalGuardedRollback')
+    if type(proof) is not dict or proof.get('sealingOnly') is not True or proof.get('activationEligible') is not False:
+        raise RuntimeError('PROVISION_TERMINAL_BASELINE_REQUIRED')
+    return observed
+
+def admission_continuity(sha,run_id,broker_fd,deployment_fd):
+    # Child is a fixed root operator; prove exact parent journal/run/phase,
+    # and never use a caller-selected file or a general snapshot fallback.
+    if not SHA.fullmatch(sha) or not re.fullmatch('m7-[a-f0-9]{8}',run_id):
+        raise RuntimeError('PROVISION_TERMINAL_CHILD_IDENTITY')
+    path=BASE/'premerge-journals'/(sha+'.json')
+    before=raw(path,1024*1024);j=json.loads(before,object_pairs_hook=unique)
+    if j.get('phase')!='accepting' or j.get('runId')!=run_id or j.get('identity',{}).get('sourceSHA')!=sha:
+        raise RuntimeError('PROVISION_TERMINAL_CHILD_JOURNAL')
+    observed=terminal_continuity(broker_fd,deployment_fd)
+    if j.get('before')!=observed or raw(path,1024*1024)!=before:
+        raise RuntimeError('PROVISION_TERMINAL_CHILD_BASELINE_DRIFT')
+    return observed
+
 def snapshot():
     return _snapshot(require_admissible=True)
 
@@ -578,12 +614,13 @@ def cleanup_run(run_id, verify_only=False):
 def journal_identity(args,m):
     return dict(sourceSHA=args.sha,capsuleSha256=args.capsule_sha,signerFingerprint=args.signer,operators=m['operators'],policy=policy_identity(m))
 
-def finish_attempt(path,journal,before,run_id,error,receipt=None):
+def finish_attempt(path,journal,before,run_id,error,receipt=None,*,observe=None):
+    observe=snapshot if observe is None else observe
     # Finally-path: both checks attempted even when one fails.
     failures=[];cleaned=[];after=None
     try:cleaned=cleanup_run(run_id)
     except BaseException as e:failures.append('cleanup:'+type(e).__name__)
-    try:after=snapshot()
+    try:after=observe()
     except BaseException as e:failures.append('continuity:'+type(e).__name__)
     if after!=before:failures.append('production_drift_or_unknown')
     result=dict(status='M7_ADMIN_ATTEMPT_PASS' if error is None and not failures else 'M7_ADMIN_ATTEMPT_FAILED',
@@ -601,12 +638,17 @@ def finish_attempt(path,journal,before,run_id,error,receipt=None):
     atomic_json(path,journal,replace=True)
     return result
 
-def invoke_admission(operator,sha,run_id,lock_fd=None):
+def invoke_admission(operator,sha,run_id,lock_fd=None,*,deployment_fd=None):
     command=['/usr/bin/python3','-I','-B',str(operator),'--sha',sha,'--run-id',run_id]
+    fds=() if lock_fd is None else (lock_fd,)
+    if deployment_fd is not None:
+        if lock_fd is None:raise RuntimeError('PROVISION_TERMINAL_LOCK_REQUIRED')
+        command+=['--terminal-lock-fds',str(lock_fd),str(deployment_fd)]
+        fds+=(deployment_fd,)
     # Child retains the broker flock's open file description if the provisioner
     # is killed. Resume cannot race a surviving controller. No candidate child
     # inherits this fd (all downstream subprocesses use close_fds).
-    with subprocess.Popen(command,env=ENV,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,start_new_session=True,pass_fds=() if lock_fd is None else (lock_fd,)) as proc:
+    with subprocess.Popen(command,env=ENV,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,start_new_session=True,pass_fds=fds) as proc:
         try:out,err=proc.communicate(timeout=1200)
         except BaseException:
             try:os.killpg(proc.pid,signal.SIGKILL)
@@ -614,7 +656,9 @@ def invoke_admission(operator,sha,run_id,lock_fd=None):
             proc.communicate(timeout=10);raise
         return subprocess.CompletedProcess(command,proc.returncode,out,err)
 
-def administer(args,lock_fd=None):
+def administer(args,lock_fd=None,*,deployment_fd=None):
+    terminal=deployment_fd is not None
+    observe=(lambda:terminal_continuity(lock_fd,deployment_fd)) if terminal else snapshot
     incoming=protect(INCOMING/args.sha,True)
     approved=dict(zip(OPS,(args.admission_sha,args.launcher_sha,args.provision_sha)))
     if digest(raw(Path(__file__)))!=approved['premerge-provision.py']:raise ValueError('PROVISION_SELF_PIN')
@@ -624,12 +668,14 @@ def administer(args,lock_fd=None):
     # UID 993 source sandbox; root only hashes opaque bytes.
     journals=BASE/'premerge-journals';ensure_dir(journals)
     path=journals/(args.sha+'.json');identity=journal_identity(args,m)
-    before=snapshot()
+    before=observe()
     if os.path.lexists(path):
         if not args.resume:raise FileExistsError('PROVISION_RESUME_REQUIRED')
         old=read_json(path)
         if old.get('identity')!=identity or old.get('phase') not in ('prepared','accepting','accepted','provisioned','failed','blocked') or type(old.get('attempt')) is not int or old['attempt']<1:raise ValueError('PROVISION_JOURNAL_IDENTITY')
         if old.get('phase')=='blocked':raise RuntimeError('PROVISION_MANUAL_REVIEW_REQUIRED')
+        if ('terminalGuardedRollback' in old.get('before',{}))!=terminal or terminal and old.get('before')!=before:
+            raise RuntimeError('PROVISION_TERMINAL_RESUME_BASELINE_DRIFT')
         if old.get('phase')=='accepted':
             prior=path.parent/(path.stem+'-attempt-'+str(old['attempt'])+'.json')
             if old.get('receiptPath')!=str(prior):raise ValueError('PROVISION_RECEIPT_PATH')
@@ -643,13 +689,13 @@ def administer(args,lock_fd=None):
                 result=read_json(prior_receipt)
                 if result.get('sourceSHA')!=args.sha or result.get('attempt')!=old['attempt'] or result.get('runId')!=old['runId'] or result.get('before')!=old['before'] or result.get('activationEligible') is not False:raise RuntimeError('PROVISION_RECOVERY_RECEIPT_IDENTITY')
                 cleanup_run(old['runId'])
-                if snapshot()!=old['before'] or result.get('failures') or result.get('after')!=old['before']:
+                if observe()!=old['before'] or result.get('failures') or result.get('after')!=old['before']:
                     old['phase']='blocked';atomic_json(path,old,replace=True);raise RuntimeError('PROVISION_MANUAL_REVIEW_REQUIRED')
                 old['phase']='accepted' if result.get('acceptance') is not None and result.get('status')=='M7_ADMIN_ATTEMPT_PASS' else 'failed' if result.get('errorType') else 'provisioned'
                 old['receiptPath']=str(prior_receipt);atomic_json(path,old,replace=True)
                 if old['phase']=='accepted':print(json.dumps(result),flush=True);return
             else:
-                result=finish_attempt(path,old,old['before'],old['runId'],RuntimeError('PROVISION_INTERRUPTED'))
+                result=finish_attempt(path,old,old['before'],old['runId'],RuntimeError('PROVISION_INTERRUPTED'),observe=observe) if terminal else finish_attempt(path,old,old['before'],old['runId'],RuntimeError('PROVISION_INTERRUPTED'))
                 if result['failures']:raise RuntimeError('PROVISION_MANUAL_REVIEW_REQUIRED')
         expiry=old['policyExpiresAt'];attempt=old['attempt']+1
         # The previous intended policy may not have been published yet.
@@ -674,7 +720,8 @@ def administer(args,lock_fd=None):
             journal['phase']='accepting';atomic_json(path,journal,replace=True)
             operator=protect(BASE/'premerge-admission.py')
             if digest(raw(operator,1024*1024))!=args.admission_sha:raise RuntimeError('PROVISION_OPERATOR_DRIFT')
-            run=invoke_admission(operator,args.sha,run_id,lock_fd)
+            run=(invoke_admission(operator,args.sha,run_id,lock_fd,deployment_fd=deployment_fd) if terminal
+                 else invoke_admission(operator,args.sha,run_id,lock_fd))
             if run.returncode:raise RuntimeError('PROVISION_ISOLATED_ACCEPTANCE_FAILED:'+run.stderr[-4096:])
             receipt=json.loads(run.stdout,object_pairs_hook=unique)
             if receipt.get('status')!='RELEASE_PREMERGE_ACCEPTANCE_PASS' or receipt.get('sourceSHA')!=args.sha or receipt.get('activationEligible') is not False or receipt.get('productionChanged') is not False or receipt.get('proof',{}).get('expectedBaselineVerified') is not True:raise RuntimeError('PROVISION_RECEIPT_INVALID')
@@ -682,17 +729,21 @@ def administer(args,lock_fd=None):
         error=e
         raise
     finally:
-        final=finish_attempt(path,journal,before,run_id,error,receipt)
+        final=(finish_attempt(path,journal,before,run_id,error,receipt,observe=observe) if terminal
+               else finish_attempt(path,journal,before,run_id,error,receipt))
         print(json.dumps(final),flush=True)
         if final['failures']:raise RuntimeError('PROVISION_MANUAL_REVIEW_REQUIRED')
 
-def retire_accepted_policy(args):
+def retire_accepted_policy(args,*,observe=None):
+    terminal=observe is not None
+    observe=snapshot if observe is None else observe
     """Under the existing broker lock, retire an exact accepted policy only."""
     sha=args.sha
     archive=BASE/'premerge-retired'
     inspect_stale=getattr(args,'inspect_stale_retirement',False)
     review_pin=getattr(args,'retire_stale_review_sha',None)
     stale_mode=inspect_stale or review_pin is not None
+    if terminal and stale_mode:raise RuntimeError('PROVISION_TERMINAL_STALE_RETIREMENT_DENIED')
     if not inspect_stale:ensure_dir(archive)
     stem=sha+'-'+args.retire_policy_sha
     retired=archive/(stem+'.policy.json')
@@ -804,7 +855,7 @@ def retire_accepted_policy(args):
                     or current.get('processIdentity')!=old['processIdentity']
                     or all(current.get(k)==old.get(k) for k in ('registrySha256','transactionSha256','brokerSha256','brokerPolicySha256'))):
                 raise RuntimeError('PROVISION_RETIRE_STALE_BASELINE_UNPROVEN')
-        elif snapshot()!=journal.get('before'):
+        elif ('terminalGuardedRollback' in journal.get('before',{}))!=terminal or observe()!=journal.get('before'):
             raise RuntimeError('PROVISION_RETIRE_PRODUCTION_DRIFT')
         members={'journal':journal_bytes,'attempt':receipt_bytes,'run-receipt':inner_bytes,
                  'cleanup':cleanup_bytes,'capsule':capsule,'cache-manifest':cache}
@@ -848,11 +899,14 @@ def main():
     ap.add_argument('--signer',required=True);ap.add_argument('--lease-seconds',type=int,default=3600)
     ap.add_argument('--accept',action='store_true',help='Explicit isolated admission; never activates')
     ap.add_argument('--resume',action='store_true',help='Resume exact prior journal; never overwrite unrelated state')
+    ap.add_argument('--terminal-successor',action='store_true',help='Explicit independent M7 on protected terminal rollback; no activation')
     ap.add_argument('--retire-policy-sha',help='Explicitly retire the exact accepted policy digest; never provisions a successor')
     stale=ap.add_mutually_exclusive_group()
     stale.add_argument('--inspect-stale-retirement',action='store_true',help='Read-only review of expired authority; not admission')
     stale.add_argument('--retire-stale-review-sha',help='Explicit exact review digest for retirement only')
     a=ap.parse_args()
+    if a.terminal_successor and (a.inspect_stale_retirement or a.retire_stale_review_sha or not (a.accept or a.retire_policy_sha)):
+        raise SystemExit('PROVISION_TERMINAL_EXACT_ACTION_REQUIRED')
     if (a.inspect_stale_retirement or a.retire_stale_review_sha is not None) and (not a.retire_policy_sha or (a.retire_stale_review_sha is not None and not DIGEST.fullmatch(a.retire_stale_review_sha))):raise SystemExit('PROVISION_RETIRE_EXACT_REVIEW_REQUIRED')
     if os.geteuid()!=0:raise SystemExit('PROVISION_ROOT_REQUIRED')
     if not SHA.fullmatch(a.sha) or not all(DIGEST.fullmatch(x) for x in (a.capsule_sha,a.admission_sha,a.launcher_sha,a.provision_sha)) or not re.fullmatch('SHA256:[A-Za-z0-9+/]{43}',a.signer) or not 900<=a.lease_seconds<=7200:
@@ -865,7 +919,15 @@ def main():
             if (a.accept or a.resume or not DIGEST.fullmatch(a.retire_policy_sha)
                     or digest(raw(Path(__file__)))!=a.provision_sha):
                 raise SystemExit('PROVISION_RETIRE_EXACT_PINS_REQUIRED')
-            print(json.dumps(retire_accepted_policy(a)),flush=True)
+            if a.terminal_successor:
+                with protect(BASE/'lock').open('rb') as held:
+                    fcntl.flock(held,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                    print(json.dumps(retire_accepted_policy(a,observe=lambda:terminal_continuity(f.fileno(),held.fileno()))),flush=True)
+            else:print(json.dumps(retire_accepted_policy(a)),flush=True)
+        elif a.terminal_successor:
+            with protect(BASE/'lock').open('rb') as held:
+                fcntl.flock(held,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                administer(a,f.fileno(),deployment_fd=held.fileno())
         else:
             administer(a,f.fileno())
 

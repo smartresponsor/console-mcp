@@ -177,10 +177,73 @@ def retired_legacy_proof(cas,broker,fd,config,observation,baseline,transaction):
     return dict(retirementWitnessSha256=witness_pin,receiptInventorySha256=pin(inventory),validatedIncumbent=proof)
 
 
+def m7_canonical_subject(observer,broker,request):
+    """Bind signed independently admitted subject to native canonical release.
+    Root acquire approval pins derivation and raw Git objects; the existing
+    signed M7 acceptance verifies the signature, not this object parser."""
+    m=request['m7'];canonical=request['desiredPolicy']['authorizedSha']
+    if type(m) is not dict:raise RuntimeError('OWNER_ACQUIRE_M7_SCHEMA')
+    if request.get('schemaVersion')!=2:
+        return canonical
+    signed=m.get('signedSourceSHA');z=m.get('canonicalBrowsingSHA');dp=m.get('canonicalDerivationSha256')
+    if (not all(type(x) is str and re.fullmatch('[a-f0-9]{40}',x) for x in (signed,canonical,z))
+            or signed==canonical or not isinstance(dp,str) or not re.fullmatch('[a-f0-9]{64}',dp)
+            or request['originMaster']!=canonical):
+        raise RuntimeError('OWNER_ACQUIRE_M7_CANONICAL_REQUEST')
+    stage=BASE/('safed-canonical-derivation-native-'+canonical+'-'+z)
+    inputs=BASE/('native-canonical-inputs-'+canonical)
+    for directory in (stage,inputs):
+        observer.protect(directory,True)
+        if stat.S_IMODE(directory.lstat().st_mode)!=0o700:
+            raise RuntimeError('OWNER_ACQUIRE_M7_CANONICAL_CUSTODY')
+    def read(path,expected,limit):
+        if stat.S_IMODE(observer.protect(path).lstat().st_mode)!=0o600:
+            raise RuntimeError('OWNER_ACQUIRE_M7_CANONICAL_CUSTODY')
+        data=observer.raw(path,limit)
+        if hashlib.sha256(data).hexdigest()!=expected:
+            raise RuntimeError('OWNER_ACQUIRE_M7_CANONICAL_PIN')
+        return data
+    r=broker.exact_json(read(stage/'canonical-derivation.json',dp,65536))
+    c=r.get('console');b=r.get('browsing')
+    if (r.get('schemaVersion')!=2 or r.get('kind')!='canonical-pair-derivation'
+            or r.get('consoleBuildSource')!='canonical' or r.get('recompiled') is not False
+            or r.get('productionChanged') is not False or r.get('activationEligible') is not False
+            or r.get('originalConsoleManifestSha256')!=r.get('consoleManifestSha256')
+            or type(c) is not dict or type(b) is not dict or b.get('canonical')!=z
+            or set(c)!={'signed','canonical','tree','parents','pr','signedObjectSha256','canonicalObjectSha256'}
+            or c['signed']!=signed or c['canonical']!=canonical or c['tree']!=request['sourceTree']
+            or type(c['parents']) is not list or len(c['parents'])!=2 or c['parents'][1]!=signed
+            or type(c['pr']) is not int or c['pr']<=0):
+        raise RuntimeError('OWNER_ACQUIRE_M7_CANONICAL_BINDING')
+    def git_object(which,expected,pin):
+        raw=read(inputs/('console-'+which+'.commit'),pin,1024*1024)
+        if hashlib.sha1(b'commit '+str(len(raw)).encode()+b'\0'+raw).hexdigest()!=expected or b'\n\n' not in raw:
+            raise RuntimeError('OWNER_ACQUIRE_M7_GIT_OBJECT')
+        head=raw.split(b'\n\n',1)[0].splitlines()
+        trees=[v[5:].decode('ascii') for v in head if v.startswith(b'tree ')]
+        parents=[v[7:].decode('ascii') for v in head if v.startswith(b'parent ')]
+        if trees!=[c['tree']] or any(not re.fullmatch('[a-f0-9]{40}',x) for x in parents):
+            raise RuntimeError('OWNER_ACQUIRE_M7_GIT_TREE')
+        return parents
+    git_object('signed',signed,c['signedObjectSha256'])
+    if git_object('canonical',canonical,c['canonicalObjectSha256'])!=c['parents']:
+        raise RuntimeError('OWNER_ACQUIRE_M7_GIT_PARENTS')
+    binding=broker.exact_json(read(inputs/'canonical-binding.json',r['rootCanonicalBindingSha256'],65536))
+    bc=binding.get('canonicalBinding',{}).get('console',{})
+    if (binding.get('schemaVersion')!=2 or binding.get('kind')!='native-canonical-pair-binding'
+            or binding.get('consoleBuildSource')!='canonical' or binding.get('activationEligible') is not False
+            or binding.get('productionChanged') is not False or bc.get('canon069') is not True
+            or bc.get('signedSourceSHA')!=signed or bc.get('canonicalSHA')!=canonical
+            or bc.get('tree')!=c['tree'] or bc.get('parents')!=c['parents']
+            or bc.get('prNumber')!=c['pr'] or bc.get('canonicalObjectSha256')!=c['canonicalObjectSha256']):
+        raise RuntimeError('OWNER_ACQUIRE_M7_ROOT_BINDING')
+    return signed
+
 def m7_retired_admission(observer,broker,request,observation):
-    m=request['m7'];sha=request['desiredPolicy']['authorizedSha']
+    m=request['m7'];sha=m7_canonical_subject(observer,broker,request)
     fields={'retiredPolicySha256','retiredIntentSha256','capsuleSha256','bundleSha256','cacheManifestSha256',
             'journalSha256','attemptSha256','receiptSha256','cleanupSha256','runId','signerFingerprint'}
+    if request.get('schemaVersion')==2:fields|={'signedSourceSHA','canonicalBrowsingSHA','canonicalDerivationSha256'}
     if (type(m) is not dict or set(m)!=fields
             or any(not re.fullmatch('[a-f0-9]{64}',str(m[k])) for k in fields if k.endswith('Sha256'))
             or not re.fullmatch('m7-[a-f0-9]{8}',str(m['runId']))
@@ -228,6 +291,11 @@ def m7_retired_admission(observer,broker,request,observation):
             or c.get('failures')!=[] or c.get('errorType') is not None or c.get('activationEligible') is not False
             or c.get('before')!=j['before'] or c.get('after')!=j['before']):
         raise RuntimeError('OWNER_ACQUIRE_M7_CHAIN_INVALID')
+    if request.get('schemaVersion')==2:
+        baseline=j['before'];proof=baseline.get('terminalGuardedRollback')
+        if (type(proof) is not dict or proof.get('sealingOnly') is not True or proof.get('activationEligible') is not False
+                or any(baseline.get(k)!=observation.get(k) for k in ('registrySha256','transactionSha256','terminalGuardedRollback','processIdentity','loadedRelease'))):
+            raise RuntimeError('OWNER_ACQUIRE_M7_TERMINAL_BASELINE_DRIFT')
     units=observer.cleanup_run(m['runId'],verify_only=True)
     roles=[re.fullmatch('cmcp-premerge-(source|build|proof)-[a-f0-9]{12}',u) for u in units]
     if (len(units)!=3 or not all(roles) or {u.group(1) for u in roles}!={'source','build','proof'}

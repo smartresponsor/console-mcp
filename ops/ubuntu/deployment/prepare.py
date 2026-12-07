@@ -169,7 +169,7 @@ def successor_evidence(reg,source,lock):
         raise RuntimeError('SUCCESSOR_PREPARE_LOCK_REQUIRED')
     fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
     operator=B/'premerge-provision.py';protected(operator)
-    if digest(operator)!='97e81a2f84a65cf5a75d7d44550b641cee1804a0824ef7009c8d1512ff14ea9a' or operator.read_bytes()!=(source/operator.name).read_bytes():
+    if digest(operator)!='82c773605d2ec244a7b8fabd9d4a645c147c6e902b14d8890c6daba2a4c71fcc' or operator.read_bytes()!=(source/operator.name).read_bytes():
         raise RuntimeError('SUCCESSOR_PREPARE_OBSERVER_PIN')
     observer=runpy.run_path(str(operator),run_name='successor_prepare_observer')
     snapshot=observer['seal_snapshot'](lock)

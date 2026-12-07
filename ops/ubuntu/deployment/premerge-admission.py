@@ -539,9 +539,9 @@ def toolchain_identity():
     return result
 
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument('--sha',required=True);parser.add_argument('--parse-source',action='store_true');parser.add_argument('--signer');parser.add_argument('--run-id');args=parser.parse_args()
+    parser=argparse.ArgumentParser();parser.add_argument('--sha',required=True);parser.add_argument('--parse-source',action='store_true');parser.add_argument('--signer');parser.add_argument('--run-id');parser.add_argument('--terminal-lock-fds',nargs=2,type=int);args=parser.parse_args()
     if args.parse_source:
-        if args.run_id or not SHA.fullmatch(args.sha) or not args.signer or not re.fullmatch(r'SHA256:[A-Za-z0-9+/]{43}',args.signer):raise ValueError('PREMERGE_SOURCE_ARGS')
+        if args.run_id or args.terminal_lock_fds is not None or not SHA.fullmatch(args.sha) or not args.signer or not re.fullmatch(r'SHA256:[A-Za-z0-9+/]{43}',args.signer):raise ValueError('PREMERGE_SOURCE_ARGS')
         parse_source(args.sha,args.signer);return
     if args.signer or os.geteuid()!=0 or not SHA.fullmatch(args.sha):raise SystemExit('PREMERGE_ROOT_AND_SHA_REQUIRED')
     sha=args.sha;p=policy(sha)
@@ -564,9 +564,13 @@ def main():
     # Import only the independently pinned installed administrative helper.
     import runpy
     helper=runpy.run_path(str(BASE/'premerge-provision.py'),run_name='installed_premerge_continuity')
+    observe=helper['snapshot']
+    if args.terminal_lock_fds is not None:
+        if args.run_id is None:raise RuntimeError('PREMERGE_TERMINAL_RUN_REQUIRED')
+        observe=lambda:helper['admission_continuity'](sha,run.name,*args.terminal_lock_fds)
     before=None;after=None;receipt=None;error=None;failures=[];cleaned=[]
     try:
-        before=helper['snapshot']()
+        before=observe()
         snapshot=import_source(source,run,sha,p)
         source_pin=hashlib.sha256(json.dumps(source_inventory(snapshot),sort_keys=True,separators=(',',':')).encode()).hexdigest()
         tree,pin=build_artifact(snapshot,source,run,sha,p)
@@ -590,7 +594,7 @@ def main():
     finally:
         try:cleaned=helper['cleanup_run'](run.name)
         except BaseException as exc:failures.append('cleanup:'+type(exc).__name__)
-        try:after=helper['snapshot']()
+        try:after=observe()
         except BaseException as exc:failures.append('continuity:'+type(exc).__name__)
         if before is None or after!=before:failures.append('production_drift_or_unknown')
         status=dict(status='M7_ADMISSION_CLEANUP_PASS' if not failures else 'M7_ADMISSION_CLEANUP_FAILED',
