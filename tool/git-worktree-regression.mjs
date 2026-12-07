@@ -17,7 +17,10 @@ test("guarded worktree creation preserves source branch and dirty files", async 
   git(["config","user.name","Fixture"]);
   git(["config","user.email","fixture@example.test"]);
   await writeFile(path.join(source,"tracked.txt"),"tracked\n");
-  git(["add","tracked.txt"]);git(["-c","commit.gpgsign=false","commit","-m","fixture"]);
+  // Seed this disposable fixture without inheriting host commit hooks.
+  git(["add","tracked.txt"]);
+  const fixtureCommit=git(["-c","commit.gpgsign=false","commit-tree",git(["write-tree"]),"-m","fixture"]);
+  git(["update-ref","HEAD",fixtureCommit]);
   const sourceText=await readFile(new URL("../src/tool/git-worktree.ts",import.meta.url),"utf8");
   assert.doesNotMatch(sourceText,/safe\.directory|--global|--system/);
   const trustSnapshot=()=>["--local","--global"].map(scope=>{
