@@ -4,22 +4,40 @@ This contour replaces the Windows Scheduled Task and interactive-session relay w
 
 ## Service Boundary
 
-- console-mcp.service is the one MCP runtime. It serves OAuth on 127.0.0.1:3333 and Codex bearer on 127.0.0.1:3334.
+- `console-mcp.service` owns the primary Console endpoints: OAuth on
+  `127.0.0.1:3333` and the configured local Codex bearer profile on
+  `127.0.0.1:3334`. This bootstrap does not inventory other deployed facades.
 - The service is owned by the unprivileged console-mcp account.
-- Runtime state and sanitized transcripts belong under /var/lib/console-mcp. systemd bind-mounts `/var/lib/console-mcp/run` and `/var/lib/console-mcp/log` over `/home/alex/smartresponse/mcp/console-mcp/var/run` and `/home/alex/smartresponse/mcp/console-mcp/var/log`, so shared engine/capacity code keeps one path contract while the deployment remains read-only.
+- Runtime state and sanitized transcripts belong under `/var/lib/console-mcp`.
+  The systemd unit bind-mounts runtime state into the deployment checkout's
+  `var/` paths so the service can keep application files read-only.
 - Secrets belong only in /etc/console-mcp/console-mcp.env, owned by root:console-mcp with mode 0640.
 - The repository deployment is read-only to the service after build.
 
 ## Bootstrap
 
-1. Install Node.js 20+ and Git.
-2. Use the existing checkout at /home/alex/smartresponse/mcp/console-mcp. The installer derives its deployment root from its location; `CONSOLE_MCP_ROOT` may select another existing checkout. Product repositories live under /home/alex/smartresponse.
-3. Run npm ci, npm run typecheck, npm run build, and npm run smoke in /home/alex/smartresponse/mcp/console-mcp. The primary smoke test is implemented in Node.js and does not require PowerShell.
-4. Run sudo /home/alex/smartresponse/mcp/console-mcp/ops/ubuntu/script/install-systemd.sh.
-5. Edit /etc/console-mcp/console-mcp.env; preserve OAuth and bearer credentials and set `CONSOLE_MCP_WORKSPACE_ROOT=/home/alex/smartresponse`. The installer grants traversal-only ACLs through the private home directory to `console-mcp` and the capability-limited root watchdog. Component repositories still need explicit read/write access and per-repository Git trust for `console-mcp`. MCP infrastructure remains read-only to the service; runtime `run`, `log`, and `transcript` directories are writable bind mounts from `/var/lib/console-mcp`.
-6. Run sudo /home/alex/smartresponse/mcp/console-mcp/ops/ubuntu/script/doctor.sh.
-7. Start with sudo systemctl start console-mcp.service console-mcp-browser.service console-mcp-watchdog.timer.
-8. Inspect with systemctl status console-mcp.service console-mcp-browser.service console-mcp-watchdog.timer.
+1. Install Git, Node.js 22 (the parity CI major), npm, and the prerequisites
+   checked by the [installer](../script/install-systemd.sh).
+2. Select an approved deployment checkout and a separate, explicit project
+   workspace root for `CONSOLE_MCP_WORKSPACE_ROOT`. The installer derives
+   its deployment root from its location; `CONSOLE_MCP_ROOT` may select
+   another existing checkout. Do not copy the example machine's paths.
+3. From the checkout root, run `npm ci --ignore-scripts`,
+   `npm run typecheck`, and `npm run build`. This builds the source without
+   installing or starting units.
+4. For an approved install, review `ops/ubuntu/script/install-systemd.sh`
+   before running it with administrator privileges from the checkout root.
+   It provisions service resources and enables the core, browser and watchdog
+   units. Review [browser-worker prerequisites](browser-worker.md) first; this
+   is not a source check.
+5. Review `/etc/console-mcp/console-mcp.env` against the
+   [environment template](../config/console-mcp.env.example). Preserve
+   configured credentials, set the intended workspace root, and verify
+   the service identity has only the required path access. Do not widen
+   workspace roots or add blanket Git trust to make a check pass.
+6. Run the [doctor](../script/doctor.sh) for the intended installation before
+   any approved activation. Start only the units selected for that profile,
+   then verify their state and the configured endpoint.
 
 ## Runtime parity
 
@@ -33,7 +51,7 @@ Every watchdog timer pass now updates the same durable runtime-capacity snapshot
     sudo systemctl start console-mcp-watchdog.service
     sudo journalctl -u console-mcp.service -n 200 --no-pager
     sudo journalctl -u console-mcp-watchdog.service -n 200 --no-pager
-    sudo /home/alex/smartresponse/mcp/console-mcp/ops/ubuntu/script/doctor.sh
+    sudo ./ops/ubuntu/script/doctor.sh  # from the approved deployment checkout
 
 ## Browser Boundary
 
