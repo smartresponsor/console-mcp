@@ -95,6 +95,9 @@ Status reports:
 
 ## Watchdog diagnostics and alerts
 
+See [operational health](operational-health.md) for verdicts and what each
+probe proves across Windows and Ubuntu.
+
 For an operator checking the Windows stack without a desktop session:
 
 ```powershell
