@@ -93,7 +93,7 @@ bearer_token_env_var = "CONSOLE_MCP_BEARER_TOKEN"
 ## Security notes
 
 - Never commit secrets, tokens, client secrets, OAuth codes, refresh tokens, or raw `Authorization` headers.
-- Runtime traces are sanitized and written to `var/transcript/`.
+- Runtime traces are written to `var/transcript/`; review them for sensitive data before sharing.
 - Local logs are written to `var/log/`.
 - PIDs live under `var/run/`.
 - User and system config files stay outside Git.
@@ -102,13 +102,17 @@ bearer_token_env_var = "CONSOLE_MCP_BEARER_TOKEN"
 
 ## Available tools
 
-The active public capability surface is prefix-free. Canonical names begin with the visible risk token, `read_` or `write`; the provider identity stays in the MCP server name `console-mcp`.
+Canonical names begin with the visible risk token, `read_` or `write`;
+the provider identity stays in the MCP server name `console-mcp`. The
+examples below describe registered tools, not a promise that every profile
+exposes them. The chosen route and its admission rules determine the actual
+catalog; see the [Repo Facade matrix](docs/repo-facade-projection-matrix.md).
 
 The runtime catalog is generated in `src/tool/catalog.ts`. Policy fragments under `policy/console-tool-catalog-*.json` are the primary declaration source for canonical names, risk, and fragment ownership. `policy/console-tool-admission-overrides.json` contains only semantic deviations from the default admission profile; `policy/console-tool-admission.json` is a deterministic generated projection of those two sources.
 
 Use `npm run admission:check` to prove the committed admission manifest matches its projection, and `npm run admission:generate` only when the primary catalog declarations or semantic overrides intentionally change. Cross-fragment canonical ownership is forbidden; one canonical capability has exactly one owning fragment.
 
-`npm run test` runs `tool/validate-console-tool-catalog.mjs`, which derives actual registrations from the TypeScript AST rather than arbitrary name literals. It resolves the current parameterized and loop-based registration forms, fails closed on unknown dynamic shapes, checks that every policy canonical name is registered, checks that every registered canonical name exists in policy, and preserves the write-alias mutation-registration gate.
+`npm run schema:validate` runs `tool/validate-console-tool-catalog.mjs`, which derives actual registrations from the TypeScript AST rather than arbitrary name literals. It resolves the current parameterized and loop-based registration forms, fails closed on unknown dynamic shapes, checks that every policy canonical name is registered, checks that every registered canonical name exists in policy, and preserves the write-alias mutation-registration gate.
 
 - `read_.system.console.describe`
 - `read_.system.console.health`
@@ -125,7 +129,6 @@ Use `npm run admission:check` to prove the committed admission manifest matches 
 - `write.package.xcode.build`
 - `write.package.xcode.test`
 - `write.package.xcodegen.generate`
-- `console.run_check`
 - `write.repo.patch.apply`
 - `write.repo.documentating.site.build`
 - `write.repo.documentating.site.publish`
@@ -164,24 +167,23 @@ The generic PowerShell runner remains intentionally restricted to repository `to
 
 ## Controlled write workflow
 
-Mutation tools are guarded and allowlisted. `write.repo.patch.apply` and `write.repo.patch.apply` accept a unified diff, enforce workspace-root and path safety checks, and reject unbounded command passthrough.
+An authenticated connection, an admitted mutation tool, workspace access,
+and approval for the concrete operation are separate checks. Use
+`console:read` for a read-only OAuth profile; add `console:write` only for
+an approved write-enabled profile. An advertised scope is not itself a
+grant. See [workspace and operation boundaries](docs/security.md#workspace-and-operation-boundaries).
 
-In OAuth mode, the connector advertises `console:read` for read-only tools and `console:write` for mutation tools.
-The first OAuth challenge now asks for both scopes so ChatGPT can see write tools in the same session.
+1. Inspect the intended workspace and agree on the exact patch.
+2. After explicit approval, call `write.repo.patch.apply` with the unified
+   diff, `expectedChangedFiles`, and `dryRun=true`.
+3. Apply the same patch only if the dry run reports `ok=true` and
+   `applicable=true`. Verify the resulting diff and run the applicable tests.
+   Cache clearing is a separate mutation, not a read-only check.
 
-Recommended workflow:
-
-1. AI analyzes the issue using the read-only tools.
-2. AI proposes the exact fix in chat.
-3. User explicitly approves the fix.
-4. AI calls `write.repo.patch.apply` with `dryRun=true` and the unified diff.
-5. If the dry run is applicable, AI calls `write.repo.patch.apply` again with `dryRun=false`.
-6. AI runs `console.run_check` with safe checks such as cache clear, `git diff --stat`, or test commands already allowed in policy.
-
-For RC repair, actual apply remains blocked unless `repairApplyApproved=true` is explicitly provided. Commit, push, and PR policies remain disabled unless explicitly enabled.
-
-`write.repo.patch.apply` refuses absolute paths, traversal, binary patches, deletes in the MVP implementation, and changes outside the selected workspace.
-If you change API scopes in Auth0, revoke the user's authorized application or refresh token and reconnect so ChatGPT receives a fresh grant.
+Keep the patch confined to the selected workspace. RC repair, commit, push,
+and PR operations have their own policy and approval checks; patch approval
+does not imply approval for those operations. See the
+[operations runbook](docs/operations.md#controlled-write-workflow).
 
 ## Smoke checks
 
