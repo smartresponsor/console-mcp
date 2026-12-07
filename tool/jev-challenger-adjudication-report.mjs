@@ -66,6 +66,10 @@ console.log(JSON.stringify({
     minimum_direct_coverage: 0.8,
     maximum_wrong_promoted_markers: 0,
   },
+  // These are recorded decisions. This report does not invoke the model or
+  // replay the ledger through the current semantic contract.
+  evaluation_basis: "recorded_challenger_ledger",
+  current_contract_replayed: false,
   semantic_contract_version: ledger.semantic_contract_version,
   adjudicated_cases: adjudicated.length,
   unique_adjudicated_tasks: uniqueTaskIds.size,
