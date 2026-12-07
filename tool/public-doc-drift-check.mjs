@@ -1,0 +1,80 @@
+import assert from "node:assert/strict";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { isAbsolute, join, posix, relative, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const documents = ["README.md", "docs/architecture.md"];
+const withoutFences = (markdown) => markdown.replace(/^[ \t]{0,3}(\x60{3,}|~{3,})[^\n]*\n[\s\S]*?^[ \t]{0,3}\1[ \t]*$/gm, "");
+const headings = (markdown) => new Set(
+  [...withoutFences(markdown).matchAll(/^#{1,6}[ \t]+(.+?)[ \t]*#*[ \t]*$/gm)]
+    .map((match) => match[1].toLowerCase().replace(/[^\p{L}\p{N} _-]/gu, "").replace(/\s+/g, "-")),
+);
+
+function check({ read, exists, scripts }) {
+  const problems = [];
+  for (const file of documents) {
+    const markdown = read(file);
+    const commands = new Set([...markdown.matchAll(/\bnpm run\s+([a-z0-9_:-]+(?:\.[a-z0-9_:-]+)*)/gi)].map((m) => m[1]));
+    for (const name of commands) {
+      if (!Object.hasOwn(scripts, name) || typeof scripts[name] !== "string") {
+        problems.push(file + ": missing npm script " + name);
+      }
+    }
+    for (const [, href] of withoutFences(markdown).matchAll(/\]\(([^)\s]+)\)/g)) {
+      if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(href)) continue;
+      const [rawPath, rawAnchor] = href.split("#", 2);
+      let target, anchor, decodedPath;
+      try {
+        decodedPath = decodeURIComponent(rawPath);
+        target = decodedPath ? posix.normalize(posix.join(posix.dirname(file), decodedPath)) : file;
+        anchor = rawAnchor ? decodeURIComponent(rawAnchor) : "";
+      } catch {
+        problems.push(file + ": invalid link encoding " + href);
+        continue;
+      }
+      if (target === ".." || target.startsWith("../") || decodedPath.startsWith("/") || target.includes("\\")) {
+        problems.push(file + ": link leaves the repository " + href);
+      } else if (!exists(target)) {
+        problems.push(file + ": missing link target " + href);
+      } else if (anchor && /\.md$/i.test(target) && !headings(read(target)).has(anchor)) {
+        problems.push(file + ": missing Markdown heading " + href);
+      }
+    }
+  }
+  return problems;
+}
+
+function selfTest() {
+  const files = new Map([
+    ["README.md", "# Build From Source\nnpm run build\n[architecture](docs/architecture.md)\n"],
+    ["docs/architecture.md", "# Architecture\n[build](../README.md#build-from-source)\n"],
+  ]);
+  const fixture = { scripts: { build: "tsc" }, read: (file) => files.get(file), exists: (file) => files.has(file) };
+  assert.deepEqual(check(fixture), []);
+  files.set("README.md", files.get("README.md") + "npm run missing\n[bad](docs/missing.md)\n[out](../outside.md)\n");
+  files.set("docs/architecture.md", files.get("docs/architecture.md") + "[bad](../README.md#missing)\n");
+  assert.deepEqual(check(fixture), [
+    "README.md: missing npm script missing",
+    "README.md: missing link target docs/missing.md",
+    "README.md: link leaves the repository ../outside.md",
+    "docs/architecture.md: missing Markdown heading ../README.md#missing",
+  ]);
+}
+
+selfTest();
+const root = realpathSync(fileURLToPath(new URL("../", import.meta.url)));
+function localPath(file) {
+  const candidate = join(root, ...file.split("/"));
+  if (!existsSync(candidate)) return null;
+  const target = realpathSync(candidate);
+  const within = relative(root, target);
+  return within === ".." || within.startsWith(".." + sep) || isAbsolute(within) ? null : target;
+}
+const read = (file) => readFileSync(localPath(file), "utf8").replace(/\r\n/g, "\n");
+const problems = check({ read, exists: (file) => localPath(file) !== null, scripts: JSON.parse(read("package.json")).scripts });
+if (problems.length) {
+  for (const problem of problems) console.error(problem);
+  process.exitCode = 1;
+} else {
+  console.log("PUBLIC_DOC_DRIFT_CHECK_PASS (README, architecture, 4 negative fixtures)");
+}

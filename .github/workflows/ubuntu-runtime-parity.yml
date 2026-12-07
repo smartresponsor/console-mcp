@@ -19,6 +19,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Public documentation drift check
+        run: node tool/public-doc-drift-check.mjs
       - run: npm ci
       - run: npm run typecheck
       - run: npm run build
