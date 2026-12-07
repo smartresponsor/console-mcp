@@ -168,6 +168,10 @@ def build_archive(work, out, label, env):
     for name in ('package.json', 'package-lock.json'):
         shutil.copy2(src / name, dest / name)
     run(npm_ci + ['--omit=dev', '--offline'], cwd=dest, env=env)
+    # Match tarfile's safe extraction modes before recording the payload.
+    for member in dest.rglob('*'):
+        if not member.is_symlink() and member.is_file():
+            member.chmod(0o755 if member.stat().st_mode & stat.S_IXUSR else 0o644)
     make_manifest(dest, label)
     with tarfile.open(out / f'repo-facade-{label}-linux-lab.tar.gz', 'w:gz') as tar:
         tar.add(dest, arcname=label)
