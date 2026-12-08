@@ -16,13 +16,46 @@ config_dir="/etc/console-mcp"
 env_target="${config_dir}/console-mcp.env"
 browser_env_target="${config_dir}/browser.env"
 
+deployment_root="${CONSOLE_MCP_ROOT:-${repository_root}}"
+workspace_root="${CONSOLE_MCP_WORKSPACE_ROOT:-$(cd "${deployment_root}/../.." && pwd)}"
+
+render_bootstrap_env() {
+  python3 - "${env_example}" "${deployment_root}" "${workspace_root}" <<'BOOTSTRAP_ENV_PY'
+import re
+import sys
+from pathlib import Path
+
+source, deployment, workspace = sys.argv[1:]
+values = {"CONSOLE_MCP_ROOT": deployment, "CONSOLE_MCP_WORKSPACE_ROOT": workspace}
+# The legacy unit templates use these paths in unquoted systemd directives.
+# Until those templates are migrated, refuse syntax that changes parsing.
+for name, value in values.items():
+    if not re.fullmatch(r"/[A-Za-z0-9_./-]+", value):
+        sys.exit(f"{name} must be an absolute path without spaces or systemd metacharacters")
+
+original = Path(source).read_text(encoding="utf-8")
+for name, value in values.items():
+    original, count = re.subn(rf"^{name}=.*$", lambda _: f"{name}={value}", original, flags=re.M)
+    if count != 1:
+        sys.exit(f"Expected exactly one {name} in the bootstrap environment template")
+sys.stdout.write(original)
+BOOTSTRAP_ENV_PY
+}
+
+if [[ "$#" -ne 0 ]]; then
+  if [[ "$#" -eq 1 && "$1" == "--print-env" ]]; then
+    render_bootstrap_env
+    exit
+  fi
+  echo "Usage: $0 [--print-env]" >&2
+  exit 64
+fi
+
 if [[ "${EUID}" -ne 0 ]]; then
   echo "Run as root: sudo $0" >&2
   exit 1
 fi
 
-deployment_root="${CONSOLE_MCP_ROOT:-${repository_root}}"
-workspace_root="${CONSOLE_MCP_WORKSPACE_ROOT:-$(cd "${deployment_root}/../.." && pwd)}"
 if [[ ! -f "${deployment_root}/dist/index.js" ]]; then
   echo "Missing compiled runtime under ${deployment_root}; build before installing units." >&2
   exit 1
@@ -34,6 +67,9 @@ for command in systemctl node install python3; do
     exit 1
   }
 done
+
+# Validate and render before modifying accounts, ACLs or units.
+bootstrap_env="$(render_bootstrap_env)"
 
 id -u console-mcp >/dev/null 2>&1 || useradd --system --home-dir /var/lib/console-mcp --create-home --shell /usr/sbin/nologin console-mcp
 if [[ "${deployment_root}" == /home/* ]]; then
@@ -90,7 +126,7 @@ install -d -o console-mcp -g console-mcp -m 0750 /var/lib/console-mcp/run /var/l
 mkdir -p "${deployment_root}/var/run" "${deployment_root}/var/log" "${deployment_root}/var/transcript"
 
 if [[ ! -f "${env_target}" ]]; then
-  install -o root -g console-mcp -m 0640 "${env_example}" "${env_target}"
+  install -o root -g console-mcp -m 0640 /dev/stdin "${env_target}" <<< "${bootstrap_env}"
   echo "Created ${env_target}; fill the OAuth and bearer values before enabling the service." >&2
 else
   echo "Preserved existing ${env_target}." >&2

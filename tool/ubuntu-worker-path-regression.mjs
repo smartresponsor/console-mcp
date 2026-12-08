@@ -3,6 +3,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
 // Execute only the renderer, never the privileged installer or systemctl.
 const script = readFileSync(new URL('../ops/ubuntu/script/install-systemd.sh', import.meta.url), 'utf8');
@@ -29,8 +30,27 @@ try {
     assert.ok(rendered.includes(`NoExecPaths="${systemdFragment(workspace)}/var/artifacts/uploads"`));
     assert.match(rendered, /NoNewPrivileges=true/);
     assert.match(rendered, /ProtectSystem=strict/);
-    assert.doesNotMatch(rendered, /\/home\/alex/);
+    // The guarded executor may place this fixture under the host's home.
+    assert.doesNotMatch(rendered.replaceAll(systemdFragment(fixture), '<fixture>'), /\/home\/alex/);
     assert.doesNotMatch(rendered, /@@[A-Z_]+@@/);
   }
+  // The public preview must select both roots without touching /etc or systemd.
+  const installer = fileURLToPath(new URL('../ops/ubuntu/script/install-systemd.sh', import.meta.url));
+  const envTemplate = readFileSync(new URL('../ops/ubuntu/config/console-mcp.env.example', import.meta.url), 'utf8');
+  const alternate = { CONSOLE_MCP_ROOT: '/opt/fixture-checkout', CONSOLE_MCP_WORKSPACE_ROOT: '/srv/fixture-workspace' };
+  const renderEnv = (selected) => spawnSync('bash', [installer, '--print-env'], {
+    encoding: 'utf8', env: { ...process.env, ...selected },
+  });
+  const preview = renderEnv(alternate);
+  assert.equal(preview.status, 0, preview.stderr);
+  assert.equal(preview.stdout, envTemplate
+    .replace(/^CONSOLE_MCP_ROOT=.*$/m, `CONSOLE_MCP_ROOT=${alternate.CONSOLE_MCP_ROOT}`)
+    .replace(/^CONSOLE_MCP_WORKSPACE_ROOT=.*$/m, `CONSOLE_MCP_WORKSPACE_ROOT=${alternate.CONSOLE_MCP_WORKSPACE_ROOT}`));
+  for (const value of ['relative/path', '/opt/unsupported path', '/opt/bad%name', '/opt/bad\nname']) {
+    const denied = renderEnv({ ...alternate, CONSOLE_MCP_ROOT: value });
+    assert.notEqual(denied.status, 0);
+    assert.equal(denied.stdout, '');
+  }
+  console.log('Ubuntu bootstrap environment: PASS (selected roots only; no install)');
   console.log('Ubuntu worker renderer: PASS (escaped special paths, nested and standalone precedence, portable roots, hardening)');
 } finally { rmSync(fixture, { recursive: true, force: true }); }
