@@ -18,13 +18,15 @@ const cases = {
   looping: { count: 26, call: "read_.engine.worker.status", args: {} },
 };
 const group = process.argv[2];
+const publication = group === "publication";
 const expected = cases[group];
-assert.ok(expected, `unknown facade regression group: ${group}`);
+assert.ok(publication || expected, `unknown facade regression group: ${group}`);
 const admission = JSON.parse(await readFile(new URL("../policy/console-tool-admission.json", import.meta.url), "utf8"));
-const expectedNames = admission.declarations
-  .filter((entry) => entry.consumers.includes("chatgpt") && entry.lifecycle !== "retired" && new RegExp(`^(?:read_|write)\\.${group === "looping" ? "engine" : group}\\.`).test(entry.name))
+const admittedNames = (token) => admission.declarations
+  .filter((entry) => entry.consumers.includes("chatgpt") && entry.lifecycle !== "retired" && entry.name.split(".")[1] === token)
   .map((entry) => entry.name).sort();
-assert.equal(expectedNames.length, expected.count, `unexpected admitted ${group} inventory`);
+const expectedNames = publication ? [] : admittedNames(group === "looping" ? "engine" : group);
+if (!publication) assert.equal(expectedNames.length, expected.count, `unexpected admitted ${group} inventory`);
 
 const temp = await mkdtemp(path.join(os.tmpdir(), `console-mcp-${group}-facade-`));
 const oauthPort = await freePort();
@@ -53,12 +55,55 @@ try {
     CONSOLE_MCP_AUTH_MODE: "oauth", CONSOLE_MCP_PUBLIC_ORIGIN: audience,
     CONSOLE_MCP_OAUTH_ISSUER: issuer, CONSOLE_MCP_OAUTH_AUDIENCE: audience,
     CONSOLE_MCP_OAUTH_JWKS_URI: `${issuer}jwks`, CONSOLE_MCP_OAUTH_REQUIRED_SCOPE: "console:read",
-    ...(group === "network" ? { CONSOLE_MCP_NETWORK_FACADE_ENABLED: "1" } : {}),
+    ...(group === "network" || publication ? { CONSOLE_MCP_NETWORK_FACADE_ENABLED: "1" } : {}),
+    ...(publication ? { CONSOLE_MCP_TRANSPORT_FACADE_ENABLED: "1", CONSOLE_MCP_NETWORK_TUNNEL_SOCKET: "" } : {}),
     ...(group === "repo" ? { CONSOLE_MCP_REPO_FACADE_ENABLED: "1" } : {}),
     ...(group === "repo" ? { CONSOLE_MCP_TRANSPORT_FACADE_ENABLED: "1", CONSOLE_MCP_RELEASE_TRANSACTION_FACADE_ENABLED: "1" } : {}),
   });
   const metadata = await fetch(`${audience}/.well-known/oauth-protected-resource`);
   assert.equal(metadata.status, 200); assert.equal((await metadata.json()).resource, audience);
+  if (publication) await verifyPublication(oauthPort, { authorization: `Bearer ${token}` });
+  else await verifyFacade();
+} finally {
+  oauth?.kill("SIGTERM"); bearer?.kill("SIGTERM"); cutover?.kill("SIGTERM"); disabledNetwork?.kill("SIGTERM"); disabledRepo?.kill("SIGTERM"); jwks.close();
+  await rm(temp, { recursive: true, force: true });
+}
+
+async function verifyPublication(port, headers) {
+  async function list(route, auth) {
+    return mcp(port, route, { method: "tools/list", id: 1 }, auth);
+  }
+  function toolNames(response, route) {
+    assert.equal(response.status, 200, route);
+    assert.ok(Array.isArray(response.body.result?.tools), `no tool list at ${route}`);
+    return response.body.result.tools.map(({ name }) => name).sort();
+  }
+  const main = toolNames(await list("/mcp", headers), "/mcp");
+  // The canonical integration intentionally did not restore these four routes.
+  // Check that the missing historical endpoints don't mean deleted main tools.
+  for (const [token, count] of [["database", 17], ["window", 6], ["archive", 2], ["file", 1]]) {
+    const declared = admittedNames(token);
+    assert.equal(declared.length, count, `review ${token} admission inventory`);
+    assert.deepEqual(main.filter((name) => name.split(".")[1] === token), declared, token);
+    const legacyPath = `/mcp/${token}`;
+    assert.equal((await list(legacyPath, headers)).status, 404, legacyPath);
+    console.log(`PUBLICATION_PASS ${token} main=${count} dedicated=absent`);
+  }
+  for (const [token, route, count, obsolete] of [
+    ["network", "/mcp/network", 7, "/network/mcp"],
+    ["transport", "/transport/mcp", 1, "/mcp/transport"],
+  ]) {
+    const declared = admittedNames(token);
+    assert.equal(declared.length, count, `review ${token} admission inventory`);
+    assert.equal((await list(route)).status, 401, route);
+    assert.deepEqual(toolNames(await list(route, headers), route), declared);
+    assert.ok(declared.every((name) => !main.includes(name)), `duplicate ${token} publication`);
+    assert.equal((await list(obsolete, headers)).status, 404, obsolete);
+    console.log(`PUBLICATION_PASS ${token} main=0 dedicated=${count}`);
+  }
+}
+
+async function verifyFacade() {
   const unauthorized = await mcp(oauthPort, `/mcp/${group}`, { method: "tools/list", id: 1 });
   assert.equal(unauthorized.status, 401); assert.match(unauthorized.headers.get("www-authenticate") ?? "", /resource_metadata=/);
   const headers = { authorization: `Bearer ${token}` };
@@ -231,8 +276,7 @@ try {
     }
     assert.equal(cutoverMain.body.result.tools.length, baseline.body.result.tools.length, "Network exclusion must be independent of legacy cutover flag");
     const deniedMain = await mcp(cutoverPort, "/mcp", { method: "tools/call", id: 12, params: { name: expected.call, arguments: expected.args } }, cutoverHeaders);
-    assert.equal(deniedMain.status, 200);
-    assert.ok(deniedMain.body.error || deniedMain.body.result?.isError, "hidden tool call must not execute on main endpoint");
+    assertNotAdmitted(deniedMain, "hidden tool call must not execute on main endpoint");
     // A disabled Network façade must never cause its tools to reappear on /mcp.
     const disabledPort = await freePort();
     const disabledAudience = `http://127.0.0.1:${disabledPort}`;
@@ -256,8 +300,7 @@ try {
     for (const name of expectedNames) {
       const args = name === expected.call ? expected.args : {};
       const mainCall = await mcp(cutoverPort, "/mcp", { method: "tools/call", id: 17, params: { name, arguments: args } }, cutoverHeaders);
-      assert.equal(mainCall.status, 200);
-      assert.ok(mainCall.body.error || mainCall.body.result?.isError, `main ChatGPT unexpectedly executed ${name}`);
+      assertNotAdmitted(mainCall, `main ChatGPT unexpectedly executed ${name}`);
     }
   }
   await new Promise((resolve) => setTimeout(resolve, 50));
@@ -268,9 +311,6 @@ try {
   const crossConsumer = await mcp(bearerPort, `/mcp/${group}`, { method: "tools/list", id: 6 }, { authorization: "Bearer facade-bearer" });
   assert.equal(crossConsumer.status, 404);
   console.log(JSON.stringify({ ok: true, group, toolCount: tools.length, schemaFingerprint: fingerprint, oauth: true, unauthorized: true, crossConsumerDenied: true, legacyMcpPreserved: true }));
-} finally {
-  oauth?.kill("SIGTERM"); bearer?.kill("SIGTERM"); cutover?.kill("SIGTERM"); disabledNetwork?.kill("SIGTERM"); disabledRepo?.kill("SIGTERM"); jwks.close();
-  await rm(temp, { recursive: true, force: true });
 }
 
 function assertNotAdmitted(response, message) {
