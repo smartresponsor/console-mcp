@@ -35,6 +35,28 @@ const many = [
 assert.equal(parseLinuxRoutes(many).routes.length, 128);
 assert.equal(parseLinuxRoutes(many).truncated, true);
 
+if (process.platform === "linux") {
+  for (const [inspect, source, reason, rows] of [
+    [inspectHostRoutes, "/proc/net/route", "ROUTE_SNAPSHOT_UNAVAILABLE", "routes"],
+    [inspectHostNeighbors, "/proc/net/arp", "ARP_SNAPSHOT_UNAVAILABLE", "neighbors"],
+  ]) {
+    for (const [code, snapshotFailure] of [
+      ["EACCES", "access_denied"], ["EPERM", "access_denied"],
+      ["ENOENT", "source_unavailable"], ["ENOTDIR", "source_unavailable"],
+      ["EIO", "io_error"], [null, "io_error"],
+    ]) {
+      const result = await inspect(async actualPath => {
+        assert.equal(actualPath, source);
+        throw Object.assign(new Error("private diagnostic detail"), { code });
+      });
+      assert.deepEqual(result, {
+        ok: false, platform: "linux", source, reason, snapshotFailure,
+        truncated: false, discarded: 0, [rows]: [],
+      });
+    }
+  }
+}
+
 const liveRoutes = await inspectHostRoutes();
 const liveArp = await inspectHostNeighbors();
 for (const snapshot of [liveRoutes, liveArp]) {
