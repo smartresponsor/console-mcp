@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-// Execute only the renderer, never the privileged installer or systemctl.
+// Execute the renderer and rootless checks, never install or call systemctl.
 const script = readFileSync(new URL('../ops/ubuntu/script/install-systemd.sh', import.meta.url), 'utf8');
 const renderer = script.match(/<<'UNIT_PY'\n([\s\S]*?)\nUNIT_PY/)[1];
 const fixture = mkdtempSync(join(tmpdir(), 'worker-render-'));
@@ -117,5 +117,33 @@ try {
     assert.equal(denied.stdout, '');
   }
   console.log('Ubuntu bootstrap environment: PASS (selected roots only; no install)');
+  const copiedOps = join(fixture, 'check-source', 'ops', 'ubuntu');
+  const scratch = join(fixture, 'check-scratch');
+  const sentinels = join(fixture, 'host-command-sentinels');
+  mkdirSync(copiedOps, { recursive: true });
+  mkdirSync(scratch);
+  mkdirSync(sentinels);
+  for (const dir of ['script', 'systemd', 'config']) {
+    cpSync(fileURLToPath(new URL(`../ops/ubuntu/${dir}`, import.meta.url)), join(copiedOps, dir), { recursive: true });
+  }
+  const hostCall = join(fixture, 'unexpected-host-command');
+  for (const command of ['id', 'useradd', 'setfacl', 'systemctl', 'install', 'runuser', 'chmod']) {
+    writeFileSync(join(sentinels, command), '#!/bin/sh\nprintf bad >"$HOST_CALL"\nexit 97\n', { mode: 0o755 });
+  }
+  const check = () => spawnSync('bash', [join(copiedOps, 'script', 'install-systemd.sh'), '--check'], {
+    encoding: 'utf8', env: { ...process.env, CONSOLE_MCP_ROOT: strictRoot, CONSOLE_MCP_WORKSPACE_ROOT: strictWorkspace,
+      PATH: sentinels + delimiter + process.env.PATH, TMPDIR: scratch, HOST_CALL: hostCall },
+  });
+  const validCheck = check();
+  assert.equal(validCheck.status, 0, validCheck.stderr);
+  assert.match(validCheck.stdout, /OK \(not installed\)/);
+  const lastTemplate = join(copiedOps, 'systemd', 'browser-mcp-worker.service');
+  writeFileSync(lastTemplate, readFileSync(lastTemplate, 'utf8') + '\n@@BROKEN_OPTIONAL_MARKER@@\n');
+  const badCheck = check();
+  assert.notEqual(badCheck.status, 0);
+  assert.match(badCheck.stderr, /Unknown systemd template markers: @@BROKEN_OPTIONAL_MARKER@@/);
+  assert.equal(existsSync(hostCall), false);
+  assert.deepEqual(readdirSync(scratch), []);
+  console.log('Ubuntu installer preflight: PASS (no privileged commands, late template refused, scratch removed)');
   console.log('Ubuntu worker renderer: PASS (escaped special paths, nested and standalone precedence, portable roots, hardening)');
 } finally { rmSync(fixture, { recursive: true, force: true }); }
