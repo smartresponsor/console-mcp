@@ -1,9 +1,8 @@
 import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
-import { readFile, rm, writeFile, mkdtemp } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { createHash } from "node:crypto";
+import { cp, readFile, rm, writeFile, mkdtemp, mkdir } from "node:fs/promises";
+import { createHash, randomInt } from "node:crypto";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { generateKeyPair, exportJWK, SignJWT } from "jose";
@@ -11,16 +10,6 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-if (!rootDir.endsWith("/transport-facade-sprint1-validation")) {
-  throw new Error("HTTP delivery integration requires the dedicated isolated validation checkout");
-}
-const fixtureInbox = await mkdtemp(path.join(tmpdir(), "transport-http-inbox-"));
-const registryPath = path.join(rootDir, "policy", "json-transport-destinations.json");
-const originalRegistry = await readFile(registryPath, "utf8");
-await writeFile(registryPath, JSON.stringify({ "test/inbox": { inboxPath: fixtureInbox, fileMode: 384 } }, null, 2) + "\n");
-
-const node = process.execPath;
-
 const issuerKeys = await generateKeyPair("RS256");
 const publicJwk = await exportJWK(issuerKeys.publicKey);
 publicJwk.kid = "console-mcp-smoke";
@@ -28,20 +17,14 @@ publicJwk.use = "sig";
 publicJwk.alg = "RS256";
 
 const issuerPort = await getFreePort();
-const consolePort = await getFreePort();
+let consolePort;
+do { consolePort = await getFreePort(); } while (consolePort === issuerPort);
 const issuerOrigin = `http://127.0.0.1:${issuerPort}/`;
 const issuerOriginNoSlash = issuerOrigin.slice(0, -1);
 const consoleOrigin = `http://127.0.0.1:${consolePort}`;
 const jwksPath = "/.well-known/jwks.json";
 const jwksUri = new URL(jwksPath, issuerOrigin).toString();
 const scope = "console:write";
-const transcriptDir = path.join(rootDir, "var", "transcript");
-const httpTracePath = path.join(transcriptDir, "http-trace.ndjson");
-const oauthDebugPath = path.join(transcriptDir, "oauth-debug.ndjson");
-
-await rm(httpTracePath, { force: true });
-await rm(oauthDebugPath, { force: true });
-
 const issuerServer = createServer(async (req, res) => {
   if (!req.url) {
     res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" });
@@ -73,39 +56,50 @@ const issuerServer = createServer(async (req, res) => {
   res.end("Not found.");
 });
 
-await listen(issuerServer, issuerPort);
-
-const serverEnv = {
-  ...process.env,
-  CONSOLE_MCP_AUTH_MODE: "oauth",
-  CONSOLE_MCP_SERVER_NAME: "oauth-smoke-mcp",
-  CONSOLE_MCP_PUBLIC_ORIGIN: consoleOrigin,
-  CONSOLE_MCP_OAUTH_ISSUER: issuerOrigin,
-  CONSOLE_MCP_OAUTH_AUDIENCE: consoleOrigin,
-  CONSOLE_MCP_OAUTH_REQUIRED_SCOPE: "console:read",
-  CONSOLE_MCP_OAUTH_WRITE_SCOPE: scope,
-  CONSOLE_MCP_TRANSPORT_FACADE_ENABLED: "1",
-  CONSOLE_MCP_OAUTH_JWKS_URI: jwksUri,
-  CONSOLE_MCP_TRACE: "1",
-  CONSOLE_MCP_OAUTH_DEBUG: "1",
-  CONSOLE_MCP_HOST: "127.0.0.1",
-  CONSOLE_MCP_PORT: String(consolePort),
-  CONSOLE_MCP_MANAGED_RUNTIME: "watchdog-session-relay",
-  CONSOLE_MCP_BEARER_TOKEN: "",
-};
-
-const server = spawn(node, ["dist/index.js"], {
-  cwd: rootDir,
-  env: serverEnv,
-  stdio: ["ignore", "pipe", "pipe"],
-  windowsHide: true,
-});
-
+// Keep the fixture next to installed dependencies so its copied modules can
+// resolve them without installation, symlinks, or a specially named checkout.
+const fixtureRoot = await mkdtemp(path.join(rootDir, "node_modules", ".transport-http-"));
+const transcriptDir = path.join(fixtureRoot, "transcript");
+let server;
 const logs = [];
-server.stdout.on("data", (chunk) => logs.push(String(chunk)));
-server.stderr.on("data", (chunk) => logs.push(String(chunk)));
 
 try {
+  const fixtureInbox = await prepareFixture(fixtureRoot);
+  await listen(issuerServer, issuerPort);
+
+  const inheritedEnv = Object.fromEntries(Object.entries(process.env)
+    .filter(([name]) => !/^(?:CONSOLE_MCP_|NODE_OPTIONS$|NODE_PATH$)/i.test(name)));
+  const serverEnv = {
+    ...inheritedEnv,
+    CONSOLE_MCP_AUTH_MODE: "oauth",
+    CONSOLE_MCP_SERVER_NAME: "oauth-smoke-mcp",
+    CONSOLE_MCP_PUBLIC_ORIGIN: consoleOrigin,
+    CONSOLE_MCP_OAUTH_ISSUER: issuerOrigin,
+    CONSOLE_MCP_OAUTH_AUDIENCE: consoleOrigin,
+    CONSOLE_MCP_OAUTH_REQUIRED_SCOPE: "console:read",
+    CONSOLE_MCP_OAUTH_WRITE_SCOPE: scope,
+    CONSOLE_MCP_TRANSPORT_FACADE_ENABLED: "1",
+    CONSOLE_MCP_OAUTH_JWKS_URI: jwksUri,
+    CONSOLE_MCP_TRACE: "1",
+    CONSOLE_MCP_OAUTH_DEBUG: "1",
+    CONSOLE_MCP_HOST: "127.0.0.1",
+    CONSOLE_MCP_PORT: String(consolePort),
+    CONSOLE_MCP_MANAGED_RUNTIME: "smoke-test",
+    CONSOLE_MCP_RELEASE_PROBE: "1",
+    CONSOLE_MCP_WORKSPACE_ROOT: fixtureRoot,
+    CONSOLE_MCP_TRANSCRIPT_DIR: transcriptDir,
+  };
+
+  server = spawn(process.execPath, ["dist/index.js"], {
+    cwd: fixtureRoot,
+    env: serverEnv,
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
+  });
+  server.stdout.on("data", (chunk) => logs.push(String(chunk)));
+  server.stderr.on("data", (chunk) => logs.push(String(chunk)));
+  server.on("error", (error) => logs.push(String(error)));
+
   await waitForMetadata(`${consoleOrigin}/.well-known/oauth-protected-resource`);
 
   const metadataResponse = await fetch(`${consoleOrigin}/.well-known/oauth-protected-resource`);
@@ -206,8 +200,8 @@ try {
   assert(readResponse.status === 401, "read-scoped token denied");
   assert((readResponse.headers.get("WWW-Authenticate") ?? "").includes('scope="console:write"'), "write scope challenge");
 
-  const httpTrace = await readNdjson(httpTracePath);
-  const oauthDebug = await readNdjson(oauthDebugPath);
+  const httpTrace = await readNdjson(path.join(transcriptDir, "http-trace.ndjson"));
+  const oauthDebug = await readNdjson(path.join(transcriptDir, "oauth-debug.ndjson"));
   assert(httpTrace.length >= 3, "http trace entries written");
   assert(oauthDebug.length >= 1, "oauth debug entries written");
   assert(httpTrace.every((entry) => typeof entry.path === "string" && typeof entry.status_code === "number"), "http trace schema");
@@ -225,15 +219,31 @@ try {
     http_collision: "TRANSPORT_BATCH_COLLISION",
   }, null, 2));
 } finally {
-  await writeFile(registryPath, originalRegistry);
-  await rm(fixtureInbox, { recursive: true, force: true });
-  await closeServer(issuerServer);
-  if (!server.killed) {
-    server.kill("SIGTERM");
+  try {
+    if (server?.pid && server.exitCode === null && server.signalCode === null) {
+      const exited = once(server, "exit");
+      server.kill("SIGTERM");
+      await exited;
+    }
+  } finally {
+    await closeServer(issuerServer);
+    await rm(fixtureRoot, { recursive: true, force: true, maxRetries: 4 });
   }
-  if (server.exitCode === null && server.signalCode === null) {
-    await once(server, "exit").catch(() => undefined);
-  }
+}
+
+async function prepareFixture(root) {
+  const registry = "json-transport-destinations.json";
+  await cp(path.join(rootDir, "dist"), path.join(root, "dist"), { recursive: true });
+  await cp(path.join(rootDir, "package.json"), path.join(root, "package.json"));
+  await cp(path.join(rootDir, "policy"), path.join(root, "policy"), {
+    recursive: true, filter: (source) => source !== path.join(rootDir, "policy", registry),
+  });
+  const inbox = path.join(root, "inbox");
+  await mkdir(inbox, { mode: 0o700 });
+  await writeFile(path.join(root, "policy", registry),
+    JSON.stringify({ "test/inbox": { inboxPath: inbox, fileMode: 0o600 } }) + "\n",
+    { flag: "wx" });
+  return inbox;
 }
 
 function assert(condition, label) {
@@ -273,16 +283,18 @@ async function waitForMetadata(url) {
 }
 
 async function getFreePort() {
-  const server = createServer();
-  await listen(server, 0);
-  const address = server.address();
-  const port = typeof address === "object" && address ? address.port : null;
-  await closeServer(server);
-  if (!port) {
-    throw new Error("Unable to allocate a free port.");
+  for (let attempt = 0; attempt < 32; attempt++) {
+    const server = createServer();
+    const port = randomInt(49152, 65536);
+    try {
+      await listen(server, port);
+      await closeServer(server);
+      return port;
+    } catch (error) {
+      if (error.code !== "EADDRINUSE" && error.code !== "EACCES") throw error;
+    }
   }
-
-  return port;
+  throw new Error("Unable to allocate a high loopback port for the release probe.");
 }
 
 function listen(server, port) {
