@@ -145,17 +145,24 @@ try {
 
   const tools = await client.listTools();
 
-  const forbidden = await client.callTool({ name: "read_.system.console.describe", arguments: {} }).then(
-    (result) => ({ denied: result.isError === true || /not found|unknown tool|not registered/i.test(JSON.stringify(result)), response: JSON.stringify(result).slice(0,1000) }),
-    (error) => ({ denied: /not found|unknown tool|not registered/i.test(String(error)), error: String(error).slice(0,600) }),
-  );
-  assert(forbidden.denied, `non-transport tool denied: ${JSON.stringify(forbidden)}`);
+  const forbidden = await fetch(`${consoleOrigin}/transport/mcp`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+      Accept: "application/json, text/event-stream",
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call",
+      params: { name: "read_.system.console.describe", arguments: {} } }),
+  });
+  assert(forbidden.status === 403, "non-transport tool denied by admission");
+  assert((await forbidden.json()).error?.code === -32003, "admission error code");
 
   const artifact = { batchId: "transport_http_fixture", kind: "transport-integration-test", data: { verified: true } };
   const expectedSha256 = createHash("sha256").update(JSON.stringify(artifact, null, 2) + "\n").digest("hex");
   const args = { destination: "test/inbox", artifact, expectedSha256 };
   const first = JSON.parse(readTextResult(await client.callTool({ name: "write.transport.json.artifact", arguments: args })));
-  assert(first.ok === true && first.status === "TRANSPORT_DELIVERED", "HTTP tool delivery");
+  assert(first.ok === true && first.status === "TRANSPORT_DELIVERED", `HTTP tool delivery: ${JSON.stringify(first)}`);
   assert(first.sha256 === expectedSha256, "HTTP receipt hash");
   const delivered = await readFile(path.join(fixtureInbox, artifact.batchId + ".json"), "utf8");
   assert(delivered === JSON.stringify(artifact, null, 2) + "\n", "HTTP delivered bytes");
