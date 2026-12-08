@@ -52,3 +52,58 @@ test("JSON transport refuses symlink and hardlink idempotency targets",async()=>
   assert.equal((await readFile(other,"utf8")),JSON.stringify(artifact,null,2)+"\n");
  }finally{await rm(root,{recursive:true,force:true});}
 });
+
+test("JSON transport hashes and preserves the exact UTF-8 inbox bytes", async () => {
+  const inbox = await mkdtemp(path.join(tmpdir(), "cmcp-json-wire-"));
+  const destination = "test-consumer/inbox";
+  const registry = { [destination]: { inboxPath: inbox } };
+  const wireArtifact = {
+    schemaVersion: "1.0",
+    batchId: "transport-wire-bytes",
+    payload: { caption: "café ☕", steps: ["one", "two"] },
+  };
+  // Pin the wire bytes and digest separately from the producer's serializer.
+  const bytes = Buffer.from([
+    "{",
+    '  "schemaVersion": "1.0",',
+    '  "batchId": "transport-wire-bytes",',
+    '  "payload": {',
+    '    "caption": "café ☕",',
+    '    "steps": [',
+    '      "one",',
+    '      "two"',
+    "    ]",
+    "  }",
+    "}",
+    "",
+  ].join("\n"), "utf8");
+  const digest = "b6ef54037314ff01380d0e91951c12ad8df3bb1d5493aa607a62a27a0a87d491";
+  const input = { destination, artifact: wireArtifact, expectedSha256: digest };
+  const stored = path.join(inbox, wireArtifact.batchId + ".json");
+  try {
+    assert.equal(canonicalJsonSha256(wireArtifact), digest);
+    const first = await deliverJsonArtifact(input, registry);
+    const replay = await deliverJsonArtifact(input, registry);
+    assert.equal(first.status, "TRANSPORT_DELIVERED");
+    assert.equal(replay.status, "TRANSPORT_ALREADY_DELIVERED");
+    for (const receipt of [first, replay]) {
+      assert.equal(receipt.sha256, digest);
+      assert.equal(receipt.bytes, bytes.length);
+    }
+
+    // Objects with reordered fields can be equal as JSON values, but they
+    // are not a replay under the byte-for-byte inbox contract.
+    const reordered = { ...wireArtifact, payload: { steps: ["one", "two"], caption: "café ☕" } };
+    const reorderedDigest = canonicalJsonSha256(reordered);
+    assert.deepEqual(reordered, wireArtifact);
+    assert.notEqual(reorderedDigest, digest);
+    await assert.rejects(
+      () => deliverJsonArtifact({ ...input, artifact: reordered, expectedSha256: reorderedDigest }, registry),
+      /TRANSPORT_BATCH_COLLISION/,
+    );
+    assert.deepEqual(await readFile(stored), bytes);
+    assert.deepEqual(await readdir(inbox), [wireArtifact.batchId + ".json"]);
+  } finally {
+    await rm(inbox, { recursive: true, force: true });
+  }
+});
