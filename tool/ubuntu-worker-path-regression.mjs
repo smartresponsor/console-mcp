@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -34,6 +34,34 @@ try {
     assert.doesNotMatch(rendered.replaceAll(systemdFragment(fixture), '<fixture>'), /\/home\/alex/);
     assert.doesNotMatch(rendered, /@@[A-Z_]+@@/);
   }
+  const browserTemplate = fileURLToPath(new URL('../ops/ubuntu/systemd/console-mcp-browser.service', import.meta.url));
+  const renderBrowser = (source, target) => spawnSync('python3', ['-c', renderer, source, target, root, workspace],
+    { encoding: 'utf8' });
+  const browserUnit = join(fixture, 'console-mcp-browser.service');
+  const browser = renderBrowser(browserTemplate, browserUnit);
+  assert.equal(browser.status, 0, browser.stderr);
+  const installedBrowserUnit = readFileSync(browserUnit, 'utf8');
+  assert.ok(installedBrowserUnit.includes(`ExecStart="${systemdFragment(root)}/ops/ubuntu/script/run-browser.sh"`));
+  for (const directive of ['ReadWritePaths', 'NoExecPaths']) {
+    assert.ok(installedBrowserUnit.includes(`${directive}="${systemdFragment(workspace)}/var/artifacts/uploads"`));
+  }
+  assert.match(installedBrowserUnit, /^User=console-mcp$/m);
+  assert.match(installedBrowserUnit, /^Group=console-mcp$/m);
+  assert.match(installedBrowserUnit, /^AppArmorProfile=msedge$/m);
+  assert.match(installedBrowserUnit, /^ProtectSystem=strict$/m);
+  assert.match(installedBrowserUnit, /^NoNewPrivileges=yes$/m);
+  assert.doesNotMatch(installedBrowserUnit.replaceAll(systemdFragment(fixture), '<fixture>'), /\/home\/alex/);
+  assert.doesNotMatch(installedBrowserUnit, /@@[A-Z_]+@@/);
+
+  const badTemplate = join(fixture, 'unknown-marker.service');
+  const refusedUnit = join(fixture, 'refused.service');
+  writeFileSync(badTemplate, readFileSync(browserTemplate, 'utf8').replace('@@DEPLOYMENT_ROOT@@', '@@UNKNOWN_ROOT@@'));
+  const refused = renderBrowser(badTemplate, refusedUnit);
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /Unknown systemd template markers: @@UNKNOWN_ROOT@@/);
+  assert.equal(existsSync(refusedUnit), false);
+  console.log('Ubuntu browser unit: PASS (portable paths, unchanged confinement, unknown-marker refusal)');
+
   // The public preview must select both roots without touching /etc or systemd.
   const installer = fileURLToPath(new URL('../ops/ubuntu/script/install-systemd.sh', import.meta.url));
   const envTemplate = readFileSync(new URL('../ops/ubuntu/config/console-mcp.env.example', import.meta.url), 'utf8');
