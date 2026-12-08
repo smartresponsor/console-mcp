@@ -58,13 +58,50 @@ const baseWithoutReview = new Set([...canonical].filter(name => !reviewOnly.incl
 assert.deepEqual(ownerRepoFacadeToolNames(baseWithoutReview, baseWithoutReview), owner);
 assert.deepEqual(repoFacadeToolNames(baseWithoutReview, baseWithoutReview), legacy);
 
-const registry = { forConsumerIncluding(consumer, names) {
-  return { consumer, toolNames: names, toolCount: names.size };
-} };
+// Model the published policy using the real projection engine, without
+// importing Console's listener or executing any real tool handlers.
+const admissionManifest = JSON.parse(readFileSync(
+  new URL("../policy/console-tool-admission.json", import.meta.url), "utf8",
+));
+const declarations = admissionManifest.declarations;
+const manifestRegistry = CanonicalToolRegistry.build(sink => {
+  for (const { name } of declarations) sink.registerTool(name, {});
+});
+const registeredNames = new Set(manifestRegistry.descriptors.map(tool => tool.name));
+const admittedChatGpt = manifestRegistry.forConsumer("chatgpt").toolNames;
+const expectedOwnerUniverse = new Set(OWNER_REPO_FACADE_TOOL_NAMES);
+assert.deepEqual(repoFacadeToolNames(registeredNames, admittedChatGpt), legacy);
+assert.deepEqual(ownerRepoFacadeToolNames(registeredNames, admittedChatGpt), owner);
+assert.deepEqual(ownerRepoFacadeToolNames(registeredNames, admittedChatGpt, true), review);
+
+const namesFromPolicy = (consumer) => declarations
+  .filter(entry => entry.lifecycle !== "retired" && entry.consumers.includes(consumer))
+  .map(entry => entry.name);
+const grouped = manifestRegistry.forSecondToken("chatgpt", "repo");
+const expectedGrouped = namesFromPolicy("chatgpt").filter(name => /^(?:read_|write)\.repo\./.test(name)).sort();
+assert.equal(grouped.toolCount, 69);
+assert.deepEqual([...grouped.toolNames].sort(), expectedGrouped);
+assert.deepEqual([...expectedOwnerUniverse].filter(name => !grouped.toolNames.has(name)).sort(), [
+  "read_.git.repo.compare",
+  "read_.git.repo.inspect",
+  "write.git.repo.fast_forward",
+  "write.git.repo.fetch",
+], "the four git-domain capabilities belong to the owner universe, not the repo group");
+
+const isolatedGroup = excludeOwnerRepositoryTools(manifestRegistry, grouped);
+assert.equal(isolatedGroup.toolCount, 32);
+assert.deepEqual([...isolatedGroup.toolNames].sort(), expectedGrouped.filter(name => !expectedOwnerUniverse.has(name)));
+assert.ok(reviewOnly.every(name => grouped.toolNames.has(name) && !isolatedGroup.toolNames.has(name)),
+  "owner routing must exclude review-only tools without publishing them on the owner route");
 for (const consumer of ["chatgpt", "codex", "runner"]) {
-  const projection = excludeOwnerRepositoryTools(registry, { consumer, toolNames: canonical });
-  assert.deepEqual([...projection.toolNames], [unrelated]);
+  const ordinary = manifestRegistry.forConsumer(consumer);
+  const isolated = excludeOwnerRepositoryTools(manifestRegistry, ordinary);
+  const expected = namesFromPolicy(consumer).sort();
+  assert.deepEqual([...isolated.toolNames].sort(), expected.filter(name => !expectedOwnerUniverse.has(name)));
+  assert.deepEqual([...manifestRegistry.forConsumer(consumer).toolNames].sort(), expected,
+    "exclusion must not mutate canonical admission");
 }
+console.log("REPO_POLICY_MATRIX_PASS legacy=8 owner=39 review=41 grouped=69 groupedAfterOwnerExclusion=32");
 assert.ok(owner.has("write.repo.git.push.current.set.upstream"));
 assert.equal(legacy.has("write.repo.git.push.current.set.upstream"), false);
 assert.ok(legacy.has("write.repo.git.push.current.branch"));
