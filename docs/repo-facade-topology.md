@@ -19,6 +19,26 @@ catalog distinctions. The workspace proposal in
 [PR #378](https://github.com/smartresponsor/console-mcp/pull/378) covers the
 broader platform and is not superseded by this focused inventory.
 
+## Publication is not execution ownership
+
+Facade rollout can change which endpoint advertises a capability in
+`tools/list` and accepts its `tools/call`. It does not move the handler,
+its arguments, execution policy, or audit authority out of Console MCP.
+A publication-only change neither introduces an executor nor requires a new
+consumer repository.
+
+[Stage 06 Release](../tool/stage06-release-extended-http-regression.mjs) is the test
+example: the preview advertises five additional Release tools without
+changing primary MCP. The gated cutover removes those same five names
+from primary publication while retaining their descriptions and schemas
+on the Release facade. The test confirms publication, not a live rollout
+or authority to run an activation.
+
+Apply the same distinction to Repo: the [standalone adapter](../src/engine/repo-standalone-runtime.ts)
+is existing compatibility topology, not the desired owner of Git execution.
+Do not infer that retaining its connector label or endpoint requires retaining
+an independent executor. Migration remains separately gated below.
+
 ## Evidence boundary
 
 Record observation time with the client catalog, listener identity, and
