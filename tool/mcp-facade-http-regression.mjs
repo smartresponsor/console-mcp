@@ -12,7 +12,7 @@ import { TRANSPORT_FACADE_TOOL_NAMES } from "../dist/engine/transport-facade-too
 
 const cases = {
   repo: { count: 69, call: "read_.repo.git.worktree.list", args: { workspacePath: process.env.CONSOLE_MCP_TEST_REPO_WORKSPACE ?? process.cwd() } },
-  runtime: { count: 15, call: "read_.runtime.environment.status", args: {} },
+  runtime: { count: 15, call: "read_.runtime.watchdog.status", args: { workspacePath: process.cwd() } },
   browser: { count: 51, call: "read_.browser.edge.session.status", args: {} },
   network: { count: 7, call: "read_.network.http.probe", args: { url: "http://127.0.0.1", method: "HEAD" } },
   looping: { count: 26, call: "read_.engine.worker.status", args: {} },
@@ -64,6 +64,7 @@ try {
   const headers = { authorization: `Bearer ${token}` };
   const initialized = await mcp(oauthPort, `/mcp/${group}`, { method: "initialize", id: 2, params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "facade-regression", version: "1" } } }, headers);
   assert.equal(initialized.status, 200); assert.ok(initialized.body.result?.protocolVersion);
+  if (group === "runtime") assert.equal(initialized.headers.get("mcp-session-id"), null);
   const listed = await mcp(oauthPort, `/mcp/${group}`, { method: "tools/list", id: 3 }, headers);
   assert.equal(listed.status, 200);
   const tools = listed.body.result.tools;
@@ -75,6 +76,28 @@ try {
   assert.equal(called.status, 200); assert.ok(called.body.result && !called.body.error, JSON.stringify(called.body));
   const baseline = await mcp(oauthPort, "/mcp", { method: "tools/list", id: 5 }, headers);
   assert.equal(baseline.status, 200); assert.ok(baseline.body.result.tools.length > tools.length);
+  if (group === "runtime") {
+    assert.notEqual(called.body.result.isError, true, "watchdog status returned a tool error");
+    const text = called.body.result.content?.find(item => item.type === "text")?.text;
+    assert.ok(text, "watchdog status did not return a text envelope");
+    const status = JSON.parse(text);
+    assert.equal(status.command, "watchdog-status");
+    assert.equal(status.status, "DEV_CONSOLE_COMMAND_COMPLETED");
+    assert.equal(status.exitCode, 0);
+    assert.equal(status.stderr, "");
+    // An isolated checkout has no watchdog history. Require that exact state,
+    // not a generic handler error or a claim that a watchdog is healthy.
+    assert.equal(status.parsed_json?.status, "NEVER_RUN");
+    const shape = ({ name, description, inputSchema }) => ({ name, description, inputSchema });
+    const main = new Map(baseline.body.result.tools.map(tool => [tool.name, shape(tool)]));
+    for (const tool of tools) assert.deepEqual(shape(tool), main.get(tool.name), tool.name);
+    const repeated = await mcp(oauthPort, "/mcp/runtime", { method: "tools/list", id: 130 }, headers);
+    assert.equal(repeated.status, 200);
+    const order = entries => entries.map(shape).sort((a,b) => a.name.localeCompare(b.name));
+    assert.deepEqual(order(repeated.body.result.tools), order(tools));
+    const denied = await mcp(oauthPort, "/mcp/runtime", { method: "tools/list", id: 131 });
+    assert.equal(denied.status, 401, "a subsequent request must carry its own authorization");
+  }
   // NET282 ownership is independent of the optional in-process Repo endpoint.
   // All eight tools remain admitted in canonical registry but never callable via main /mcp.
   const mainNames = new Set(baseline.body.result.tools.map((tool) => tool.name));
@@ -261,14 +284,25 @@ function assertNotAdmitted(response, message) {
 }
 
 async function freePort() {
-  const server = http.createServer();
-  await new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
-  });
-  const { port } = server.address();
-  await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
-  return port;
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const server = http.createServer();
+    // The release-probe runtime requires a high loopback port. Linux
+    // ephemeral allocation may return a lower port; Windows reserves some.
+    const candidate = attempt < 5 ? 0 : crypto.randomInt(49152, 65536);
+    try {
+      await new Promise((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(candidate, "127.0.0.1", resolve);
+      });
+    } catch (error) {
+      if (error.code === "EADDRINUSE" || error.code === "EACCES") continue;
+      throw error;
+    }
+    const { port } = server.address();
+    await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    if (port >= 49152) return port;
+  }
+  throw new Error("No high loopback port available for the runtime fixture");
 }
 async function startRuntime(port, transcript, extra) {
   const child = spawn(process.execPath, ["dist/index.js"], { cwd: process.cwd(), env: { ...process.env, CONSOLE_MCP_MANAGED_RUNTIME: "smoke-test", CONSOLE_MCP_RELEASE_PROBE: "1", CONSOLE_MCP_HOST: "127.0.0.1", CONSOLE_MCP_PORT: String(port), CONSOLE_MCP_TRANSCRIPT_DIR: transcript, ...extra }, stdio: ["ignore", "pipe", "pipe"] });
