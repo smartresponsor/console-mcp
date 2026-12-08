@@ -71,6 +71,17 @@ export function parseLinuxArp(input: string): { neighbors: Neighbor[]; truncated
   return { neighbors, truncated: lines.length - discarded > MAX_ROWS, discarded };
 }
 
+type SnapshotFailure = "access_denied" | "source_unavailable" | "size_limit" | "io_error";
+class SnapshotSizeLimitError extends Error {}
+
+function classifySnapshotFailure(error: unknown): SnapshotFailure {
+  if (error instanceof SnapshotSizeLimitError) return "size_limit";
+  const code = error && typeof error === "object" && "code" in error ? error.code : null;
+  if (code === "EACCES" || code === "EPERM") return "access_denied";
+  if (code === "ENOENT" || code === "ENOTDIR") return "source_unavailable";
+  return "io_error";
+}
+
 async function boundedRead(file: string): Promise<string> {
   // Kernel pseudo-files report size 0: read at most MAX_BYTES+1 bytes
   // rather than loading arbitrary kernel table sizes into process memory.
@@ -85,15 +96,15 @@ async function boundedRead(file: string): Promise<string> {
       total += result.bytesRead;
       chunks.push(part.subarray(0, result.bytesRead));
     }
-    if (total > MAX_BYTES) throw new Error("KERNEL_SNAPSHOT_TOO_LARGE");
+    if (total > MAX_BYTES) throw new SnapshotSizeLimitError("KERNEL_SNAPSHOT_TOO_LARGE");
     return Buffer.concat(chunks, total).toString("utf8");
   } finally {
     await fd.close();
   }
 }
 
-export async function inspectHostRoutes(): Promise<{
-  ok: boolean; platform: string; source: string; reason?: string; truncated: boolean;
+export async function inspectHostRoutes(readLinuxSnapshot = boundedRead): Promise<{
+  ok: boolean; platform: string; source: string; reason?: string; snapshotFailure?: SnapshotFailure; truncated: boolean;
   discarded: number; routes: Route[];
 }> {
   const osName = platform();
@@ -101,16 +112,16 @@ export async function inspectHostRoutes(): Promise<{
   if (osName !== "linux") return { ok: false, platform: osName, source: "unsupported",
     reason: "ROUTE_SNAPSHOT_UNSUPPORTED_ON_PLATFORM", truncated: false, discarded: 0, routes: [] };
   try {
-    const data = parseLinuxRoutes(await boundedRead("/proc/net/route"));
+    const data = parseLinuxRoutes(await readLinuxSnapshot("/proc/net/route"));
     return { ok: true, platform: osName, source: "/proc/net/route", ...data };
-  } catch {
+  } catch (error) {
     return { ok: false, platform: osName, source: "/proc/net/route",
-      reason: "ROUTE_SNAPSHOT_UNAVAILABLE", truncated: false, discarded: 0, routes: [] };
+      reason: "ROUTE_SNAPSHOT_UNAVAILABLE", snapshotFailure: classifySnapshotFailure(error), truncated: false, discarded: 0, routes: [] };
   }
 }
 
-export async function inspectHostNeighbors(): Promise<{
-  ok: boolean; platform: string; source: string; reason?: string; truncated: boolean;
+export async function inspectHostNeighbors(readLinuxSnapshot = boundedRead): Promise<{
+  ok: boolean; platform: string; source: string; reason?: string; snapshotFailure?: SnapshotFailure; truncated: boolean;
   discarded: number; neighbors: Neighbor[];
 }> {
   const osName = platform();
@@ -118,10 +129,10 @@ export async function inspectHostNeighbors(): Promise<{
   if (osName !== "linux") return { ok: false, platform: osName, source: "unsupported",
     reason: "ARP_SNAPSHOT_UNSUPPORTED_ON_PLATFORM", truncated: false, discarded: 0, neighbors: [] };
   try {
-    const data = parseLinuxArp(await boundedRead("/proc/net/arp"));
+    const data = parseLinuxArp(await readLinuxSnapshot("/proc/net/arp"));
     return { ok: true, platform: osName, source: "/proc/net/arp", ...data };
-  } catch {
+  } catch (error) {
     return { ok: false, platform: osName, source: "/proc/net/arp",
-      reason: "ARP_SNAPSHOT_UNAVAILABLE", truncated: false, discarded: 0, neighbors: [] };
+      reason: "ARP_SNAPSHOT_UNAVAILABLE", snapshotFailure: classifySnapshotFailure(error), truncated: false, discarded: 0, neighbors: [] };
   }
 }
