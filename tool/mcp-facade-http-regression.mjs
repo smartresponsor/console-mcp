@@ -47,6 +47,7 @@ let oauth;
 let bearer;
 let cutover;
 let disabledNetwork;
+let disabledRepo;
 try {
   oauth = await startRuntime(oauthPort, temp, {
     CONSOLE_MCP_AUTH_MODE: "oauth", CONSOLE_MCP_PUBLIC_ORIGIN: audience,
@@ -83,8 +84,7 @@ try {
       method: "tools/call", id: 100 + REPO_FACADE_TOOL_NAMES.indexOf(name),
       params: { name, arguments: {} },
     }, headers);
-    assert.equal(denied.status, 200);
-    assert.ok(denied.body.error || denied.body.result?.isError, "Repo tool executed on primary /mcp: " + name);
+    assertNotAdmitted(denied, "Repo tool must not execute on primary /mcp: " + name);
   }
   if (group === "repo") {
     const repoOwn = await mcp(oauthPort, "/repo/mcp", { method: "tools/list", id: 120 }, headers);
@@ -95,6 +95,38 @@ try {
     }, headers);
     assert.equal(healthy.status, 200);
     assert.ok(healthy.body.result && !healthy.body.error, JSON.stringify(healthy.body));
+
+    const disabledPort = await freePort();
+    const disabledAudience = `http://127.0.0.1:${disabledPort}`;
+    const disabledToken = await new SignJWT({ scope: "console:read console:write" })
+      .setProtectedHeader({ alg: "RS256", kid: jwk.kid }).setIssuer(issuer).setAudience(disabledAudience)
+      .setIssuedAt().setExpirationTime("5m").sign(privateKey);
+    disabledRepo = await startRuntime(disabledPort, temp, {
+      CONSOLE_MCP_AUTH_MODE: "oauth", CONSOLE_MCP_PUBLIC_ORIGIN: disabledAudience,
+      CONSOLE_MCP_OAUTH_ISSUER: issuer, CONSOLE_MCP_OAUTH_AUDIENCE: disabledAudience,
+      CONSOLE_MCP_OAUTH_JWKS_URI: `${issuer}jwks`, CONSOLE_MCP_OAUTH_REQUIRED_SCOPE: "console:read",
+      CONSOLE_MCP_REPO_FACADE_ENABLED: "0", CONSOLE_MCP_REPO_OWNER_ROUTING: "0",
+      CONSOLE_MCP_REPO_TUNNEL_SOCKET: "",
+    });
+    const disabledHeaders = { authorization: `Bearer ${disabledToken}` };
+    const dedicatedOff = await mcp(disabledPort, "/repo/mcp", { method: "tools/list", id: 122 }, disabledHeaders);
+    assert.equal(dedicatedOff.status, 404, "disabled dedicated Repo route must be unavailable");
+    const mainOff = await mcp(disabledPort, "/mcp", { method: "tools/list", id: 123 }, disabledHeaders);
+    assert.equal(mainOff.status, 200);
+    const mainOffNames = new Set(mainOff.body.result.tools.map(({ name }) => name));
+    for (const name of REPO_FACADE_TOOL_NAMES) {
+      assert.ok(!mainOffNames.has(name), `dedicated Repo disable must not expose ${name} on main`);
+    }
+    const groupedOff = await mcp(disabledPort, "/mcp/repo", { method: "tools/list", id: 124 }, disabledHeaders);
+    assert.equal(groupedOff.status, 200);
+    assert.deepEqual(groupedOff.body.result.tools, listed.body.result.tools,
+      "ordinary grouped Repo inventory should not depend on the dedicated route");
+    const read = await mcp(disabledPort, "/mcp/repo", { method: "tools/call", id: 125,
+      params: { name: expected.call, arguments: expected.args },
+    }, disabledHeaders);
+    assert.equal(read.status, 200);
+    assert.ok(read.body.result && !read.body.error && !read.body.result.isError, JSON.stringify(read.body));
+    console.log(`REPO_DEDICATED_DISABLED_PASS legacy=${REPO_FACADE_TOOL_NAMES.length} main=${mainOffNames.size}`);
   }
   // Connected Transaction and Transport facades must exclusively own their six
   // capabilities, even when their optional in-process routes are switched off.
@@ -104,8 +136,7 @@ try {
       method: "tools/call", id: 200 + [...RELEASE_TRANSACTION_FACADE_TOOL_NAMES, ...TRANSPORT_FACADE_TOOL_NAMES].indexOf(name),
       params: { name, arguments: {} },
     }, headers);
-    assert.equal(rejected.status, 200);
-    assert.ok(rejected.body.error || rejected.body.result?.isError, "Main Console executed delegated tool: " + name);
+    assertNotAdmitted(rejected, "Main Console must not execute delegated tool: " + name);
   }
   if (group === "repo") {
     for (const [route, expectedDelegated] of [
@@ -215,24 +246,29 @@ try {
   assert.equal(crossConsumer.status, 404);
   console.log(JSON.stringify({ ok: true, group, toolCount: tools.length, schemaFingerprint: fingerprint, oauth: true, unauthorized: true, crossConsumerDenied: true, legacyMcpPreserved: true }));
 } finally {
-  oauth?.kill("SIGTERM"); bearer?.kill("SIGTERM"); cutover?.kill("SIGTERM"); disabledNetwork?.kill("SIGTERM"); jwks.close();
+  oauth?.kill("SIGTERM"); bearer?.kill("SIGTERM"); cutover?.kill("SIGTERM"); disabledNetwork?.kill("SIGTERM"); disabledRepo?.kill("SIGTERM"); jwks.close();
   await rm(temp, { recursive: true, force: true });
 }
 
-async function freePort() {
-  for (let attempt = 0; attempt < 200; attempt += 1) {
-    const port = 49152 + crypto.randomInt(16384);
-    const server = http.createServer();
-    try {
-      await new Promise((resolve, reject) => { server.once("error", reject); server.listen(port, "127.0.0.1", resolve); });
-      await new Promise((resolve) => server.close(resolve));
-      return port;
-    } catch (error) {
-      server.close();
-      if (error?.code !== "EADDRINUSE") throw error;
-    }
+function assertNotAdmitted(response, message) {
+  if (response.status === 403) {
+    assert.equal(response.body.error?.code, -32003, message);
+    assert.match(response.headers.get("www-authenticate") ?? "", /insufficient_scope/, message);
+    return;
   }
-  throw new Error("unable to reserve a high loopback port");
+  assert.equal(response.status, 200, message);
+  assert.ok(response.body.error || response.body.result?.isError, message);
+}
+
+async function freePort() {
+  const server = http.createServer();
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const { port } = server.address();
+  await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  return port;
 }
 async function startRuntime(port, transcript, extra) {
   const child = spawn(process.execPath, ["dist/index.js"], { cwd: process.cwd(), env: { ...process.env, CONSOLE_MCP_MANAGED_RUNTIME: "smoke-test", CONSOLE_MCP_RELEASE_PROBE: "1", CONSOLE_MCP_HOST: "127.0.0.1", CONSOLE_MCP_PORT: String(port), CONSOLE_MCP_TRANSCRIPT_DIR: transcript, ...extra }, stdio: ["ignore", "pipe", "pipe"] });
