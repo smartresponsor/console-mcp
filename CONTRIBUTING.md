@@ -22,6 +22,29 @@ The commands above install the locked dependencies without lifecycle scripts and
 check or compile TypeScript. They do not start the MCP server. This is a minimal
 setup for source checks, not a browser or platform-integration setup.
 
+## Clean-room source checks
+
+In a disposable checkout, an operator can check the documentation and admission
+manifest with only Node and npm, before installing any npm packages:
+
+```sh
+node tool/public-doc-drift-check.mjs
+npm run admission:check
+```
+
+These two checks do not need a Browsing checkout, a configured connector,
+operator credentials, or a listening service. After the locked install above,
+the source build and synthetic regression below can be checked separately.
+Record the checked-out commit, OS, Node version, and which commands passed,
+failed, or were not run. A source pass is not a deployment acceptance result.
+
+Run the full `npm run schema:validate` separately if your change needs it. The
+admission diff check reports `ADMISSION_DIFF_SKIPPED_NO_UPSTREAM` if the branch
+has no tracking upstream. The Web domain bridge regression requires definitions
+from a compatible Browsing checkout; use the pinned integration sources for
+that check rather than pointing at a live worker. Do not report either a skip
+or a missing integration prerequisite as a pass.
+
 ## Verify the change
 
 For a documentation-only patch, run `git diff --check` and verify that local
