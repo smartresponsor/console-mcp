@@ -22,6 +22,40 @@ The following assertions must be proven **independently** before permitting any 
 | Windows modem control | `EscapeCommFunction` exposes explicit SET/CLR DTR/RTS operations on an **already-open** handle. | Post-open `CLRDTR`/`CLRRTS` is not a pre-open no-toggle control. Do not call it in passive inventory or admission. |
 | Windows identity | PnP `InstanceId` ↔ `PortName` registry mapping is **pre-open** metadata. | Validate identity through a driver-supported OS handle binding and device interface before reading; do not infer from COM number alone. |
 
+## Driver-level evidence matrix
+
+The Linux links pin upstream v6.8 commit
+[`e8f897f4afef0031fe618a8e94127a0934896aba`](https://github.com/torvalds/linux/commit/e8f897f4afef0031fe618a8e94127a0934896aba)
+as a source reference, not as the kernel or driver installed on a target.
+Microsoft's documentation explains driver matching and serial API behavior;
+it does not identify an installed driver binary or certify electrical behavior.
+No enrolled device or installed driver is attested by this table.
+
+| Driver family | Public source evidence | Target kernel/build, driver version and device identity | Documented pre-open no-toggle guarantee | Disposition |
+|---|---|---|---|---|
+| Linux `usbserial` core and generic driver | The [USB serial core](https://github.com/torvalds/linux/blob/e8f897f4afef0031fe618a8e94127a0934896aba/drivers/usb/serial/usb-serial.c#L767-L794) can delegate modem-line control to the bound driver. The [generic driver](https://github.com/torvalds/linux/blob/e8f897f4afef0031fe618a8e94127a0934896aba/drivers/usb/serial/generic.c) is not evidence about the actual device binding. | Not observed: installed kernel/module build and version, interface binding, VID/PID. | Not established for an exact device and driver. | `UNVERIFIED` |
+| Linux `cdc_acm` | The [CDC ACM driver](https://github.com/torvalds/linux/blob/e8f897f4afef0031fe618a8e94127a0934896aba/drivers/usb/class/cdc-acm.c#L665-L685) includes a TTY modem-line control callback. USB CDC class match is not a no-toggle claim. | Not observed: installed kernel/module build and version, interface binding, VID/PID. | Not established for an exact device and driver. | `UNVERIFIED` |
+| Linux `ftdi_sio` | The [FTDI driver](https://github.com/torvalds/linux/blob/e8f897f4afef0031fe618a8e94127a0934896aba/drivers/usb/serial/ftdi_sio.c#L2875-L2892) registers a driver-specific DTR/RTS callback. Device-family match is not electrical proof. | Not observed: installed kernel/module build and version, interface binding, VID/PID. | Not established for an exact device and driver. | `UNVERIFIED` |
+| Windows inbox `usbser.sys` | [Microsoft's USB serial driver guide](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/usb-driver-installation-based-on-compatible-ids) describes compatible-ID matching. The [serial resource settings contract](https://learn.microsoft.com/en-us/windows/win32/devio/modification-of-communications-resource-settings) describes DCB initialization when a resource opens, not a pre-open no-toggle mechanism. | Not observed: Windows build, bound driver and version, PnP instance/interface, VID/PID. | Not established for an exact device and driver. | `UNVERIFIED` |
+| Windows vendor USB serial driver | A COM port name, compatible ID or vendor match does not establish the bound driver package or its behavior. No exact vendor driver source or specification was identified for an enrolled target. | Not observed: Windows build, bound driver package and version, PnP instance/interface, VID/PID. | Not established for an exact device and driver. | `UNVERIFIED` |
+
+Independent electrical observation has not been performed in any row. Whether
+it is feasible depends on accessible signal lines on the exact adapter and a
+separately authorized bench setup. Passive sysfs or PnP inventory can record
+OS build, driver binding and version, and device identity when available; it
+cannot establish pre-open electrical behavior.
+
+These are research dispositions, not new runtime states. `UNVERIFIED` means
+there is not enough independent evidence and is the default. `UNSUPPORTED`
+requires evidence that the exact configuration cannot meet the no-toggle
+contract; lack of evidence alone does not establish that. A future
+`PROVEN_DRIVER_SPECIFIC` finding would require independent source evidence
+and a separately authorized electrical trace for the exact device, driver
+version and OS build. Neither a fixture nor an MCP request can attest it.
+No row permits a physical open. Keep the existing physical-readiness denial;
+typed runtime enforcement and driver/version mismatch regressions are not
+implemented by this document.
+
 ## Hardware bench acceptance protocol — **not executable by an MCP request**
 
 1. Offline operator signs a per-device bench plan (platform, exact adapter model, VID/PID/interface/serial where present, driver name/version, OS/kernel build, machine, capture date and safe isolated load).
