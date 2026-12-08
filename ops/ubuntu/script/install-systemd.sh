@@ -8,10 +8,6 @@ watchdog_unit_source="${repository_root}/ops/ubuntu/systemd/console-mcp-watchdog
 watchdog_timer_source="${repository_root}/ops/ubuntu/systemd/console-mcp-watchdog.timer"
 env_example="${repository_root}/ops/ubuntu/config/console-mcp.env.example"
 browser_env_example="${repository_root}/ops/ubuntu/config/console-mcp-browser.env.example"
-unit_target="/etc/systemd/system/console-mcp.service"
-browser_unit_target="/etc/systemd/system/console-mcp-browser.service"
-watchdog_unit_target="/etc/systemd/system/console-mcp-watchdog.service"
-watchdog_timer_target="/etc/systemd/system/console-mcp-watchdog.timer"
 config_dir="/etc/console-mcp"
 env_target="${config_dir}/console-mcp.env"
 browser_env_target="${config_dir}/browser.env"
@@ -42,48 +38,31 @@ sys.stdout.write(original)
 BOOTSTRAP_ENV_PY
 }
 
-if [[ "$#" -ne 0 ]]; then
-  if [[ "$#" -eq 1 && "$1" == "--print-env" ]]; then
-    render_bootstrap_env
-    exit
-  fi
-  echo "Usage: $0 [--print-env]" >&2
-  exit 64
-fi
+check_only=false
+case "$#:${1:-}" in
+  0:) ;;
+  1:--print-env) render_bootstrap_env; exit ;;
+  1:--check) check_only=true ;;
+  *) echo "Usage: $0 [--print-env | --check]" >&2; exit 64 ;;
+esac
 
-if [[ "${EUID}" -ne 0 ]]; then
-  echo "Run as root: sudo $0" >&2
-  exit 1
-fi
-
-if [[ ! -f "${deployment_root}/dist/index.js" ]]; then
-  echo "Missing compiled runtime under ${deployment_root}; build before installing units." >&2
-  exit 1
-fi
-
-for command in systemctl node install python3; do
-  command -v "${command}" >/dev/null || {
-    echo "Required command is unavailable: ${command}" >&2
+if ! "$check_only"; then
+  if [[ "${EUID}" -ne 0 ]]; then
+    echo "Run as root: sudo $0" >&2
     exit 1
-  }
-done
-
-# Validate and render before modifying accounts, ACLs or units.
-bootstrap_env="$(render_bootstrap_env)"
-
-id -u console-mcp >/dev/null 2>&1 || useradd --system --home-dir /var/lib/console-mcp --create-home --shell /usr/sbin/nologin console-mcp
-if [[ "${deployment_root}" == /home/* ]]; then
-  command -v setfacl >/dev/null || { echo "Install acl for service traversal of the private home directory." >&2; exit 1; }
-  relative_home="${deployment_root#/home/}"
-  home_dir="/home/${relative_home%%/*}"
-  # The unprivileged runtime and capability-limited root watchdog need traversal only.
-  setfacl -m u:console-mcp:--x,u:root:--x "${home_dir}"
+  fi
+  if [[ ! -f "${deployment_root}/dist/index.js" ]]; then
+    echo "Missing compiled runtime under ${deployment_root}; build before installing units." >&2
+    exit 1
+  fi
+  for command in systemctl node install python3 setfacl runuser; do
+    command -v "${command}" >/dev/null || {
+      echo "Required command is unavailable: ${command}" >&2
+      exit 1
+    }
+  done
 fi
-# The hardened root observer lacks CAP_DAC_OVERRIDE; grant only script read/traversal.
-setfacl -m u:root:r-x "${repository_root}/ops/ubuntu/script"
-setfacl -m u:root:r-x "${repository_root}"/ops/ubuntu/script/*.sh
-runuser -u console-mcp -- test -r "${deployment_root}/dist/index.js"
-install -d -o root -g console-mcp -m 0750 "${config_dir}"
+
 render_unit() {
   python3 - "$1" "$2" "${deployment_root}" "${workspace_root}" <<'UNIT_PY'
 import sys
@@ -122,12 +101,49 @@ Path(target).write_text(text)
 Path(target).chmod(0o644)
 UNIT_PY
 }
-render_unit "${unit_source}" "${unit_target}"
-render_unit "${browser_unit_source}" "${browser_unit_target}"
-render_unit "${watchdog_unit_source}" "${watchdog_unit_target}"
-render_unit "${watchdog_timer_source}" "${watchdog_timer_target}"
-if [[ -f "${config_dir}/browsing.env" ]]; then
-  render_unit "${repository_root}/ops/ubuntu/systemd/browser-mcp-worker.service" /etc/systemd/system/browser-mcp-worker.service
+# Render all selected units into private scratch space before changing any
+# accounts, ACLs, installed units or service state. Check also covers the
+# optional Browsing worker, regardless of this machine's installed config.
+bootstrap_env="$(render_bootstrap_env)"
+staging_parent=/tmp
+if "$check_only"; then
+  staging_parent="${TMPDIR:-/tmp}"
+fi
+staging_dir="$(mktemp -d -- "${staging_parent}/console-mcp-systemd.XXXXXXXX")"
+trap 'rm -rf -- "${staging_dir}"' EXIT
+unit_sources=("${unit_source}" "${browser_unit_source}" "${watchdog_unit_source}" "${watchdog_timer_source}")
+install_browsing=false
+if ! "$check_only" && [[ -f "${config_dir}/browsing.env" ]]; then
+  install_browsing=true
+fi
+if "$check_only" || "$install_browsing"; then
+  unit_sources+=("${repository_root}/ops/ubuntu/systemd/browser-mcp-worker.service")
+fi
+for source in "${unit_sources[@]}"; do
+  render_unit "${source}" "${staging_dir}/${source##*/}"
+done
+if "$check_only"; then
+  printf 'Console MCP systemd templates and bootstrap environment: OK (not installed).\n'
+  exit 0
+fi
+
+id -u console-mcp >/dev/null 2>&1 || useradd --system --home-dir /var/lib/console-mcp --create-home --shell /usr/sbin/nologin console-mcp
+if [[ "${deployment_root}" == /home/* ]]; then
+  relative_home="${deployment_root#/home/}"
+  home_dir="/home/${relative_home%%/*}"
+  # The unprivileged runtime and capability-limited root watchdog need traversal only.
+  setfacl -m u:console-mcp:--x,u:root:--x "${home_dir}"
+fi
+# The hardened root observer lacks CAP_DAC_OVERRIDE; grant only script read/traversal.
+setfacl -m u:root:r-x "${repository_root}/ops/ubuntu/script"
+setfacl -m u:root:r-x "${repository_root}"/ops/ubuntu/script/*.sh
+runuser -u console-mcp -- test -r "${deployment_root}/dist/index.js"
+install -d -o root -g console-mcp -m 0750 "${config_dir}"
+for source in "${unit_sources[@]}"; do
+  name="${source##*/}"
+  install -m 0644 -- "${staging_dir}/${name}" "/etc/systemd/system/${name}"
+done
+if "$install_browsing"; then
   systemctl enable browser-mcp-worker.service
 fi
 chmod 0755 "${repository_root}"/ops/ubuntu/script/*.sh
