@@ -1,4 +1,37 @@
 #!/usr/bin/env bash
+check_browser_cdp() {
+  local endpoint='http://127.0.0.1:9223/json/version'
+  local listeners state recv send local_address peer rest
+  if ! command -v curl >/dev/null 2>&1; then
+    printf 'WARN browser CDP loopback probe not checked (curl unavailable)\n' >&2
+    return 1
+  fi
+  if ! curl --disable --noproxy '*' --fail --silent --max-time 3 "${endpoint}" >/dev/null; then
+    printf 'FAIL browser worker is active but CDP did not answer on 127.0.0.1:9223\n' >&2
+    return 1
+  fi
+  printf 'OK   browser CDP answered on 127.0.0.1:9223\n'
+  if ! listeners="$(ss -H -ltn 'sport = :9223' 2>/dev/null)" || [[ -z "${listeners}" ]]; then
+    printf 'WARN browser CDP bind scope unverified (listener inventory unavailable or empty)\n' >&2
+    return 1
+  fi
+  while read -r state recv send local_address peer rest; do
+    if [[ "${state}" != LISTEN || "${local_address}" != *:9223 || -z "${peer}" ]]; then
+      printf 'WARN browser CDP bind scope unverified (unexpected listener inventory)\n' >&2
+      return 1
+    fi
+    case "${local_address}" in
+      127.0.0.1:9223|'[::1]:9223') ;;
+      *) printf 'FAIL browser CDP has a listener outside the expected loopback addresses\n' >&2; return 1 ;;
+    esac
+  done <<< "${listeners}"
+  printf 'OK   browser CDP port listeners are bound to expected loopback addresses\n'
+}
+
+# Sourcing exposes the observation for isolated tests without checking the host.
+if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
+  return 0
+fi
 set -euo pipefail
 
 repository_root="${CONSOLE_MCP_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
@@ -56,19 +89,14 @@ if [[ -f /etc/console-mcp/browser.env ]]; then
 fi
 
 if systemctl is-active --quiet console-mcp.service; then
-  printf 'OK   MCP service is active\n'
+  printf 'OK   MCP service is active in systemd (transport and caller authorization not checked)\n'
 else
   warn "MCP service is not active"
 fi
 
 if systemctl is-active --quiet console-mcp-browser.service; then
   printf 'OK   browser worker is active\n'
-  if command -v curl >/dev/null 2>&1 && curl --fail --silent --max-time 3 http://127.0.0.1:9223/json/version >/dev/null; then
-    printf 'OK   browser CDP is reachable only through loopback\n'
-  else
-    printf 'FAIL browser worker is active but CDP is unavailable on 127.0.0.1:9223\n' >&2
-    failures=1
-  fi
+  check_browser_cdp || failures=1
 else
   warn "browser worker is not active; enable it after controlled visual login preparation"
 fi
