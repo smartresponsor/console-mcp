@@ -72,6 +72,26 @@ identified by its exact version, source SHA and digest; verify the restored
 identity and contracts. Capture evidence privately and publish only reviewed
 summaries. Packaging and rollback have not been demonstrated by this proposal.
 
+### Compare compiled bytes without packaging
+
+Use two fresh, independent checkouts of the same exact source commit. In both,
+run `npm ci --ignore-scripts` and `npm run build` with the same pinned Node and
+npm versions. Do not reuse either checkout's compilation when building the
+other. Then run, from either checkout:
+
+```text
+node tool/compare-compiled-output.mjs /path/to/first/dist /path/to/second/dist
+```
+
+The command compares relative file names and byte digests, rejects linked or
+special entries, and emits a stable inventory digest on success. Exit 1 means
+files are missing, extra, or different; exit 2 means the inputs could not be
+compared. Record the exact commit, lockfile hash, tool versions, platform,
+file count and inventory digest. This checks only compiled file bytes. It
+does not attest to dependency contents, file permissions, package metadata,
+signature, installation, or rollback. It never creates or publishes an
+archive or release.
+
 Public version and digest answer **what was built and published**. They do
 not confer admission or activation authority. Internal
 [premerge admission](m7-premerge-admission.md) is exact-source evidence, not a
