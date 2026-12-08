@@ -27,3 +27,15 @@ The tool-projection unit test is **not** a live connector test or delivery recei
 - The test also checks OAuth metadata, read-scope rejection, exactly one published tool, non-transport invocation rejection, and canonical `/mcp` continuity.
 - This is **not** evidence of ChatGPT connector discovery or of delivery to the live LinkedIn inbox. No production cutover.
 - An unrelated `ops/ubuntu/deployment/__pycache__/` untracked directory was visible in the validation checkout from prior Python test execution; do not claim the checkout is entirely clean or delete it without reviewing ownership.
+
+## Reproduce the isolated HTTP delivery check
+
+In a disposable checkout with locked dependencies installed and a fresh
+`npm run build`, run `node tool/transport-facade-http-delivery-regression.mjs`.
+No checkout name, local OAuth account, deployed connector or inbox is needed.
+Each run creates a separate scratch runtime, registry, inbox and trace directory,
+uses temporary OAuth keys and high loopback ports, and removes its own files.
+It never rewrites the checkout's destination registry or audit logs. The
+fixture covers exact bytes and receipt hash, replay, collision and OAuth
+admission. This checks fixture behavior, not a live destination or fleet
+qualification; record results separately per operating system.
