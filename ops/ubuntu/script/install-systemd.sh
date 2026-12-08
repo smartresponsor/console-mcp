@@ -103,16 +103,20 @@ replacements = {
  '@@BROWSING_ROOT@@': systemd_fragment(str(browsing)),
  '@@DEPLOYMENT_ROOT@@': systemd_fragment(root),
  '@@WORKSPACE_ROOT@@': systemd_fragment(workspace),
- '/home/alex/smartresponse/mcp/console-mcp': root,
- '/home/alex/smartresponse/mcp/browsing': str(browsing),
- '/home/alex/smartresponse/mcp': str(parent),
- '/home/alex/smartresponse': workspace,
+ '@@UNIT_DEPLOYMENT_PATH@@': root,
+ '@@UNIT_WORKSPACE_PATH@@': workspace,
 }
 pattern = '|'.join(re.escape(k) for k in replacements)
 template = Path(source).read_text()
-unknown = set(re.findall(r"@@[A-Za-z_][A-Za-z0-9_]*@@", template)) - replacements.keys()
+markers = set(re.findall(r"@@[A-Za-z_][A-Za-z0-9_]*@@", template))
+unknown = markers - replacements.keys()
 if unknown:
  raise ValueError(f"Unknown systemd template markers: {', '.join(sorted(unknown))}")
+# WorkingDirectory, ExecStart and BindPaths in the core/watchdog units use
+# bare path syntax. Do not render an ambiguous path into these directives.
+for marker in markers & {'@@UNIT_DEPLOYMENT_PATH@@', '@@UNIT_WORKSPACE_PATH@@'}:
+ if not re.fullmatch(r"/[A-Za-z0-9_./-]+", replacements[marker]):
+  raise ValueError(f"Invalid unquoted systemd path for {marker}")
 text = re.sub(pattern, lambda match: replacements[match.group()], template)
 Path(target).write_text(text)
 Path(target).chmod(0o644)

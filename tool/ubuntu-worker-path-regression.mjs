@@ -62,6 +62,43 @@ try {
   assert.equal(existsSync(refusedUnit), false);
   console.log('Ubuntu browser unit: PASS (portable paths, unchanged confinement, unknown-marker refusal)');
 
+  const strictRoot = join(fixture, 'unit-deployment');
+  const strictWorkspace = join(fixture, 'unit-workspace');
+  mkdirSync(strictRoot);
+  mkdirSync(strictWorkspace);
+  const renderStrictUnit = (source, target, deployment = strictRoot) =>
+    spawnSync('python3', ['-c', renderer, source, target, deployment, strictWorkspace], { encoding: 'utf8' });
+  for (const name of ['console-mcp.service', 'console-mcp-watchdog.service']) {
+    const source = fileURLToPath(new URL(`../ops/ubuntu/systemd/${name}`, import.meta.url));
+    const output = join(fixture, name);
+    const result = renderStrictUnit(source, output);
+    assert.equal(result.status, 0, result.stderr);
+    const rendered = readFileSync(output, 'utf8');
+    assert.ok(rendered.includes(`WorkingDirectory=${strictRoot}\n`));
+    for (const state of ['run', 'log', 'transcript']) {
+      assert.ok(rendered.includes(`/var/lib/console-mcp/${state}:${strictRoot}/var/${state}`));
+    }
+    if (name === 'console-mcp.service') {
+      assert.ok(rendered.includes(`ExecStart=/usr/bin/node --enable-source-maps ${strictRoot}/dist/index.js`));
+      assert.ok(rendered.includes(`ReadWritePaths=${strictWorkspace} /var/lib/console-mcp`));
+      assert.match(rendered, /^User=console-mcp$/m);
+    } else {
+      assert.ok(rendered.includes(`ExecStart=${strictRoot}/ops/ubuntu/script/watchdog.sh`));
+      assert.match(rendered, /^User=root$/m);
+      assert.match(rendered, /^CapabilityBoundingSet=CAP_SYS_ADMIN CAP_SETUID CAP_SETGID CAP_SYS_RESOURCE$/m);
+    }
+    assert.match(rendered, /^ProtectSystem=strict$/m);
+    assert.match(rendered, /^NoNewPrivileges=true$/m);
+    assert.doesNotMatch(rendered, /@@[A-Z_]+@@/);
+
+    const invalidTarget = join(fixture, `invalid-${name}`);
+    const denied = renderStrictUnit(source, invalidTarget, strictRoot + ' invalid');
+    assert.notEqual(denied.status, 0);
+    assert.match(denied.stderr, /Invalid unquoted systemd path/);
+    assert.equal(existsSync(invalidTarget), false);
+  }
+  console.log('Ubuntu core and watchdog units: PASS (configured paths, hardening, invalid-path refusal)');
+
   // The public preview must select both roots without touching /etc or systemd.
   const installer = fileURLToPath(new URL('../ops/ubuntu/script/install-systemd.sh', import.meta.url));
   const envTemplate = readFileSync(new URL('../ops/ubuntu/config/console-mcp.env.example', import.meta.url), 'utf8');
