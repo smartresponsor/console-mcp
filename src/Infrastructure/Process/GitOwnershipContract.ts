@@ -2,9 +2,21 @@ import path from "node:path";
 import { lstatSync, realpathSync, mkdirSync, chmodSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 
-export const SMARTRESPONSE_ROOT = "/home/alex/smartresponse";
-const OWNER_UID = 1000;
-const SHARED_GID = 1001;
+// This profile is part of the sealed release, not an MCP argument, environment
+// override, or file selected from a caller's workspace.
+import ownerSite from "../../Policy/git-owner-site.json" with { type: "json" };
+
+const root = ownerSite.workspaceRoot;
+if (typeof root !== "string" || !path.posix.isAbsolute(root) ||
+    path.posix.normalize(root) !== root || root.endsWith("/") ||
+    root.split("/").filter(Boolean).length < 2 || root.includes("\0") ||
+    !Number.isSafeInteger(ownerSite.ownerUid) || ownerSite.ownerUid <= 0 ||
+    !Number.isSafeInteger(ownerSite.sharedGid) || ownerSite.sharedGid <= 0) {
+  throw new Error("GIT_OWNER_SITE_PROFILE_INVALID");
+}
+export const SMARTRESPONSE_ROOT = root;
+const OWNER_UID = ownerSite.ownerUid;
+const SHARED_GID = ownerSite.sharedGid;
 
 export function isOwnerManagedGitPath(cwd: string): boolean {
   if (process.platform !== "linux") return false;
