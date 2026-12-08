@@ -30,7 +30,8 @@ try {
     assert.ok(rendered.includes(`NoExecPaths="${systemdFragment(workspace)}/var/artifacts/uploads"`));
     assert.match(rendered, /NoNewPrivileges=true/);
     assert.match(rendered, /ProtectSystem=strict/);
-    assert.doesNotMatch(rendered, /\/home\/alex/);
+    // The guarded executor may place this fixture under the host's home.
+    assert.doesNotMatch(rendered.replaceAll(systemdFragment(fixture), '<fixture>'), /\/home\/alex/);
     assert.doesNotMatch(rendered, /@@[A-Z_]+@@/);
   }
   // The public preview must select both roots without touching /etc or systemd.
