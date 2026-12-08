@@ -189,3 +189,24 @@ for(const [status,type] of [['WEB_CAPTCHA_ACTION_REQUIRED','captcha'],['WEB_MFA_
  }
 }
 console.log('EXACT_HUMAN_BOUNDARY_CONSUMER_PASS');
+
+
+const legacyQuota = classifyWebConsumerOutcome({
+  status: "WEB_OPERATION_LIMIT_REACHED", ok: false, evidence: { limit: 20 },
+});
+assert.equal(legacyQuota.disposition, "reinspect");
+assert.equal(legacyQuota.reasonCode, "WEB_OPERATION_LIMIT_REACHED");
+assert.deepEqual(legacyQuota.resolution, { actor: "engineering", action: "INSPECT_PROVIDER_QUOTA_EVIDENCE" });
+assert.equal(legacyQuota.automaticRetryAllowed, false);
+assert.match(legacyQuota.recommendedAction, /without a verified reset time/);
+assert.match(legacyQuota.recommendedAction, /do not rotate the browser or replay the fill/);
+assert.match(legacyQuota.recommendedAction, /fresh approval/);
+const modernQuota = classifyWebConsumerOutcome({
+  status: "WEB_RATE_LIMITED", ok: false, evidence: { retryAfterSeconds: 7 },
+});
+assert.equal(modernQuota.reasonCode, "WEB_RATE_LIMITED");
+assert.equal(modernQuota.automaticRetryAllowed, false);
+assert.match(modernQuota.recommendedAction, /retryAfterSeconds/);
+assert.equal(classifyWebConsumerOutcome({ status: "WEB_OPERATION_LIMIT_REACHED",
+  outcome_unknown: true }).disposition, "terminal_uncertain");
+console.log("LEGACY_QUOTA_DIAGNOSTIC_PASS");
