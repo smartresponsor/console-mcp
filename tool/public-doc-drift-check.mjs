@@ -75,7 +75,9 @@ function check({ read, exists, scripts, powershellCommands, selected = documents
     for (const command of psExamples) {
       if (!powershellCommands.has(command)) problems.push(file + ": unknown dev-console command " + command);
     }
-    for (const [, href] of withoutFences(markdown).matchAll(/\]\(([^)\s]+)\)/g)) {
+    // This is intentionally a single-line inline-link check, not a Markdown parser.
+    const inlineLink = /\]\(([^)\s]+)(?:[ \t]+(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|\((?:\\.|[^()\\\r\n])*\)))?[ \t]*\)/g;
+    for (const [, href] of withoutFences(markdown).matchAll(inlineLink)) {
       if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(href)) continue;
       const [rawPath, rawAnchor] = href.split("#", 2);
       let target, anchor, decodedPath;
@@ -124,7 +126,24 @@ function selfTest() {
   assert.deepEqual(check({ ...fixture, read: file => fenced.get(file) }), []);
   assert.ok(!headings(withExamples).has("example-only"));
   assert.deepEqual(check(fixture), []);
-  files.set("README.md", files.get("README.md") + "npm run missing\npwsh -File ./tool/dev-console.ps1 retired\n[bad](docs/missing.md)\n[out](../outside.md)\n");
+  files.set("README.md", files.get("README.md") + [
+    '[double](docs/architecture.md#architecture "Architecture (operator guide)")',
+    "[single](docs/architecture.md#architecture 'Architecture guide')",
+    "[paren](docs/architecture.md#architecture (Architecture guide))",
+    '[escaped delimiter](docs/architecture.md#architecture "A \\"quoted\\" title")',
+  ].join("\n") + "\n");
+  assert.deepEqual(check(fixture), []);
+  const titledReadme = files.get("README.md");
+  files.set("README.md", titledReadme +
+    '[missing titled](docs/not-here.md "Missing page")\n' +
+    "[wrong titled heading](docs/architecture.md#not-here 'Missing heading')\n" +
+    "[outside titled](../elsewhere.md (Outside guide))\n");
+  assert.deepEqual(check(fixture), [
+    "README.md: missing link target docs/not-here.md",
+    "README.md: missing Markdown heading docs/architecture.md#not-here",
+    "README.md: link leaves the repository ../elsewhere.md",
+  ]);
+  files.set("README.md", titledReadme + "npm run missing\npwsh -File ./tool/dev-console.ps1 retired\n[bad](docs/missing.md)\n[out](../outside.md)\n");
   files.set("docs/architecture.md", files.get("docs/architecture.md") + "[bad](../README.md#missing)\n[not generated](#setup-3)\n");
   assert.deepEqual(check(fixture), [
     "README.md: missing npm script missing",
@@ -154,5 +173,5 @@ if (problems.length) {
   for (const problem of problems) console.error(problem);
   process.exitCode = 1;
 } else {
-  console.log("PUBLIC_DOC_DRIFT_CHECK_PASS (links, npm scripts, Windows operator examples; 6 negative fixtures)");
+  console.log("PUBLIC_DOC_DRIFT_CHECK_PASS (links, npm scripts, Windows operator examples; 9 negative fixtures)");
 }
