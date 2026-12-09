@@ -91,6 +91,7 @@ function parseJsonLines(text) {
 export function collectPairs(events, diagnostics = null) {
   const counts = { captures: 0, captures_with_text: 0, decisions: 0, decisions_with_capture: 0, decisions_with_marker: 0, decisions_without_capture: 0, decisions_without_marker: 0 };
   const latestCaptureByTask = new Map();
+  const pairedCaptures = new Set();
   const candidates = [];
 
   for (const event of events) {
@@ -102,7 +103,10 @@ export function collectPairs(events, diagnostics = null) {
       const data = asObject(event.data) ?? {};
       const latestAssistant = asObject(data.latest_assistant) ?? {};
       const text = asString(latestAssistant.text);
-      if (!text) continue;
+      if (!text) {
+        latestCaptureByTask.delete(taskId);
+        continue;
+      }
       counts.captures_with_text++;
       latestCaptureByTask.set(taskId, {
         event_id: asString(event.event_id),
@@ -125,6 +129,7 @@ export function collectPairs(events, diagnostics = null) {
     const marker = asString(data.decision_status) ?? asString(data.marker) ?? asString(data.status);
     if (!marker) { counts.decisions_without_marker++; continue; }
     counts.decisions_with_marker++;
+    pairedCaptures.add(capture);
 
     const currentRouter = classifyActionMarkerFromText(capture.text);
 
@@ -153,9 +158,8 @@ export function collectPairs(events, diagnostics = null) {
   }
 
   if (diagnostics) {
-    const decidedTasks = new Set(candidates.map((candidate) => candidate.task_id));
     const capturedWithoutDecision = [...latestCaptureByTask.entries()]
-      .filter(([taskId]) => !decidedTasks.has(taskId))
+      .filter(([, capture]) => !pairedCaptures.has(capture))
       .map(([taskId, capture]) => ({ task_id: taskId, capture_event_id: capture.event_id, captured_at: capture.ts }));
     Object.assign(diagnostics, counts, { unique_capture_tasks: latestCaptureByTask.size, captured_without_decision: capturedWithoutDecision });
   }
