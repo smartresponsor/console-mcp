@@ -47,6 +47,19 @@ files inspected, not an entire release tree or what is loaded in memory.
 The [isolated rollback fixture](repo-facade-rollback-regression.md) does not
 fill that production evidence gap.
 
+The [read-only D6 inventory](https://github.com/smartresponsor/console-mcp/issues/386#issuecomment-7487724350)
+recorded the configured working directory and entry point at the canonical
+checkout, rather than the historical detached NET282 worktree. The
+[owner's process-namespace comparison](https://github.com/smartresponsor/console-mcp/issues/386#issuecomment-7490474059)
+then found that the visible registrar file matched the pinned master rebuild
+and differed from the retained NET282 file. This rules out that one legacy
+fingerprint, but does not identify a unique source revision, show the bytes
+loaded in memory, or bind the live connector to the executable and scopes.
+The [private-socket restore drill](https://github.com/smartresponsor/console-mcp/issues/386#issuecomment-7491120104)
+verified restore mechanics only; it did not certify a production rollback
+artifact or approve a migration. Keep the recorded service, routes and aliases
+unchanged until the compatibility and rollback gate is met.
+
 ## Compatibility and rollback gate
 
 1. Inventory the deployed service, listener and connector independently. Match
