@@ -128,7 +128,10 @@ export function truncateOutput(text: string, maxBytes = 12000): { text: string; 
     return { text, truncated: false };
   }
 
-  return { text: buffer.subarray(0, maxBytes).toString("utf8"), truncated: true };
+  let end = Math.max(0, Math.trunc(maxBytes));
+  // If the first excluded byte is a continuation, drop that whole code point.
+  while (end > 0 && (buffer[end] & 0xc0) === 0x80) end--;
+  return { text: buffer.subarray(0, end).toString("utf8"), truncated: true };
 }
 
 export function normalizeRepoPath(input: string): string {
