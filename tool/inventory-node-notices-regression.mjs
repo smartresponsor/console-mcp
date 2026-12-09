@@ -10,9 +10,9 @@ const root = mkdtempSync(join(tmpdir(), "console-node-notices-"));
 const base = { name: "fixture-package", version: "1.0.0" };
 const location = join(root, "node_modules", base.name);
 const relative = "node_modules/" + base.name;
-function runWith(record, extra = {}) {
+function runWith(record, extra = {}, locked = record) {
   writeFileSync(join(location, "package.json"), JSON.stringify(record));
-  writeFileSync(join(root, "package-lock.json"), JSON.stringify({ packages: { [relative]: record, ...extra } }));
+  writeFileSync(join(root, "package-lock.json"), JSON.stringify({ packages: { [relative]: locked, ...extra } }));
   const result = spawnSync(process.execPath, [script, "."], { cwd: root, encoding: "utf8", timeout: 5000 });
   assert.ifError(result.error);
   assert.equal(result.stderr, "");
@@ -43,6 +43,21 @@ try {
   const optionalOnly = runWith({ ...base, license: "MIT" }, { [optional]: { optional: true } });
   assert.equal(optionalOnly.status, 0);
   assert.deepEqual(optionalOnly.report.missingRequiredPackages, []);
+  const wrongName = runWith({ ...base, name: "wrong-package", license: "MIT" }, {}, {
+    version: base.version, license: "MIT",
+  });
+  assert.equal(wrongName.status, 1);
+  assert.deepEqual(wrongName.report.metadataMismatches, [
+    { name: "wrong-package", version: base.version, expectedName: base.name },
+  ]);
+  const alias = { ...base, name: "@fixture/real-package", license: "MIT" };
+  assert.equal(runWith(alias, {}, alias).status, 0, "A lockfile alias can pin a different package name");
+  const scopedPath = "node_modules/@fixture/scoped";
+  const scoped = join(root, ...scopedPath.split("/"));
+  mkdirSync(scoped, { recursive: true });
+  writeFileSync(join(scoped, "package.json"), JSON.stringify({ name: "@fixture/scoped", version: "1.0.0", license: "MIT" }));
+  writeFileSync(join(scoped, "LICENSE"), "Synthetic license filename fixture.");
+  assert.equal(runWith({ ...base, license: "MIT" }, { [scopedPath]: { version: "1.0.0", license: "MIT" } }).status, 0);
   console.log("NODE_NOTICE_METADATA_REGRESSION_PASS");
 } finally {
   rmSync(root, { recursive: true, force: true });
