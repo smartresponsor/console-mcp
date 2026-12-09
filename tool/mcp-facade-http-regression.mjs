@@ -6,6 +6,7 @@ import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
+import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { REPO_FACADE_TOOL_NAMES } from "../dist/engine/repo-facade-tools.js";
 import { RELEASE_TRANSACTION_FACADE_TOOL_NAMES } from "../dist/engine/release-transaction-facade-tools.js";
 import { TRANSPORT_FACADE_TOOL_NAMES } from "../dist/engine/transport-facade-tools.js";
@@ -19,18 +20,37 @@ const cases = {
 };
 function assertSuccessfulToolCall(response, label) {
   assert.equal(response.status, 200, `${label}: unexpected HTTP status`);
-  assert.ok(response.body.result && !response.body.error, `${label}: missing JSON-RPC result or RPC error`);
-  assert.notEqual(response.body.result.isError, true, `${label}: tool reported isError`);
+  const result = response.body?.result;
+  assert.ok(result && !response.body.error, `${label}: missing JSON-RPC result or RPC error`);
+  // The SDK can default an omitted content field: require the actual wire array.
+  assert.ok(Array.isArray(result.content) && CallToolResultSchema.safeParse(result).success,
+    `${label}: malformed MCP tool result`);
+  assert.notEqual(result.isError, true, `${label}: tool reported isError`);
 }
 
 const group = process.argv[2];
 if (group === "--check-tool-envelope") {
-  for (const result of [{ content: [] }, { content: [], isError: false }]) {
+  for (const result of [
+    { content: [] },
+    { content: [], isError: false },
+    { content: [{ type: "text", text: "fixture" }], structuredContent: { ok: true } },
+  ]) {
     assertSuccessfulToolCall({ status: 200, body: { result } }, "fixture");
   }
   assert.throws(() => assertSuccessfulToolCall({ status: 503, body: {} }, "fixture"), /HTTP status/);
   assert.throws(() => assertSuccessfulToolCall({ status: 200, body: { error: { code: -32603 } } }, "fixture"), /RPC error/);
   assert.throws(() => assertSuccessfulToolCall({ status: 200, body: { result: { isError: true, content: [] } } }, "fixture"), /reported isError/);
+  for (const result of [
+    "not a tool result",
+    {},
+    [],
+    { content: "not a content array" },
+    { content: [{ type: "text", text: 42 }] },
+    { content: [], structuredContent: [] },
+    { content: [], isError: "false" },
+  ]) {
+    assert.throws(() => assertSuccessfulToolCall({ status: 200, body: { result } }, "fixture"), /malformed MCP tool result/);
+  }
   console.log("FACADE_TOOL_ENVELOPE_CHECK_PASS");
   process.exit(0);
 }
