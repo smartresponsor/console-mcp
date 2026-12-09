@@ -1,4 +1,4 @@
-import { readdir, readFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import ts from "typescript";
 import { collectRuntimeModules } from "./console-runtime-modules.mjs";
@@ -8,11 +8,15 @@ const canonicalPrefix = /^(?:read_|write)\./;
 export async function scanConsoleRegistrations(root) {
   const runtimeModules = await collectRuntimeModules(root);
   const toolDir = path.join(root, "src", "tool");
-  const files = (await readdir(toolDir)).filter((name) => name.endsWith(".ts")).sort();
+  // Reachable tool modules may be in subdirectories. Use the same import
+  // closure for discovery, but keep inventory paths relative to src/tool.
+  const files = [...runtimeModules].map(file => path.relative(toolDir, file))
+    .filter(file => file.endsWith(".ts") && !path.isAbsolute(file) && !file.startsWith(".." + path.sep))
+    .map(file => file.split(path.sep).join("/"))
+    .sort();
   const sources = new Map();
 
   for (const file of files) {
-    if (!runtimeModules.has(path.resolve(toolDir, file))) continue;
     const text = await readFile(path.join(toolDir, file), "utf8");
     sources.set(file, ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS));
   }
