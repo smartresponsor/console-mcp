@@ -13,6 +13,7 @@ async function buildStat(location) {
 }
 
 async function checkedRoot(argument, label) {
+  if (argument === "") throw new Error(label + " input path must not be empty.");
   const location = path.resolve(argument);
   if (!(await buildStat(location))?.isDirectory()) {
     throw new Error(label + " must be a real build directory: " + location);

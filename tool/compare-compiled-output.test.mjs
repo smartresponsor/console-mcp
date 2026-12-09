@@ -26,7 +26,12 @@ function fixture(t) {
 }
 
 function run(...args) {
+  return runFrom(undefined, ...args);
+}
+
+function runFrom(cwd, ...args) {
   const result = spawnSync(process.execPath, [script, ...args], {
+    cwd,
     encoding: "utf8",
     timeout: 10_000,
   });
@@ -120,5 +125,15 @@ test("nested compiled output roots are invalid in either order", (t) => {
     assert.equal(result.status, 2);
     assert.equal(result.stdout, "");
     assert.match(result.stderr, /build directories must not overlap/);
+  }
+});
+
+test("empty input paths never resolve to the working directory", (t) => {
+  const { first, second } = fixture(t);
+  for (const args of [["", second], [second, ""]]) {
+    const result = runFrom(first, ...args);
+    assert.equal(result.status, 2);
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, /input path must not be empty/);
   }
 });
