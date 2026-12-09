@@ -22,4 +22,14 @@ const unsupported=normalizedObservation("linux","unsupported host","unsupported"
 assert.equal(unsupported.ok,false);
 assert.equal(unsupported.status,"unsupported");
 assert.equal(unsupported.targetId,"local");
+for (const [input, expected] of [
+  [0,"Invalid"],[1,"Tentative"],[2,"Duplicate"],[3,"Deprecated"],[4,"Preferred"],
+  ["Preferred","Preferred"],[99,null],[-1,null],[1.5,null],[false,null],[undefined,null],
+]) {
+  const item=normalizeInfraData("ipv4.interface.list","windows",{records:[
+    {InterfaceAlias:"Fixture",IPAddress:"192.0.2.2",PrefixLength:24,AddressState:input},
+  ]}).interfaces[0];
+  assert.deepEqual(item,{name:"Fixture",state:expected,mtu:null,addresses:[{address:"192.0.2.2",prefixLength:24}]});
+}
+assert.equal(normalizeInfraData("ipv4.interface.list","linux",{interfaces:[{name:"fixture",state:"up"}]}).interfaces[0].state,"up");
 console.log("cross-platform normalization fixture contracts: PASS");
