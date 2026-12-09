@@ -1,7 +1,7 @@
 import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
-import { cp, readFile, rm, writeFile, mkdtemp, mkdir } from "node:fs/promises";
+import { cp, readFile, readdir, rm, writeFile, mkdtemp, mkdir } from "node:fs/promises";
 import { createHash, randomInt } from "node:crypto";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -155,6 +155,22 @@ try {
   const artifact = { batchId: "transport_http_fixture", kind: "transport-integration-test", data: { verified: true } };
   const expectedSha256 = createHash("sha256").update(JSON.stringify(artifact, null, 2) + "\n").digest("hex");
   const args = { destination: "test/inbox", artifact, expectedSha256 };
+
+  // The caller can correct a rejected handoff without inheriting a file or replay state.
+  const wrongDigest = "0".repeat(64);
+  assert(wrongDigest !== expectedSha256, "invalid digest differs from the fixture digest");
+  const invalidDigest = JSON.parse(readTextResult(await client.callTool({
+    name: "write.transport.json.artifact", arguments: { ...args, expectedSha256: wrongDigest },
+  })));
+  assert(invalidDigest.ok === false && invalidDigest.status === "TRANSPORT_HASH_MISMATCH", "HTTP digest mismatch");
+  assert((await readdir(fixtureInbox)).length === 0, "digest mismatch leaves no artifact or temp file");
+
+  const unknownRecipient = JSON.parse(readTextResult(await client.callTool({
+    name: "write.transport.json.artifact", arguments: { ...args, destination: "test-unconfigured/inbox" },
+  })));
+  assert(unknownRecipient.ok === false && unknownRecipient.status === "TRANSPORT_DESTINATION_UNKNOWN", "HTTP unknown recipient");
+  assert((await readdir(fixtureInbox)).length === 0, "unknown recipient leaves the configured inbox untouched");
+
   const first = JSON.parse(readTextResult(await client.callTool({ name: "write.transport.json.artifact", arguments: args })));
   assert(first.ok === true && first.status === "TRANSPORT_DELIVERED", `HTTP tool delivery: ${JSON.stringify(first)}`);
   assert(first.sha256 === expectedSha256, "HTTP receipt hash");
@@ -166,6 +182,10 @@ try {
   const collisionHash = createHash("sha256").update(JSON.stringify(collisionArtifact, null, 2) + "\n").digest("hex");
   const collision = JSON.parse(readTextResult(await client.callTool({ name: "write.transport.json.artifact", arguments: { destination: "test/inbox", artifact: collisionArtifact, expectedSha256: collisionHash } })));
   assert(collision.ok === false && collision.status === "TRANSPORT_BATCH_COLLISION", "HTTP collision rejection");
+  assert((await readFile(path.join(fixtureInbox, artifact.batchId + ".json"), "utf8")) === delivered,
+    "HTTP collision preserves the accepted bytes");
+  assert((await readdir(fixtureInbox)).join(",") === artifact.batchId + ".json",
+    "HTTP replay and collision leave exactly the accepted artifact");
 
   await transport.close();
   await client.close?.();
@@ -214,6 +234,8 @@ try {
     unauthorized_status: unauthorizedResponse.status,
     oauth_challenge: unauthorizedChallenge,
     authenticated_tools: tools.tools.map((tool) => tool.name).sort(),
+    http_rejected_digest: invalidDigest.status,
+    http_rejected_recipient: unknownRecipient.status,
     http_delivery: "TRANSPORT_DELIVERED",
     http_idempotency: "TRANSPORT_ALREADY_DELIVERED",
     http_collision: "TRANSPORT_BATCH_COLLISION",
