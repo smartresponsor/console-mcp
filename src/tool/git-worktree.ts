@@ -140,12 +140,15 @@ async function listGitWorktrees(policy: ConsolePolicy, workspacePath: string): P
   // Git's NUL-delimited porcelain keeps whitespace within paths and lock reasons.
   const worktrees = result.stdout.split("\0\0").filter(Boolean).map(block => {
     const lines = block.split("\0");
+    const prunable = lines.find(line => line === "prunable" || line.startsWith("prunable "));
     return {
       path: lines.find(line => line.startsWith("worktree "))?.slice(9) ?? null,
       head: lines.find(line => line.startsWith("HEAD "))?.slice(5) ?? null,
       branch: lines.find(line => line.startsWith("branch "))?.slice(7) ?? null,
       detached: lines.includes("detached"),
       locked: lines.some(line => line === "locked" || line.startsWith("locked ")),
+      prunable: prunable !== undefined,
+      prunableReason: prunable?.slice("prunable ".length) || null,
     };
   });
   return { ok: true, status: "GIT_WORKTREES_LISTED", worktrees };
