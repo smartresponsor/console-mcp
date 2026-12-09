@@ -9,7 +9,7 @@ if (rest.length || ![".", "playwright-worker"].includes(root)) {
 
 const readJson = (file) => JSON.parse(readFileSync(file, "utf8"));
 const lock = readJson(join(root, "package-lock.json"));
-const report = { root, installed: 0, licenseCounts: {}, missingLicenseFiles: [], metadataMismatches: [] };
+const report = { root, installed: 0, licenseCounts: {}, missingLicenseFiles: [], missingLicenseMetadata: [], metadataMismatches: [] };
 const counts = new Map();
 for (const [relative, locked] of Object.entries(lock.packages ?? {})) {
   if (!relative || locked.dev) continue;
@@ -27,7 +27,9 @@ for (const [relative, locked] of Object.entries(lock.packages ?? {})) {
   }
   report.installed++;
   const identity = { name: observed.name, version: observed.version };
-  const license = typeof observed.license === "string" ? observed.license : "(missing)";
+  const declared = typeof observed.license === "string" && observed.license.trim().length > 0;
+  const license = declared ? observed.license : "(missing)";
+  if (!declared) report.missingLicenseMetadata.push(identity);
   counts.set(license, (counts.get(license) ?? 0) + 1);
   if (observed.version !== locked.version || observed.license !== locked.license) {
     report.metadataMismatches.push(identity);
@@ -39,4 +41,4 @@ for (const [relative, locked] of Object.entries(lock.packages ?? {})) {
 if (!report.installed) throw new Error("No installed production dependencies were found.");
 report.licenseCounts = Object.fromEntries([...counts.entries()].sort());
 console.log(JSON.stringify(report, null, 2));
-if (report.missingLicenseFiles.length || report.metadataMismatches.length) process.exitCode = 1;
+if (report.missingLicenseFiles.length || report.missingLicenseMetadata.length || report.metadataMismatches.length) process.exitCode = 1;
