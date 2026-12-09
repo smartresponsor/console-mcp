@@ -30,6 +30,20 @@ try {
   const present = runWith({ ...base, license: "MIT" });
   assert.equal(present.status, 0);
   assert.deepEqual(present.report.missingLicenseMetadata, []);
+  writeFileSync(join(location, "NOTICE.txt"), "Synthetic notice fixture; contents not assessed.");
+  writeFileSync(join(location, "NOTICE"), "Synthetic notice filename fixture.");
+  mkdirSync(join(location, "NOTICE.md"));
+  const notices = runWith({ ...base, license: "MIT" });
+  assert.equal(notices.status, 0);
+  assert.deepEqual(notices.report.standaloneNotices, [
+    { ...base, path: relative, files: ["NOTICE", "NOTICE.txt"] },
+  ]);
+  rmSync(join(location, "LICENSE"));
+  const noticeOnly = runWith({ ...base, license: "MIT" });
+  assert.equal(noticeOnly.status, 1, "A NOTICE must not substitute for a license file");
+  assert.deepEqual(noticeOnly.report.missingLicenseFiles, [base]);
+  assert.deepEqual(noticeOnly.report.standaloneNotices, notices.report.standaloneNotices);
+  writeFileSync(join(location, "LICENSE"), "Synthetic license filename fixture.");
   const required = "node_modules/fixture-required";
   const optional = "node_modules/fixture-optional";
   const partial = runWith({ ...base, license: "MIT" }, {

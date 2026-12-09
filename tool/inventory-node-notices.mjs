@@ -9,7 +9,7 @@ if (rest.length || ![".", "playwright-worker"].includes(root)) {
 
 const readJson = (file) => JSON.parse(readFileSync(file, "utf8"));
 const lock = readJson(join(root, "package-lock.json"));
-const report = { root, installed: 0, licenseCounts: {}, missingRequiredPackages: [], invalidPackageMetadata: [], missingLicenseFiles: [], missingLicenseMetadata: [], metadataMismatches: [] };
+const report = { root, installed: 0, licenseCounts: {}, missingRequiredPackages: [], invalidPackageMetadata: [], missingLicenseFiles: [], standaloneNotices: [], missingLicenseMetadata: [], metadataMismatches: [] };
 const counts = new Map();
 for (const [relative, locked] of Object.entries(lock.packages ?? {})) {
   if (!relative || locked.dev) continue;
@@ -45,9 +45,14 @@ for (const [relative, locked] of Object.entries(lock.packages ?? {})) {
   if (observed.name !== expectedName || observed.version !== locked.version || observed.license !== locked.license) {
     report.metadataMismatches.push({ ...identity, expectedName });
   }
-  const hasLicenseFile = readdirSync(location).some((name) =>
+  const filenames = readdirSync(location);
+  const hasLicenseFile = filenames.some((name) =>
     /^(licen[cs]e|copying)([.-].+)?$/i.test(name) && lstatSync(join(location, name)).isFile());
   if (!hasLicenseFile) report.missingLicenseFiles.push(identity);
+  // Record notice candidates separately; a filename cannot substitute for license text.
+  const files = filenames.filter((name) =>
+    /^notice([.-].+)?$/i.test(name) && lstatSync(join(location, name)).isFile()).sort();
+  if (files.length) report.standaloneNotices.push({ ...identity, path: relative, files });
 }
 if (!report.installed && !report.missingRequiredPackages.length && !report.invalidPackageMetadata.length) throw new Error("No installed production dependencies were found.");
 report.licenseCounts = Object.fromEntries([...counts.entries()].sort());
