@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const objectSchema = value => object(value) && value.type === 'object';
 const stable = value => Array.isArray(value) ? value.map(stable)
   : object(value) ? Object.fromEntries(Object.keys(value).sort().map(key => [key, stable(value[key])])) : value;
 const sha = value => createHash('sha256').update(JSON.stringify(stable(value))).digest('hex');
@@ -31,7 +32,7 @@ function index(capture, side) {
     if (expected !== null) seenCursors.add(expected);
     for (const entry of entries) {
       if (!object(entry) || typeof entry.name !== 'string' || !/^[a-zA-Z0-9_.-]{1,128}$/.test(entry.name) ||
-          !object(entry.inputSchema) || (Object.hasOwn(entry, 'outputSchema') && !object(entry.outputSchema))) invalid('invalid tool schema');
+          !objectSchema(entry.inputSchema) || (Object.hasOwn(entry, 'outputSchema') && !objectSchema(entry.outputSchema))) invalid('invalid tool schema');
       if (tools.has(entry.name)) invalid('duplicate tool name');
       tools.set(entry.name, { input: sha(entry.inputSchema), output: Object.hasOwn(entry, 'outputSchema') ? sha(entry.outputSchema) : null });
     }
@@ -78,6 +79,19 @@ function selfTest() {
     [{ name: 'x', input: true, output: false }]);
   assert.throws(() => compare(base, single(tool('left'), tool('left'))), /duplicate tool name/);
   assert.throws(() => compare(base, single({ name: 'left' })), /invalid tool schema/);
+  for (const inputSchema of [{}, { type: 'array' }, { type: ['object', 'null'] }]) {
+    const malformed = single(tool('shared', inputSchema));
+    assert.throws(() => compare(malformed, malformed), /invalid tool schema/,
+      'identical malformed input schemas cannot count as parity');
+  }
+  for (const outputSchema of [{}, { type: 'string' }, null]) {
+    assert.throws(() => compare(base, single({ ...tool('shared'), outputSchema })), /invalid tool schema/);
+  }
+  const withNestedArray = single({
+    ...tool('shared', { type: 'object', properties: { items: { type: 'array' } } }),
+    outputSchema: { type: 'object', properties: { items: { type: 'array' } } },
+  });
+  assert.deepEqual(compare(withNestedArray, withNestedArray).changedSchemas, []);
   assert.throws(() => compare(base, { ...right, pages: right.pages.slice(0, 1) }), /incomplete capture/);
   assert.throws(() => compare(base, { ...right, pages: [right.pages[1], right.pages[0]] }), /broken cursor chain/);
   assert.throws(() => compare(base, { ...base, profile: 'runner' }), /different profiles/);
