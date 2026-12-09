@@ -17,7 +17,12 @@ const output=(source:string,data:Record<string,unknown>,status:Status="complete"
  ok:status==="complete"||status==="partial",status,targetId:"local",vantage:"local",technology:"windows",source,collectedAt:new Date().toISOString(),data,warnings:[],truncated
 });
 export function parsePsJson(stdout:string):unknown {
- try {const v:unknown=JSON.parse(stdout);return v===null?null:v;}catch{return null;}
+ try {
+  const v:unknown=JSON.parse(stdout.replace(/^\uFEFF/,""));
+  if(v===null||typeof v!=="object")return null;
+  if(Array.isArray(v)&&!v.every(row=>row!==null&&typeof row==="object"&&!Array.isArray(row)))return null;
+  return v;
+ }catch{return null;}
 }
 function objects(v:unknown):Record<string,unknown>[]{
  return (Array.isArray(v)?v:[v]).filter((x):x is Record<string,unknown>=>!!x&&typeof x==="object"&&!Array.isArray(x));

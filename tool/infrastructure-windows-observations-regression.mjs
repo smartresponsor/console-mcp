@@ -13,5 +13,9 @@ assert.deepEqual(parsePsJson('{"Name":"Spooler","Status":4}'),{Name:"Spooler",St
 assert.deepEqual(parsePsJson('[{"InterfaceAlias":"Ethernet","IPAddress":"192.0.2.2"}]'),[
  {InterfaceAlias:"Ethernet",IPAddress:"192.0.2.2"}
 ]);
-assert.equal(parsePsJson("not-json"),null);
+assert.deepEqual(parsePsJson('\uFEFF{"Name":"Spooler"}'),{Name:"Spooler"});
+assert.deepEqual(parsePsJson("[]"),[]);
+for(const invalid of ["not-json","false","42",'"text"',"null",'[{"Name":"Spooler"},null]',"[[]]"]){
+ assert.equal(parsePsJson(invalid),null,invalid);
+}
 console.log("Windows infrastructure adapter fixtures: PASS");
