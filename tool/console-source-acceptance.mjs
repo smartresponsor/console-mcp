@@ -10,6 +10,9 @@ const suites = [
   ["transport", "Transport", "disposable inbox", "Golden JSON bytes, idempotency and bounded rejection", ["tool/json-transport-regression.mjs"]],
   ["gallery", "Visual artifacts", "disposable files", "Incomplete evidence cannot display a false green status", ["tool/visual-gallery-presentation-regression.mjs"]],
   ["compiled", "Release", "disposable compiled trees", "Stable content hashes and rejection of overlapping inputs", ["--test", "tool/compare-compiled-output.test.mjs"]],
+  ["database", "Database", "in-memory SDK registration", "Catalog, projection, read/write scopes and unknown-tool denial", ["tool/database-admission-regression.mjs"]],
+  ["storage", "Visual artifacts", "disposable files", "Independent manifests and valid error counters", ["tool/visual-artifact-store-regression.mjs"]],
+  ["web", "Browser", "synthetic outcome fixtures", "Typed denial, uncertainty and human-action evidence", ["tool/web-outcome-policy-regression.mjs"]],
   ["jev", "Looping", "synthetic shadow fixtures", "Failure and missing evidence remain distinct; no promotion", ["tool/jev-shadow-contract-regression.mjs"]],
 ].map(([id, ownerArea, fixture, invariant, args]) => ({ id, ownerArea, fixture, invariant, args }));
 
@@ -29,6 +32,10 @@ if (cli[0] === "--list") {
     console.error("A readable Git checkout is required for source acceptance.");
     process.exit(2);
   }
+  if (status.stdout.length !== 0) {
+    console.error("A clean Git checkout is required for source acceptance.");
+    process.exit(2);
+  }
   const checkedAt = new Date().toISOString();
   const build = spawnSync(process.execPath, ["node_modules/typescript/bin/tsc", "-p", "tsconfig.json"], {
     cwd: root, stdio: ["ignore", 2, 2], timeout: 180000,
@@ -44,11 +51,15 @@ if (cli[0] === "--list") {
       exitCode: run.status,
     };
   }) : [];
-  const ok = buildOk && results.every(result => result.status === "passed");
+  const finalHead = git(["rev-parse", "--verify", "HEAD"]);
+  const finalStatus = git(["status", "--porcelain=v1", "--untracked-files=normal"]);
+  const sourceUnchanged = finalHead.status === 0 && finalHead.stdout.trim() === commit &&
+    finalStatus.status === 0 && finalStatus.stdout.length === 0;
+  const ok = buildOk && sourceUnchanged && results.every(result => result.status === "passed");
   console.log(JSON.stringify({
     ok, scope: "offline_source_fixtures", commit, checkedAt,
     platform: process.platform, node: process.version,
-    checkoutClean: status.stdout.length === 0,
+    checkoutClean: sourceUnchanged,
     buildPassed: buildOk, runtimeVerified: false, results,
   }, null, 2));
   if (!ok) process.exitCode = 1;

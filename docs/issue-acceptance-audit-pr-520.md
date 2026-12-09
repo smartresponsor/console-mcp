@@ -76,7 +76,7 @@ This list includes related gates reviewed alongside the PR range.
 ## Repeatable acceptance work unit
 
 At a clean isolated checkout, install from the lockfile, then run the
-grouped source suite, which compiles before running fixtures. It contains eight named invariants, owner areas,
+grouped source suite, which compiles before running fixtures. It contains named invariants, owner areas,
 fixture requirements and exact entry points. It never opens a deployed
 endpoint, triggers a release, or changes authorization. The runner emits
 fixture logs on stderr and a JSON result on stdout with Git SHA, timestamp,
@@ -88,6 +88,11 @@ npm run typecheck
 node tool/console-source-acceptance.mjs --list
 node tool/console-source-acceptance.mjs
 ```
+
+The source report requires a clean Git checkout before the run and checks the
+same HEAD and clean status again afterward. It includes separate database
+admission, artifact manifest storage and Web outcome fixtures; these do not
+prove installed database or browser behavior.
 
 A false `checkoutClean` is development evidence only. Collect separate
 results for the same exact commit on Gold and Silver. Record native
