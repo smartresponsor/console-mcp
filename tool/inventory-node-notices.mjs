@@ -9,7 +9,7 @@ if (rest.length || ![".", "playwright-worker"].includes(root)) {
 
 const readJson = (file) => JSON.parse(readFileSync(file, "utf8"));
 const lock = readJson(join(root, "package-lock.json"));
-const report = { root, installed: 0, licenseCounts: {}, missingLicenseFiles: [], missingLicenseMetadata: [], metadataMismatches: [] };
+const report = { root, installed: 0, licenseCounts: {}, missingRequiredPackages: [], missingLicenseFiles: [], missingLicenseMetadata: [], metadataMismatches: [] };
 const counts = new Map();
 for (const [relative, locked] of Object.entries(lock.packages ?? {})) {
   if (!relative || locked.dev) continue;
@@ -22,7 +22,8 @@ for (const [relative, locked] of Object.entries(lock.packages ?? {})) {
   try {
     observed = readJson(join(location, "package.json"));
   } catch (error) {
-    if (error.code !== "ENOENT" || !locked.optional) throw error;
+    if (error.code !== "ENOENT" && error.code !== "ENOTDIR") throw error;
+    if (!locked.optional) report.missingRequiredPackages.push({ path: relative, version: locked.version ?? null });
     continue;
   }
   report.installed++;
@@ -38,7 +39,7 @@ for (const [relative, locked] of Object.entries(lock.packages ?? {})) {
     /^(licen[cs]e|copying)([.-].+)?$/i.test(name) && lstatSync(join(location, name)).isFile());
   if (!hasLicenseFile) report.missingLicenseFiles.push(identity);
 }
-if (!report.installed) throw new Error("No installed production dependencies were found.");
+if (!report.installed && !report.missingRequiredPackages.length) throw new Error("No installed production dependencies were found.");
 report.licenseCounts = Object.fromEntries([...counts.entries()].sort());
 console.log(JSON.stringify(report, null, 2));
-if (report.missingLicenseFiles.length || report.missingLicenseMetadata.length || report.metadataMismatches.length) process.exitCode = 1;
+if (report.missingRequiredPackages.length || report.missingLicenseFiles.length || report.missingLicenseMetadata.length || report.metadataMismatches.length) process.exitCode = 1;

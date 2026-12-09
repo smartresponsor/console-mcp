@@ -10,9 +10,9 @@ const root = mkdtempSync(join(tmpdir(), "console-node-notices-"));
 const base = { name: "fixture-package", version: "1.0.0" };
 const location = join(root, "node_modules", base.name);
 const relative = "node_modules/" + base.name;
-function runWith(record) {
+function runWith(record, extra = {}) {
   writeFileSync(join(location, "package.json"), JSON.stringify(record));
-  writeFileSync(join(root, "package-lock.json"), JSON.stringify({ packages: { [relative]: record } }));
+  writeFileSync(join(root, "package-lock.json"), JSON.stringify({ packages: { [relative]: record, ...extra } }));
   const result = spawnSync(process.execPath, [script, "."], { cwd: root, encoding: "utf8", timeout: 5000 });
   assert.ifError(result.error);
   assert.equal(result.stderr, "");
@@ -30,6 +30,19 @@ try {
   const present = runWith({ ...base, license: "MIT" });
   assert.equal(present.status, 0);
   assert.deepEqual(present.report.missingLicenseMetadata, []);
+  const required = "node_modules/fixture-required";
+  const optional = "node_modules/fixture-optional";
+  const partial = runWith({ ...base, license: "MIT" }, {
+    [required]: { version: "2.0.0", license: "ISC" },
+    [optional]: { version: "3.0.0", optional: true },
+  });
+  assert.equal(partial.status, 1);
+  assert.equal(partial.report.installed, 1);
+  assert.deepEqual(partial.report.missingRequiredPackages, [{ path: required, version: "2.0.0" }]);
+  assert.deepEqual(partial.report.licenseCounts, { MIT: 1 });
+  const optionalOnly = runWith({ ...base, license: "MIT" }, { [optional]: { optional: true } });
+  assert.equal(optionalOnly.status, 0);
+  assert.deepEqual(optionalOnly.report.missingRequiredPackages, []);
   console.log("NODE_NOTICE_METADATA_REGRESSION_PASS");
 } finally {
   rmSync(root, { recursive: true, force: true });
