@@ -3,7 +3,7 @@ import { cpSync, mkdtempSync, existsSync, mkdirSync, readFileSync, readdirSync, 
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 // Execute the renderer and rootless checks, never install or call systemctl.
 const script = readFileSync(new URL('../ops/ubuntu/script/install-systemd.sh', import.meta.url), 'utf8');
@@ -18,10 +18,12 @@ try {
   mkdirSync(root, { recursive: true });
   mkdirSync(nested, { recursive: true });
   const output = join(fixture, 'worker.service');
-  const template = new URL('../ops/ubuntu/systemd/browser-mcp-worker.service', import.meta.url);
+  const templatePath = join(root, 'worker template #1.service');
+  cpSync(fileURLToPath(new URL('../ops/ubuntu/systemd/browser-mcp-worker.service', import.meta.url)), templatePath);
+  const template = pathToFileURL(templatePath);
   for (const standalone of [false, true]) {
     if (standalone) mkdirSync(join(parent, 'browsing'));
-    const result = spawnSync('python3', ['-c', renderer, template.pathname, output, root, workspace, 'false'], { encoding: 'utf8' });
+    const result = spawnSync('python3', ['-c', renderer, fileURLToPath(template), output, root, workspace, 'false'], { encoding: 'utf8' });
     assert.equal(result.status, 0, result.stderr);
     const rendered = readFileSync(output, 'utf8');
     const browsing = standalone ? join(parent, 'browsing') : nested;
