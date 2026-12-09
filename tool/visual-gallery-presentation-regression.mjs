@@ -42,3 +42,25 @@ test("gallery separates ordinary screenshot names from explicit status markers",
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("gallery Back links preserve the encoded parent path", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "visual-gallery-back-"));
+  const parentName = "démo 50%";
+  const parent = path.join(root, parentName);
+  const child = path.join(parent, "run");
+  const parentUrl = "/" + encodeURIComponent(parentName) + "/";
+  try {
+    await mkdir(child, { recursive: true });
+    const nested = await renderDirectory(parentUrl + "run/", child);
+    assert.ok(nested.includes('<a href="' + parentUrl + '">← Back</a>'));
+
+    const firstLevel = await renderDirectory(parentUrl, parent);
+    assert.ok(firstLevel.includes('<a href="/">← Back</a>'));
+    assert.ok(firstLevel.includes('href="' + parentUrl + 'run/"'));
+
+    const galleryRoot = await renderDirectory("/", root);
+    assert.doesNotMatch(galleryRoot, /← Back/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
