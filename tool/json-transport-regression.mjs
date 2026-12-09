@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, readdir, rm, writeFile, symlink, link } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile, symlink, link } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { canonicalJsonSha256, deliverJsonArtifact } from "../dist/service/json-transport.js";
@@ -141,5 +141,28 @@ test("JSON transport enforces the wire byte limit, not the JavaScript string len
     assert.deepEqual(await readdir(inbox), [name]);
   } finally {
     await rm(inbox, { recursive: true, force: true });
+  }
+});
+
+test("JSON transport reports an unavailable configured inbox without provisioning it", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "cmcp-json-unavailable-"));
+  const inbox = path.join(root, "inbox");
+  const destination = "test-consumer/inbox";
+  const registry = { [destination]: { inboxPath: inbox } };
+  const input = { destination, artifact, expectedSha256: canonicalJsonSha256(artifact) };
+  try {
+    await assert.rejects(deliverJsonArtifact(input, registry), { message: "TRANSPORT_INBOX_UNAVAILABLE" });
+    assert.deepEqual(await readdir(root), []);
+
+    await writeFile(inbox, "fixture file");
+    await assert.rejects(deliverJsonArtifact(input, registry), { message: "TRANSPORT_INBOX_UNAVAILABLE" });
+    assert.equal(await readFile(inbox, "utf8"), "fixture file");
+
+    await rm(inbox);
+    await mkdir(inbox);
+    assert.equal((await deliverJsonArtifact(input, registry)).status, "TRANSPORT_DELIVERED");
+    assert.deepEqual(await readdir(inbox), [artifact.batchId + ".json"]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
   }
 });
