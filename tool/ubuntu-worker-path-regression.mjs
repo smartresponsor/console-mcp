@@ -21,7 +21,7 @@ try {
   const template = new URL('../ops/ubuntu/systemd/browser-mcp-worker.service', import.meta.url);
   for (const standalone of [false, true]) {
     if (standalone) mkdirSync(join(parent, 'browsing'));
-    const result = spawnSync('python3', ['-c', renderer, template.pathname, output, root, workspace], { encoding: 'utf8' });
+    const result = spawnSync('python3', ['-c', renderer, template.pathname, output, root, workspace, 'false'], { encoding: 'utf8' });
     assert.equal(result.status, 0, result.stderr);
     const rendered = readFileSync(output, 'utf8');
     const browsing = standalone ? join(parent, 'browsing') : nested;
@@ -35,7 +35,7 @@ try {
     assert.doesNotMatch(rendered, /@@[A-Z_]+@@/);
   }
   const browserTemplate = fileURLToPath(new URL('../ops/ubuntu/systemd/console-mcp-browser.service', import.meta.url));
-  const renderBrowser = (source, target) => spawnSync('python3', ['-c', renderer, source, target, root, workspace],
+  const renderBrowser = (source, target) => spawnSync('python3', ['-c', renderer, source, target, root, workspace, 'false'],
     { encoding: 'utf8' });
   const browserUnit = join(fixture, 'console-mcp-browser.service');
   const browser = renderBrowser(browserTemplate, browserUnit);
@@ -67,7 +67,7 @@ try {
   mkdirSync(strictRoot);
   mkdirSync(strictWorkspace);
   const renderStrictUnit = (source, target, deployment = strictRoot) =>
-    spawnSync('python3', ['-c', renderer, source, target, deployment, strictWorkspace], { encoding: 'utf8' });
+    spawnSync('python3', ['-c', renderer, source, target, deployment, strictWorkspace, 'false'], { encoding: 'utf8' });
   for (const name of ['console-mcp.service', 'console-mcp-watchdog.service']) {
     const source = fileURLToPath(new URL(`../ops/ubuntu/systemd/${name}`, import.meta.url));
     const output = join(fixture, name);
@@ -133,14 +133,24 @@ try {
   // Honor the caller's relative script path, not Bash's inherited CDPATH.
   const decoy = join(fixture, 'cdpath-decoy');
   mkdirSync(join(decoy, 'ops', 'ubuntu', 'script'), { recursive: true });
-  const check = () => spawnSync('bash', ['ops/ubuntu/script/install-systemd.sh', '--check'], {
+  const check = (root = strictRoot) => spawnSync('bash', ['ops/ubuntu/script/install-systemd.sh', '--check'], {
     cwd: join(fixture, 'check-source'), encoding: 'utf8',
-    env: { ...process.env, CONSOLE_MCP_ROOT: strictRoot, CONSOLE_MCP_WORKSPACE_ROOT: strictWorkspace,
+    env: { ...process.env, CONSOLE_MCP_ROOT: root, CONSOLE_MCP_WORKSPACE_ROOT: strictWorkspace,
       CDPATH: decoy, PATH: sentinels + delimiter + process.env.PATH, TMPDIR: scratch, HOST_CALL: hostCall },
   });
   const validCheck = check();
   assert.equal(validCheck.status, 0, validCheck.stderr);
   assert.match(validCheck.stdout, /OK \(not installed\)/);
+  const future = join(fixture, 'future-deployment');
+  const unstaged = check(join(future, 'console-mcp'));
+  assert.equal(unstaged.status, 0, unstaged.stderr);
+  assert.match(unstaged.stdout, /OK \(not installed\)/);
+  assert.equal(existsSync(future), false);
+  const notInstalling = renderStrictUnit(join(copiedOps, 'systemd', 'console-mcp.service'),
+    join(fixture, 'no-install.service'), join(future, 'console-mcp'));
+  assert.equal(notInstalling.status, 1);
+  assert.match(notInstalling.stderr, /FileNotFoundError/);
+
   const lastTemplate = join(copiedOps, 'systemd', 'browser-mcp-worker.service');
   writeFileSync(lastTemplate, readFileSync(lastTemplate, 'utf8') + '\n@@BROKEN_OPTIONAL_MARKER@@\n');
   const badCheck = check();
