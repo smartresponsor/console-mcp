@@ -24,10 +24,20 @@ const documents = [
   "ops/ubuntu/runbook/bootstrap.md",
 ];
 const withoutFences = (markdown) => markdown.replace(/^[ \t]{0,3}(\x60{3,}|~{3,})[^\n]*\n[\s\S]*?^[ \t]{0,3}\1[ \t]*$/gm, "");
-const headings = (markdown) => new Set(
-  [...withoutFences(markdown).matchAll(/^#{1,6}[ \t]+(.+?)[ \t]*#*[ \t]*$/gm)]
-    .map((match) => match[1].toLowerCase().replace(/[^\p{L}\p{N} _-]/gu, "").replace(/\s+/g, "-")),
-);
+function headings(markdown) {
+  const used = new Set();
+  const nextSuffix = new Map();
+  for (const [, heading] of withoutFences(markdown).matchAll(/^#{1,6}[ \t]+(.+?)[ \t]*#*[ \t]*$/gm)) {
+    const base = heading.toLowerCase().replace(/[^\p{L}\p{N} _-]/gu, "").replace(/\s+/g, "-");
+    let suffix = nextSuffix.get(base) ?? 1;
+    let anchor = base;
+    // GitHub appends a number to duplicate anchors, skipping occupied ones.
+    while (used.has(anchor)) anchor = base + "-" + suffix++;
+    nextSuffix.set(base, suffix);
+    used.add(anchor);
+  }
+  return used;
+}
 
 function devConsoleCommands(source) {
   const block = source.match(/\[ValidateSet\(([^\r]*?)\)\][ \t]*\n[ \t]*\[string\]\$Command\b/)?.[1] ?? "";
@@ -83,15 +93,20 @@ function selfTest() {
     selected: [...files.keys()],
   };
   files.set("README.md", files.get("README.md") + "pwsh -File .\\tool\\dev-console.ps1 status\n");
+  files.set("README.md", files.get("README.md") +
+    "[explicit suffix](docs/architecture.md#setup-1)\n[repeat](docs/architecture.md#repeat-1)\n[after collision](docs/architecture.md#setup-2)\n");
+  files.set("docs/architecture.md", files.get("docs/architecture.md") +
+    "## Setup-1\n\n## Setup\n\n## Setup\n\n## Repeat\n\n## Repeat\n");
   assert.deepEqual(check(fixture), []);
   files.set("README.md", files.get("README.md") + "npm run missing\npwsh -File ./tool/dev-console.ps1 retired\n[bad](docs/missing.md)\n[out](../outside.md)\n");
-  files.set("docs/architecture.md", files.get("docs/architecture.md") + "[bad](../README.md#missing)\n");
+  files.set("docs/architecture.md", files.get("docs/architecture.md") + "[bad](../README.md#missing)\n[not generated](#setup-3)\n");
   assert.deepEqual(check(fixture), [
     "README.md: missing npm script missing",
     "README.md: unknown dev-console command retired",
     "README.md: missing link target docs/missing.md",
     "README.md: link leaves the repository ../outside.md",
     "docs/architecture.md: missing Markdown heading ../README.md#missing",
+    "docs/architecture.md: missing Markdown heading #setup-3",
   ]);
 }
 
@@ -113,5 +128,5 @@ if (problems.length) {
   for (const problem of problems) console.error(problem);
   process.exitCode = 1;
 } else {
-  console.log("PUBLIC_DOC_DRIFT_CHECK_PASS (links, npm scripts, Windows operator examples; 5 negative fixtures)");
+  console.log("PUBLIC_DOC_DRIFT_CHECK_PASS (links, npm scripts, Windows operator examples; 6 negative fixtures)");
 }
