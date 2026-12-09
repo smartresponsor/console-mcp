@@ -207,7 +207,9 @@ hex), `manifestSHA256` (digest of the manifest binding the artifact, 64
 lowercase hex), and `pages` (array of `{cursor, result}`, where the first cursor is
 null and subsequent cursors are the preceding native result's
 `nextCursor`). Every native result contains `tools`; its last page omits
-`nextCursor`.
+`nextCursor`. Each tool's input schema and any supplied output schema must
+have top-level `type: "object"` as required by the
+[native Tool contract](https://modelcontextprotocol.io/specification/2025-06-18/schema#tool).
 
 ```sh
 node tool/compare-native-tool-schemas.mjs --self-test
