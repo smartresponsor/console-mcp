@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import http from "node:http";
-import { spawn } from "node:child_process";
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { execFileSync, spawn } from "node:child_process";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
@@ -12,7 +12,7 @@ import { RELEASE_TRANSACTION_FACADE_TOOL_NAMES } from "../dist/engine/release-tr
 import { TRANSPORT_FACADE_TOOL_NAMES } from "../dist/engine/transport-facade-tools.js";
 
 const cases = {
-  repo: { count: 69, call: "read_.repo.git.worktree.list", args: { workspacePath: process.env.CONSOLE_MCP_TEST_REPO_WORKSPACE ?? process.cwd() } },
+  repo: { count: 69, call: "read_.repo.git.worktree.list", args: { workspacePath: process.env.CONSOLE_MCP_TEST_REPO_WORKSPACE } },
   runtime: { count: 15, call: "read_.runtime.watchdog.status", args: { workspacePath: process.cwd() } },
   browser: { count: 51, call: "read_.browser.edge.session.status", args: {} },
   network: { count: 7, call: "read_.network.http.probe", args: { url: "http://127.0.0.1", method: "HEAD" } },
@@ -113,7 +113,15 @@ let bearer;
 let cutover;
 let disabledNetwork;
 let disabledRepo;
+let repoFixtureRoot;
 try {
+  if (group === "repo" && !expected.args.workspacePath) {
+    repoFixtureRoot = await realpath(temp);
+    const workspacePath = path.join(repoFixtureRoot, "child-project");
+    await mkdir(workspacePath);
+    execFileSync("git", ["init", "--quiet", workspacePath]);
+    expected.args.workspacePath = workspacePath;
+  }
   oauth = await startRuntime(oauthPort, temp, {
     CONSOLE_MCP_AUTH_MODE: "oauth", CONSOLE_MCP_PUBLIC_ORIGIN: audience,
     CONSOLE_MCP_OAUTH_ISSUER: issuer, CONSOLE_MCP_OAUTH_AUDIENCE: audience,
@@ -221,7 +229,7 @@ async function verifyFacade() {
     assert.equal(repoOwn.status, 200, JSON.stringify(repoOwn.body));
     assert.deepEqual(repoOwn.body.result.tools.map((tool) => tool.name).sort(), [...REPO_FACADE_TOOL_NAMES].sort());
     const healthy = await mcp(oauthPort, "/repo/mcp", { method: "tools/call", id: 121,
-      params: { name: "read_.repo.git.worktree.list", arguments: { workspacePath: process.cwd() } },
+      params: { name: "read_.repo.git.worktree.list", arguments: expected.args },
     }, headers);
     assertSuccessfulToolCall(healthy, "dedicated Repo worktree list");
 
@@ -405,7 +413,7 @@ async function freePort() {
   throw new Error("No high loopback port available for the runtime fixture");
 }
 async function startRuntime(port, transcript, extra) {
-  const child = spawn(process.execPath, ["dist/index.js"], { cwd: process.cwd(), env: { ...process.env, CONSOLE_MCP_MANAGED_RUNTIME: "smoke-test", CONSOLE_MCP_RELEASE_PROBE: "1", CONSOLE_MCP_HOST: "127.0.0.1", CONSOLE_MCP_PORT: String(port), CONSOLE_MCP_TRANSCRIPT_DIR: transcript, ...extra }, stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(process.execPath, ["dist/index.js"], { cwd: process.cwd(), env: { ...process.env, CONSOLE_MCP_MANAGED_RUNTIME: "smoke-test", CONSOLE_MCP_RELEASE_PROBE: "1", CONSOLE_MCP_HOST: "127.0.0.1", CONSOLE_MCP_PORT: String(port), CONSOLE_MCP_TRANSCRIPT_DIR: transcript, ...(repoFixtureRoot ? { CONSOLE_MCP_WORKSPACE_ROOT: repoFixtureRoot } : {}), ...extra }, stdio: ["ignore", "pipe", "pipe"] });
   let output = ""; child.stdout.on("data", (chunk) => { output += chunk; }); child.stderr.on("data", (chunk) => { output += chunk; });
   const deadline = Date.now() + 15000; while (!output.includes("listening on")) { if (child.exitCode !== null) throw new Error(`runtime exited: ${output}`); if (Date.now() > deadline) throw new Error(`runtime start timeout: ${output}`); await new Promise((resolve) => setTimeout(resolve, 50)); }
   return child;
