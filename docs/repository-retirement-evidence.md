@@ -9,10 +9,14 @@ not one per repository name.
 | --- | --- |
 | UTC observation time, host role, candidate repository identity, canonical replacement identity, exact checkout HEAD, exact freshly fetched upstream SHA | The Git identity, authoritative upstream, or snapshot time is unknown. |
 | Exact set of refs, linked worktrees, stash references, and tracked/dirty/untracked/ignored inventory; compare unique commits against upstream | A check is incomplete, inaccessible or truncated; any observed entry has no disposition. A clean worktree alone is insufficient. |
+| Resolved Git directory and common directory for the candidate and retained worktrees; Git object directories and alternate stores they depend on | A retained checkout still borrows metadata or objects from the candidate, shared storage ownership is unclear, or an alternate is inaccessible. Matching visible branches is not independence. |
+| Per-worktree HEAD (including detached HEADs), worktree-local refs, and reviewed reflog-only commits; explicit disposition for every unique in-scope object | A detached or reflog-only commit lacks a durable approved reference or documented disposition, or any per-worktree evidence is incomplete. |
 | Approved durable Git references for retained source work; private protected evidence location for material that does not belong in Git; exact restore fingerprints | Unique work exists only in the candidate, or an evidence path is unverified. Git history does not necessarily include dirty, ignored, or untracked content. Do not commit secrets or private evidence. |
-| A separate disposable restoration that matches the expected Git objects and retained file digests | Restoration was not attempted, cannot run without the candidate, or hashes differ. |
+| A separate disposable restoration that matches the expected Git objects and retained file digests | Restoration was not attempted, depends on the candidate or any alternate object store it provides, or hashes differ. |
 | Installed/configured services, executable paths, processes, mounts, links, timers or scheduled tasks that refer to this checkout, with evidence tied to the host observation | A reference still exists, the inventory is partial, or runtime ownership is unresolved. |
 | Canonical counterpart, required functional acceptance, approval reference and rollback owner | Canonical runtime acceptance or separate retirement approval is absent. |
+
+See the [Git repository layout](https://git-scm.com/docs/gitrepository-layout) for common-directory and alternate-storage semantics.
 
 Use **blocked** for missing, stale, contradictory or incomplete evidence;
 use **eligible for review** only when every row is independently supported.
