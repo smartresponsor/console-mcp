@@ -96,6 +96,11 @@ reference groups even if its full observed name list is nonempty.
 Resolve names against the reference instead of treating transport wrappers
 as canonical names. Do not include credentials, URLs, response bodies or
 host details. The report emits `notAdvertised` only for observed catalogs.
+It also emits `referenceNameSetsSha256`: SHA-256 over the UTF-8 JSON array
+of `[catalog, sortedUniqueNames]` pairs in catalog-name order (no final
+newline). This identifies the exact reference name sets used for that
+report, even if no catalogs were observed. The digest does not verify input
+schemas, source revision, build provenance, or the deployed serving artifact.
 
 ```sh
 node tool/compare-capability-snapshot.mjs "$snapshot"
