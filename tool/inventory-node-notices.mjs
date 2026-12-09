@@ -32,8 +32,10 @@ for (const [relative, locked] of Object.entries(lock.packages ?? {})) {
   const license = declared ? observed.license : "(missing)";
   if (!declared) report.missingLicenseMetadata.push(identity);
   counts.set(license, (counts.get(license) ?? 0) + 1);
-  if (observed.version !== locked.version || observed.license !== locked.license) {
-    report.metadataMismatches.push(identity);
+  // npm stores alias target names explicitly; otherwise use the installed slot name.
+  const expectedName = locked.name ?? segments.slice(segments.lastIndexOf("node_modules") + 1).join("/");
+  if (observed.name !== expectedName || observed.version !== locked.version || observed.license !== locked.license) {
+    report.metadataMismatches.push({ ...identity, expectedName });
   }
   const hasLicenseFile = readdirSync(location).some((name) =>
     /^(licen[cs]e|copying)([.-].+)?$/i.test(name) && lstatSync(join(location, name)).isFile());
