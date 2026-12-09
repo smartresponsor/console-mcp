@@ -6,7 +6,11 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const catalogPath = "src/tool/catalog.ts";
 const parseNames = (text) => [...text.matchAll(/"((?:read_|write)\.[^"]+)"/g)].map((match) => match[1]);
-const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+// Keep stdout/stderr machine-readable even when a Git subprocess fails.
+const gitOutput = (...args) => execFileSync("git", args, {
+  cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+});
+const git = (...args) => gitOutput(...args).trim();
 
 let upstream;
 try {
@@ -16,15 +20,16 @@ try {
   process.exit(0);
 }
 
-const mergeBase = git("merge-base", "HEAD", upstream);
-const currentCatalog = await readFile(path.join(root, catalogPath), "utf8");
-let baseCatalog = "";
+let mergeBase = null;
+let baseCatalog;
 try {
-  baseCatalog = execFileSync("git", ["show", `${mergeBase}:${catalogPath}`], { cwd: root, encoding: "utf8" });
+  mergeBase = git("merge-base", "HEAD", upstream);
+  baseCatalog = gitOutput("show", `${mergeBase}:${catalogPath}`);
 } catch {
   console.error(JSON.stringify({ ok: false, status: "ADMISSION_DIFF_BASELINE_UNAVAILABLE", merge_base: mergeBase, upstream }, null, 2));
   process.exit(1);
 }
+const currentCatalog = await readFile(path.join(root, catalogPath), "utf8");
 
 const manifest = JSON.parse(await readFile(path.join(root, "policy", "console-tool-admission.json"), "utf8"));
 const declarations = new Map((manifest.declarations ?? []).map((item) => [item.name, item]));
