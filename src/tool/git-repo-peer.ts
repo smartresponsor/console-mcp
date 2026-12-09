@@ -103,7 +103,7 @@ async function compareRepo(policy: ConsolePolicy, workspacePath: string, remote:
     gitPlain(cwd, ["rev-parse", "--verify", remoteRef]),
     gitPlain(cwd, ["status", "--porcelain=v1"]),
   ]);
-  const clean = status.ok && status.value.length === 0;
+  const clean = status.ok ? status.value.length === 0 : null;
   if (!localHead.ok || !remoteHead.ok) {
     return {
       ok: false,
