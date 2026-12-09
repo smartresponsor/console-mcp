@@ -32,7 +32,13 @@ if (!Array.isArray(index.fragments)) addError("catalog index fragments must be a
 const policyCanonical = new Map();
 const policyLegacy = new Set();
 const policyLegacyOwner = new Map();
+const seenFragments = new Set();
 for (const fragmentPath of index.fragments ?? []) {
+  if (seenFragments.has(fragmentPath)) {
+    addError(`catalog index lists the fragment more than once: ${fragmentPath}`);
+    continue;
+  }
+  seenFragments.add(fragmentPath);
   const fragment = await readJson(fragmentPath);
   if (fragment.rootNamespace !== "none") addError(`${fragmentPath}: rootNamespace must be none`);
   for (const tool of fragment.tools ?? []) {
