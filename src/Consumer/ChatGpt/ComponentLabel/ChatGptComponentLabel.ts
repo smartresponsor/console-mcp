@@ -71,7 +71,10 @@ export async function resolveChatGptComponentLabel(policy: ConsolePolicy, worksp
     };
   }
 
-  const composerName = typeof (parsed as { name?: unknown }).name === "string" ? (parsed as { name: string }).name.trim().toLowerCase() : null;
+  const manifestName = parsed !== null && typeof parsed === "object" && "name" in parsed
+    ? parsed.name
+    : undefined;
+  const composerName = typeof manifestName === "string" ? manifestName.trim().toLowerCase() : null;
   if (!composerName) {
     reasons.push("composer_name_missing");
   } else if (!COMPOSER_NAME_PATTERN.test(composerName)) {
