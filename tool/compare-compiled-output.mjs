@@ -48,11 +48,20 @@ async function inventory(root) {
   return files;
 }
 
+function containsRoot(parent, child) {
+  const relative = path.relative(parent, child);
+  return relative === "" || (!path.isAbsolute(relative) &&
+    relative !== ".." && !relative.startsWith(".." + path.sep));
+}
+
 async function main(args) {
   if (args.length !== 2) throw new Error("Usage: node tool/compare-compiled-output.mjs <first-dist> <second-dist>");
   const leftRoot = await checkedRoot(args[0], "First input");
   const rightRoot = await checkedRoot(args[1], "Second input");
   if (leftRoot === rightRoot) throw new Error("Supply two distinct build directories.");
+  if (containsRoot(leftRoot, rightRoot) || containsRoot(rightRoot, leftRoot)) {
+    throw new Error("The two build directories must not overlap.");
+  }
   const [left, right] = await Promise.all([inventory(leftRoot), inventory(rightRoot)]);
   const paths = [...new Set([...left.keys(), ...right.keys()])].sort();
   const differences = [];
