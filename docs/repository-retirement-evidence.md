@@ -28,3 +28,14 @@ Keep sensitive paths and filenames in the approved private record. Public
 GitHub notes should carry only the status, safe aggregate findings and
 links that do not grant confidential access. This worksheet does not
 identify any checkout as safe to retire or instruct an operator to delete one.
+
+## Compare Git storage without reading repository content
+
+`node tool/check-git-storage-independence.mjs <candidate> <retained>`
+checks two explicitly selected checkout roots. It flags shared Git metadata,
+storage inside the candidate, and an alternate object store needing separate
+private review. It does not export paths or alternate contents. Exit 1 means
+a dependency or an unverified check; exit 0 means only that this sampled
+check found none. It never marks a checkout eligible for retirement. Run
+with `--self-test` to reproduce the independent, linked and borrowing cases
+in disposable repositories.
