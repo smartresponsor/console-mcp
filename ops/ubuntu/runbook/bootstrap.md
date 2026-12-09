@@ -25,19 +25,34 @@ This contour replaces the Windows Scheduled Task and interactive-session relay w
 3. From the checkout root, run `npm ci --ignore-scripts`,
    `npm run typecheck`, and `npm run build`. This builds the source without
    installing or starting units.
-4. For an approved install, review `ops/ubuntu/script/install-systemd.sh`
+4. With the intended deployment and workspace roots selected, preflight the
+   environment and unit templates without root:
+   `bash ops/ubuntu/script/install-systemd.sh --check`. This includes the
+   optional Browsing template; it does not change units, users or permissions.
+   Use `--print-env` to inspect the generated example with the selected roots.
+   These checks do not qualify installed units or runtime readiness.
+5. For an approved install, review `ops/ubuntu/script/install-systemd.sh`
    before running it with administrator privileges from the checkout root.
    It provisions service resources and enables the core, browser and watchdog
    units. Review [browser-worker prerequisites](browser-worker.md) first; this
    is not a source check.
-5. Review `/etc/console-mcp/console-mcp.env` against the
+6. Review `/etc/console-mcp/console-mcp.env` against the
    [environment template](../config/console-mcp.env.example). Preserve
    configured credentials, set the intended workspace root, and verify
    the service identity has only the required path access. Do not widen
    workspace roots or add blanket Git trust to make a check pass.
-6. Run the [doctor](../script/doctor.sh) for the intended installation before
+7. Run the [doctor](../script/doctor.sh) for the intended installation before
    any approved activation. Start only the units selected for that profile,
    then verify their state and the configured endpoint.
+
+## Offline regression suite
+
+From a disposable Linux checkout with Node 22, npm, Bash and Python 3, run
+`npm ci --ignore-scripts` and `npm run test:ubuntu-diagnostics`. The suite
+builds once and runs the installer-template, loopback binding and systemd
+state-observation fixtures. It uses temporary files and mocked observations,
+not live systemd, browser, or tunnel calls. Record this as an offline result;
+it does not establish readiness of an installed host.
 
 ## Runtime parity
 

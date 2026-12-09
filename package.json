@@ -52,6 +52,7 @@
     "test:task-binding": "npm run build && node tool/chatgpt-task-binding-regression.mjs",
     "test:engine-baseline-recovery": "npm run build && node tool/engine-baseline-recovery-regression.mjs",
     "test:engine-prompt-path": "node tool/engine-prompt-path-regression.mjs",
+    "test:ubuntu-diagnostics": "npm run build && bash -n ops/ubuntu/script/install-systemd.sh && bash -n ops/ubuntu/script/doctor.sh && node tool/ubuntu-worker-path-regression.mjs && node tool/ubuntu-doctor-cdp-regression.mjs && node tool/ubuntu-unit-observation-regression.mjs",
     "test:ubuntu-workspace": "npm run build && node tool/workspace-root-policy-regression.mjs && node tool/git-inspection-fail-closed-regression.mjs && python3 -B tool/workspace-diagnostics-regression.py",
     "test:ubuntu-migration-ingress": "node tool/ubuntu-migration-ingress-regression.mjs",
     "dev:doctor": "pwsh -NoProfile -ExecutionPolicy Bypass -File tool/dev-console.ps1 doctor",
