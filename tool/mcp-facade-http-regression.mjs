@@ -17,7 +17,24 @@ const cases = {
   network: { count: 7, call: "read_.network.http.probe", args: { url: "http://127.0.0.1", method: "HEAD" } },
   looping: { count: 26, call: "read_.engine.worker.status", args: {} },
 };
+function assertSuccessfulToolCall(response, label) {
+  assert.equal(response.status, 200, `${label}: unexpected HTTP status`);
+  assert.ok(response.body.result && !response.body.error, `${label}: missing JSON-RPC result or RPC error`);
+  assert.notEqual(response.body.result.isError, true, `${label}: tool reported isError`);
+}
+
 const group = process.argv[2];
+if (group === "--check-tool-envelope") {
+  for (const result of [{ content: [] }, { content: [], isError: false }]) {
+    assertSuccessfulToolCall({ status: 200, body: { result } }, "fixture");
+  }
+  assert.throws(() => assertSuccessfulToolCall({ status: 503, body: {} }, "fixture"), /HTTP status/);
+  assert.throws(() => assertSuccessfulToolCall({ status: 200, body: { error: { code: -32603 } } }, "fixture"), /RPC error/);
+  assert.throws(() => assertSuccessfulToolCall({ status: 200, body: { result: { isError: true, content: [] } } }, "fixture"), /reported isError/);
+  console.log("FACADE_TOOL_ENVELOPE_CHECK_PASS");
+  process.exit(0);
+}
+
 const publication = group === "publication";
 const expected = cases[group];
 assert.ok(publication || expected, `unknown facade regression group: ${group}`);
@@ -118,11 +135,10 @@ async function verifyFacade() {
   const fingerprint = crypto.createHash("sha256").update(JSON.stringify(tools.map((tool) => ({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema })).sort((a, b) => a.name.localeCompare(b.name)))).digest("hex").slice(0, 16);
   assert.match(fingerprint, /^[0-9a-f]{16}$/);
   const called = await mcp(oauthPort, `/mcp/${group}`, { method: "tools/call", id: 4, params: { name: expected.call, arguments: expected.args } }, headers);
-  assert.equal(called.status, 200); assert.ok(called.body.result && !called.body.error, JSON.stringify(called.body));
+  assertSuccessfulToolCall(called, expected.call);
   const baseline = await mcp(oauthPort, "/mcp", { method: "tools/list", id: 5 }, headers);
   assert.equal(baseline.status, 200); assert.ok(baseline.body.result.tools.length > tools.length);
   if (group === "runtime") {
-    assert.notEqual(called.body.result.isError, true, "watchdog status returned a tool error");
     const text = called.body.result.content?.find(item => item.type === "text")?.text;
     assert.ok(text, "watchdog status did not return a text envelope");
     const status = JSON.parse(text);
@@ -161,8 +177,7 @@ async function verifyFacade() {
     const healthy = await mcp(oauthPort, "/repo/mcp", { method: "tools/call", id: 121,
       params: { name: "read_.repo.git.worktree.list", arguments: { workspacePath: process.cwd() } },
     }, headers);
-    assert.equal(healthy.status, 200);
-    assert.ok(healthy.body.result && !healthy.body.error, JSON.stringify(healthy.body));
+    assertSuccessfulToolCall(healthy, "dedicated Repo worktree list");
 
     const disabledPort = await freePort();
     const disabledAudience = `http://127.0.0.1:${disabledPort}`;
@@ -192,8 +207,7 @@ async function verifyFacade() {
     const read = await mcp(disabledPort, "/mcp/repo", { method: "tools/call", id: 125,
       params: { name: expected.call, arguments: expected.args },
     }, disabledHeaders);
-    assert.equal(read.status, 200);
-    assert.ok(read.body.result && !read.body.error && !read.body.result.isError, JSON.stringify(read.body));
+    assertSuccessfulToolCall(read, "grouped Repo worktree list");
     console.log(`REPO_DEDICATED_DISABLED_PASS legacy=${REPO_FACADE_TOOL_NAMES.length} main=${mainOffNames.size}`);
   }
   // Connected Transaction and Transport facades must exclusively own their six
@@ -220,7 +234,6 @@ async function verifyFacade() {
     assert.ok(expectedNames.every((name) => !baseline.body.result.tools.some((tool) => tool.name === name)), "Looping tool leaked into primary ChatGPT tools/list");
     const rejected = await mcp(oauthPort, "/mcp", { method: "tools/call", id: 6, params: { name: expected.call, arguments: expected.args } }, headers);
     assert.ok(rejected.body.error || rejected.body.result?.isError, "Primary ChatGPT tools/call must fail closed for Looping");
-    assert.notEqual(called.body.result?.isError, true, "Looping read-only tools/call returned isError");
     assert.ok(tools.every((x) => !/^(?:read_|write)\.(?:browser|repo|runtime)\./.test(x.name)), "Looping duplicates foreign facade tool");
   }
   if (group === "network") {
