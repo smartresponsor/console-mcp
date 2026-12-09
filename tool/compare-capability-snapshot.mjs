@@ -103,7 +103,8 @@ try {
     selfTest();
   } else {
     let observation;
-    try { observation = JSON.parse(readFileSync(input, "utf8")); }
+    // Windows PowerShell may prefix otherwise valid UTF-8 exports with a BOM.
+    try { observation = JSON.parse(readFileSync(input, "utf8").replace(/^\uFEFF/u, "")); }
     catch { throw new Error("Snapshot must be a readable JSON file"); }
     const { REPO_FACADE_TOOL_NAMES } = await import("../dist/engine/repo-facade-tools.js");
     const { LOOPING_OWNED_TOOL_NAMES } = await import("../dist/engine/mcp-facades.js");
