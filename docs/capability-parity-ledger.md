@@ -101,6 +101,10 @@ of `[catalog, sortedUniqueNames]` pairs in catalog-name order (no final
 newline). This identifies the exact reference name sets used for that
 report, even if no catalogs were observed. The digest does not verify input
 schemas, source revision, build provenance, or the deployed serving artifact.
+`observedNameSetsSha256` uses the same encoding with each catalog's full
+observed name array sorted, or `null` if not observed. Names outside the
+report's Windows scope still affect this digest. The timestamp is reported
+separately and is not part of either digest.
 
 ```sh
 node tool/compare-capability-snapshot.mjs "$snapshot"

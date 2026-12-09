@@ -15,14 +15,19 @@ function compareSnapshot(observation, references) {
   const normalizedAt = observedAt.includes(".") ? observedAt : observedAt.replace("Z", ".000Z");
   assert.ok(Number.isFinite(parsedAt.getTime()) && parsedAt.toISOString() === normalizedAt, "Invalid observedAt timestamp");
 
+  const observedNameSets = new Map();
   const rows = Object.entries(references).map(([catalog, reference]) => {
     const observed = observation[catalog];
     const expected = new Set(reference);
-    if (observed === null) return { catalog, status: "not_observed", expected: expected.size };
+    if (observed === null) {
+      observedNameSets.set(catalog, null);
+      return { catalog, status: "not_observed", expected: expected.size };
+    }
     assert.ok(Array.isArray(observed) && observed.length > 0, `${catalog}: supply a nonempty catalog or explicit null`);
     assert.ok(observed.every(name => typeof name === "string" && canonicalName.test(name)),
       `${catalog}: invalid canonical name in observation`);
     assert.equal(new Set(observed).size, observed.length, `${catalog}: duplicate canonical names`);
+    observedNameSets.set(catalog, [...observed].sort());
     const scoped = new Set(catalog === "windows" ? observed.filter(inScope) : observed);
     return { catalog, status: "observed", expected: expected.size, observedInScope: scoped.size,
       matched: [...expected].filter(name => scoped.has(name)).length,
@@ -33,7 +38,10 @@ function compareSnapshot(observation, references) {
     .map(catalog => [catalog, [...new Set(references[catalog])].sort()]);
   const referenceNameSetsSha256 = createHash("sha256")
     .update(JSON.stringify(referenceNameSets), "utf8").digest("hex");
-  return { observedAt, referenceNameSetsSha256, rows };
+  const observedNameSetsSha256 = createHash("sha256")
+    .update(JSON.stringify(Object.keys(references).sort().map(catalog => [catalog, observedNameSets.get(catalog)])), "utf8")
+    .digest("hex");
+  return { observedAt, referenceNameSetsSha256, observedNameSetsSha256, rows };
 }
 
 function selfTest() {
@@ -74,6 +82,17 @@ function selfTest() {
   assert.notEqual(unchanged.referenceNameSetsSha256, compareSnapshot(unknown, {
     ...references, repo: references.looping, looping: references.repo,
   }).referenceNameSetsSha256, "catalog names must bind each set to its own scope");
+  const validReport = compareSnapshot(valid, references);
+  assert.match(validReport.observedNameSetsSha256, /^[0-9a-f]{64}$/);
+  const differenceOutsideScope = compareSnapshot({
+    ...valid, windows: ["read_.window.inventory", "read_.web.page.inspect"],
+  }, references);
+  assert.deepEqual(differenceOutsideScope.rows, validReport.rows);
+  assert.notEqual(differenceOutsideScope.observedNameSetsSha256, validReport.observedNameSetsSha256);
+  assert.equal(compareSnapshot({ ...valid, windows: [...valid.windows].reverse() }, references)
+    .observedNameSetsSha256, validReport.observedNameSetsSha256);
+  assert.notEqual(compareSnapshot({ ...valid, windows: null }, references)
+    .observedNameSetsSha256, validReport.observedNameSetsSha256);
   console.log("CAPABILITY_SNAPSHOT_REPORT_REGRESSION_PASS");
 }
 
