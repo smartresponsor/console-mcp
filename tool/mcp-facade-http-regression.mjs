@@ -28,18 +28,47 @@ function assertSuccessfulToolCall(response, label) {
   assert.notEqual(result.isError, true, `${label}: tool reported isError`);
 }
 
-function assertSameMainToolContract(enabled, disabled) {
+function assertSameMainToolContract(enabled, disabled, message = "disabling the dedicated Repo route changed the main tool contract") {
   const descriptors = response => {
     assert.equal(response.status, 200, "expected the main endpoint to answer");
     assert.ok(Array.isArray(response.body.result?.tools), "expected a main tool list");
-    return response.body.result.tools.map(({ name, description, inputSchema }) =>
-      ({ name, description, inputSchema })).sort((left, right) => left.name.localeCompare(right.name));
+    return response.body.result.tools.map(toolContract).sort((left, right) => left.name.localeCompare(right.name));
   };
-  assert.deepEqual(descriptors(disabled), descriptors(enabled),
-    "disabling the dedicated Repo route changed the main tool contract");
+  assert.deepEqual(descriptors(disabled), descriptors(enabled), message);
+}
+
+const toolContract = ({ name, description, inputSchema, outputSchema }) =>
+  ({ name, description, inputSchema, outputSchema });
+
+function assertGroupedToolContracts(group, facadeTools, mainTools, repeatedTools) {
+  const mainByName = new Map(mainTools.map(tool => [tool.name, toolContract(tool)]));
+  for (const tool of facadeTools) {
+    assert.equal(tool.inputSchema?.type, "object", `${group}: missing object input schema for ${tool.name}`);
+    assert.deepEqual(toolContract(tool), mainByName.get(tool.name),
+      `${group}: canonical tool contract differs for ${tool.name}`);
+  }
+  const ordered = tools => tools.map(toolContract).sort((a, b) => a.name.localeCompare(b.name));
+  assert.deepEqual(ordered(repeatedTools), ordered(facadeTools), `${group}: repeated listing changed tool contracts`);
 }
 
 const group = process.argv[2];
+if (group === "--check-grouped-contract") {
+  const first = { name: "read_.fixture.first", inputSchema: { type: "object", properties: { size: { type: "string" } } } };
+  const second = { name: "read_.fixture.second", inputSchema: { type: "object" }, outputSchema: { type: "object" } };
+  const changedInput = { ...first, inputSchema: { type: "object", properties: { size: { type: "number" } } } };
+  const changedOutput = { ...second, outputSchema: undefined };
+  const canonical = [second, first];
+  assertGroupedToolContracts("fixture", canonical, canonical, [first, second]);
+  // These retain exactly the names and count, so an inventory-only test passes.
+  for (const drift of [[changedInput, second], [first, changedOutput]]) {
+    assert.throws(() => assertGroupedToolContracts("fixture", drift, canonical, drift), /canonical tool contract differs/);
+    assert.throws(() => assertGroupedToolContracts("fixture", canonical, canonical, drift), /repeated listing changed/);
+  }
+  const malformed = [{ ...first, inputSchema: undefined }];
+  assert.throws(() => assertGroupedToolContracts("fixture", malformed, malformed, malformed), /missing object input schema/);
+  console.log("FACADE_GROUPED_CONTRACT_CHECK_PASS");
+  process.exit(0);
+}
 if (group === "--check-main-contract") {
   const first = { name: "read_.fixture.one", description: "first", inputSchema: { type: "object" } };
   const second = { name: "read_.fixture.two", description: "second", inputSchema: { type: "object" } };
@@ -81,6 +110,9 @@ if (group === "--check-tool-envelope") {
   process.exit(0);
 }
 
+const schemasOnly = process.argv[3] === "--schemas-only";
+assert.ok(process.argv.length === (schemasOnly ? 4 : 3), "unexpected facade regression argument");
+assert.ok(!schemasOnly || group === "runtime" || group === "browser", "schemas-only supports only Browser and Runtime");
 const publication = group === "publication";
 const expected = cases[group];
 assert.ok(publication || expected, `unknown facade regression group: ${group}`);
@@ -188,11 +220,12 @@ async function verifyFacade() {
   if (group === "browser") assert.ok(tools.some((tool) => tool.name === "write.browser.tab.close"), "browser facade must expose canonical target-only close");
   const fingerprint = crypto.createHash("sha256").update(JSON.stringify(tools.map((tool) => ({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema })).sort((a, b) => a.name.localeCompare(b.name)))).digest("hex").slice(0, 16);
   assert.match(fingerprint, /^[0-9a-f]{16}$/);
-  const called = await mcp(oauthPort, `/mcp/${group}`, { method: "tools/call", id: 4, params: { name: expected.call, arguments: expected.args } }, headers);
-  assertSuccessfulToolCall(called, expected.call);
+  const called = schemasOnly ? null
+    : await mcp(oauthPort, `/mcp/${group}`, { method: "tools/call", id: 4, params: { name: expected.call, arguments: expected.args } }, headers);
+  if (called) assertSuccessfulToolCall(called, expected.call);
   const baseline = await mcp(oauthPort, "/mcp", { method: "tools/list", id: 5 }, headers);
   assert.equal(baseline.status, 200); assert.ok(baseline.body.result.tools.length > tools.length);
-  if (group === "runtime") {
+  if (group === "runtime" && called) {
     const text = called.body.result.content?.find(item => item.type === "text")?.text;
     assert.ok(text, "watchdog status did not return a text envelope");
     const status = JSON.parse(text);
@@ -203,14 +236,14 @@ async function verifyFacade() {
     // An isolated checkout has no watchdog history. Require that exact state,
     // not a generic handler error or a claim that a watchdog is healthy.
     assert.equal(status.parsed_json?.status, "NEVER_RUN");
-    const shape = ({ name, description, inputSchema }) => ({ name, description, inputSchema });
-    const main = new Map(baseline.body.result.tools.map(tool => [tool.name, shape(tool)]));
-    for (const tool of tools) assert.deepEqual(shape(tool), main.get(tool.name), tool.name);
-    const repeated = await mcp(oauthPort, "/mcp/runtime", { method: "tools/list", id: 130 }, headers);
+  }
+  if (group === "runtime" || group === "browser") {
+    // This explicit fixture mode never claims tools/call acceptance.
+    const route = `/mcp/${group}`;
+    const repeated = await mcp(oauthPort, route, { method: "tools/list", id: 130 }, headers);
     assert.equal(repeated.status, 200);
-    const order = entries => entries.map(shape).sort((a,b) => a.name.localeCompare(b.name));
-    assert.deepEqual(order(repeated.body.result.tools), order(tools));
-    const denied = await mcp(oauthPort, "/mcp/runtime", { method: "tools/list", id: 131 });
+    assertGroupedToolContracts(group, tools, baseline.body.result.tools, repeated.body.result.tools);
+    const denied = await mcp(oauthPort, route, { method: "tools/list", id: 131 });
     assert.equal(denied.status, 401, "a subsequent request must carry its own authorization");
   }
   // NET282 ownership is independent of the optional in-process Repo endpoint.
@@ -228,6 +261,13 @@ async function verifyFacade() {
     const repoOwn = await mcp(oauthPort, "/repo/mcp", { method: "tools/list", id: 120 }, headers);
     assert.equal(repoOwn.status, 200, JSON.stringify(repoOwn.body));
     assert.deepEqual(repoOwn.body.result.tools.map((tool) => tool.name).sort(), [...REPO_FACADE_TOOL_NAMES].sort());
+    // A grouped Repo tool may come from either exclusive publication.
+    const repoNames = new Set(expectedNames);
+    const repoFromPrimary = baseline.body.result.tools.filter(({ name }) => repoNames.has(name));
+    assertSameMainToolContract({
+      status: 200,
+      body: { result: { tools: [...repoFromPrimary, ...repoOwn.body.result.tools] } },
+    }, listed, "grouped Repo differs from the primary/dedicated catalog union");
     const healthy = await mcp(oauthPort, "/repo/mcp", { method: "tools/call", id: 121,
       params: { name: "read_.repo.git.worktree.list", arguments: expected.args },
     }, headers);
@@ -378,7 +418,7 @@ async function verifyFacade() {
   bearer = await startRuntime(bearerPort, temp, { CONSOLE_MCP_AUTH_MODE: "bearer", CONSOLE_MCP_BEARER_TOKEN: "facade-bearer" });
   const crossConsumer = await mcp(bearerPort, `/mcp/${group}`, { method: "tools/list", id: 6 }, { authorization: "Bearer facade-bearer" });
   assert.equal(crossConsumer.status, 404);
-  console.log(JSON.stringify({ ok: true, group, toolCount: tools.length, schemaFingerprint: fingerprint, oauth: true, unauthorized: true, crossConsumerDenied: true, legacyMcpPreserved: true }));
+  console.log(JSON.stringify({ ok: true, group, toolCount: tools.length, invocationVerified: !schemasOnly, schemaFingerprint: fingerprint, oauth: true, unauthorized: true, crossConsumerDenied: true, legacyMcpPreserved: true }));
 }
 
 function assertNotAdmitted(response, message) {
