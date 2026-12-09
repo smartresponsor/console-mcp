@@ -137,5 +137,5 @@ console.log(JSON.stringify({
   fragment_count: index.fragments.length,
   policy_canonical_count: policyCanonical.size,
   registered_canonical_count: registeredCanonical.size,
-  catalog_tool_count: catalogNames.length,
+  catalog_tool_count: new Set(catalogCanonical).size,
 }, null, 2));
