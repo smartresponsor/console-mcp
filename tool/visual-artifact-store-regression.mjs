@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -30,6 +30,36 @@ test("visual artifact runs preserve both manifests at the same capture instant",
 
     const requested = await createVisualArtifactRun(policy, null, { ...metadata, runId: "explicit-run" });
     assert.equal(requested.runId, "explicit-run");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("visual manifests serialize error counts as nonnegative integers", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "console-visual-count-"));
+  const policy = { transcriptDir: root };
+  try {
+    for (const counters of [{ consoleErrors: NaN }, { failedRequests: Infinity }, { consoleErrors: -Infinity }]) {
+      await assert.rejects(createVisualArtifactRun(policy, null, {
+        producer: "localhost-inspect",
+        platform: "web",
+        ...counters,
+      }), /counters must be finite/);
+      assert.deepEqual(await readdir(root), []);
+    }
+    for (const [counters, expected] of [
+      [{ consoleErrors: 3.9, failedRequests: -2.5 }, [3, 0]],
+      [{ failedRequests: 2.1 }, [0, 2]],
+      [{}, [0, 0]],
+    ]) {
+      const run = await createVisualArtifactRun(policy, null, {
+        producer: "localhost-inspect",
+        platform: "web",
+        ...counters,
+      });
+      const manifest = JSON.parse(await readFile(run.manifestPath, "utf8"));
+      assert.deepEqual([manifest.console_errors, manifest.failed_requests], expected);
+    }
   } finally {
     await rm(root, { recursive: true, force: true });
   }
