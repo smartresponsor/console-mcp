@@ -109,3 +109,16 @@ test("compares complete files spanning multiple read chunks", (t) => {
     { path: "payload.bin", difference: "different_bytes" },
   ]);
 });
+
+test("nested compiled output roots are invalid in either order", (t) => {
+  const { first } = fixture(t);
+  const nestedOutput = join(first, "nested build");
+  mkdirSync(nestedOutput);
+  writeFileSync(join(nestedOutput, "index.js"), "compiled\n");
+  for (const args of [[first, nestedOutput], [nestedOutput, first]]) {
+    const result = run(...args);
+    assert.equal(result.status, 2);
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, /build directories must not overlap/);
+  }
+});
