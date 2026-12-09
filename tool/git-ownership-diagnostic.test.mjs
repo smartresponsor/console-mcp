@@ -1,11 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, chmodSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 
-const diagnostic = resolve("tool/git-ownership-diagnostic.mjs");
+const diagnostic = fileURLToPath(new URL("./git-ownership-diagnostic.mjs", import.meta.url));
 function run(command, args, cwd) {
   return spawnSync(command, args, { cwd, encoding: "utf8", timeout: 10000 });
 }
@@ -34,7 +35,7 @@ test("non-repository fails closed with structured category", () => {
     assert.equal(result.gitStatus.category, "NOT_GIT_REPOSITORY");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
-test("linked worktree includes separate Git dir and common dir", () => {
+test("dirty linked worktree preserves changes and reports both Git directories", () => {
   const dir = mkdtempSync(join(tmpdir(), "git-owner-linked-"));
   const main = join(dir, "main");
   const linked = join(dir, "linked");
@@ -45,10 +46,23 @@ test("linked worktree includes separate Git dir and common dir", () => {
     assert.equal(run("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "add", "README"], main).status, 0);
     assert.equal(run("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c","commit.gpgsign=false","commit", "-qm", "fixture"], main).status, 0);
     assert.equal(run("git", ["worktree", "add", "-qb", "fixture-linked", linked], main).status, 0);
+    writeFileSync(join(linked, "README"), "local tracked change");
+    writeFileSync(join(linked, "local-only"), "local untracked value");
+    const status = () => {
+      const r = run("git", ["--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=normal"], linked);
+      assert.equal(r.status, 0, r.stderr);
+      return r.stdout;
+    };
+    const before = status();
+    assert.match(before, /^ M README$/m);
+    assert.match(before, /^\?\? local-only$/m);
     const { code, result } = inspect(linked);
     assert.equal(code, 0);
     assert.ok(result.paths.length >= 3);
-    assert.ok(result.paths.some(p => p.path.includes("/worktrees/")));
+    assert.ok(result.paths.some(p => p.path.split(/[\\/]/).includes("worktrees")));
+    assert.equal(status(), before);
+    assert.equal(readFileSync(join(linked, "README"), "utf8"), "local tracked change");
+    assert.equal(readFileSync(join(linked, "local-only"), "utf8"), "local untracked value");
     assert.equal(result.gitStatus.ok, true);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
