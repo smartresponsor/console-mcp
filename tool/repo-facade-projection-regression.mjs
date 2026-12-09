@@ -10,6 +10,12 @@ import { CanonicalToolRegistry, createConsumerFilteredServer } from "../dist/eng
 import { createRepoCanonicalRegistrar } from "../dist/engine/repo-canonical-registrar.js";
 import { registerGitInspectionTools } from "../dist/tool/git-inspection.js";
 import { registerGitWorktreeTools } from "../dist/tool/git-worktree.js";
+import { registerGitRepoPeerTools } from "../dist/tool/git-repo-peer.js";
+import { registerWorkspaceStatusTool } from "../dist/tool/workspace-status.js";
+import { registerWorkspaceScopeTools } from "../dist/tool/workspace-scope.js";
+import { registerReplaceInFileTool } from "../dist/tool/replace-in-file.js";
+import { registerApplyPatchTool } from "../dist/tool/apply-patch.js";
+import { registerDocumentatingSiteTools } from "../dist/tool/documentating-site.js";
 import {
   REPO_FACADE_TOOL_NAMES, OWNER_REPO_FACADE_TOOL_NAMES,
   repoFacadeToolNames, ownerRepoFacadeToolNames, excludeOwnerRepositoryTools,
@@ -151,3 +157,43 @@ assert.ok(expectedTools.every(({ inputSchema }) => inputSchema?.type === "object
 assert.deepEqual(facadeTools, expectedTools, "Repo Facade tools/list schema drift");
 const fingerprint = createHash("sha256").update(JSON.stringify(expectedTools)).digest("hex").slice(0, 16);
 console.log(`REPO_SDK_SCHEMA_PARITY_PASS count=${expectedTools.length} fingerprint=${fingerprint}`);
+
+// Exercise actual registrar inputs for the owner and review profiles, not
+// declaration-only placeholders. Tool handlers are never called.
+const ownerRegistrars = [
+  registerWorkspaceStatusTool, registerWorkspaceScopeTools, registerApplyPatchTool,
+  registerReplaceInFileTool, registerGitInspectionTools, registerGitRepoPeerTools,
+  registerGitWorktreeTools,
+];
+for (const registrar of [...ownerRegistrars, registerDocumentatingSiteTools]) {
+  assert.ok(consoleEntry.includes(`${registrar.name}(mcpServer, policySnapshot, authConfig);`),
+    `owner schema fixture registrar is no longer wired by Console: ${registrar.name}`);
+}
+const registerOwnerTools = (sink) => {
+  for (const registrar of ownerRegistrars) registrar(sink, policy, auth);
+};
+const registerOwnerAndReviewTools = (sink) => {
+  registerOwnerTools(sink);
+  registerDocumentatingSiteTools(sink, policy, auth);
+};
+const canonicalRepoRegistry = CanonicalToolRegistry.build(registerOwnerAndReviewTools);
+const ownerOnlyRegistry = CanonicalToolRegistry.build(registerOwnerTools);
+function projectRepo(registry, reviewEnabled) {
+  const registered = new Set(registry.descriptors.map(({ name }) => name));
+  const admitted = registry.forConsumer("chatgpt").toolNames;
+  return registry.forConsumerIncluding("chatgpt", ownerRepoFacadeToolNames(registered, admitted, reviewEnabled));
+}
+const actualOwnerProjection = projectRepo(canonicalRepoRegistry, false);
+const actualReviewProjection = projectRepo(canonicalRepoRegistry, true);
+const ownerTools = await listFixtureTools(registerOwnerAndReviewTools, actualOwnerProjection);
+const reviewTools = await listFixtureTools(registerOwnerAndReviewTools, actualReviewProjection);
+const only = (tools, names) => tools.filter(({ name }) => names.has(name));
+assert.ok(reviewTools.every(({ inputSchema }) => inputSchema?.type === "object"));
+assert.deepEqual(only(ownerTools, legacy), facadeTools, "owner and standalone Repo must share legacy wire schemas");
+assert.deepEqual(only(reviewTools, owner), ownerTools, "review must not change owner wire schemas");
+assert.deepEqual(reviewTools.filter(({ name }) => !owner.has(name)).map(({ name }) => name), reviewOnly);
+assert.equal(projectRepo(ownerOnlyRegistry, false).schemaFingerprint, actualOwnerProjection.schemaFingerprint);
+assert.throws(() => projectRepo(ownerOnlyRegistry, true),
+  error => reviewOnly.every(name => error.message.includes(name)),
+  "the review projection must reject missing real site registrations; owner remains valid");
+console.log(`REPO_OWNER_REVIEW_SDK_SCHEMA_PARITY_PASS owner=${ownerTools.length} review=${reviewTools.length}`);
