@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 
 const groups = new Set(["database", "window", "archive", "file", "network", "transport"]);
@@ -28,7 +29,11 @@ function compareSnapshot(observation, references) {
       notAdvertised: [...expected].filter(name => !scoped.has(name)).sort(),
       referenceUnmatched: [...scoped].filter(name => !expected.has(name)).sort() };
   });
-  return { observedAt, rows };
+  const referenceNameSets = Object.keys(references).sort()
+    .map(catalog => [catalog, [...new Set(references[catalog])].sort()]);
+  const referenceNameSetsSha256 = createHash("sha256")
+    .update(JSON.stringify(referenceNameSets), "utf8").digest("hex");
+  return { observedAt, referenceNameSetsSha256, rows };
 }
 
 function selfTest() {
@@ -52,6 +57,23 @@ function selfTest() {
     assert.throws(() => compareSnapshot({ ...valid, windows: [malformed] }, references), /invalid canonical name/);
   }
   assert.throws(() => compareSnapshot({ ...valid, windows: [...valid.windows, valid.windows[0]] }, references), /duplicate/);
+  const unknown = { ...valid, repo: null, looping: null, windows: null };
+  const unchanged = compareSnapshot(unknown, references);
+  const renamed = compareSnapshot(unknown, {
+    ...references, windows: ["read_.network.host.neighbors", "read_.window.inventory"],
+  });
+  assert.deepEqual(unchanged.rows, renamed.rows, "both snapshots have the same counts and unobserved rows");
+  assert.notEqual(unchanged.referenceNameSetsSha256, renamed.referenceNameSetsSha256,
+    "equal-size reference sets with different names must be distinguishable");
+  assert.match(unchanged.referenceNameSetsSha256, /^[0-9a-f]{64}$/);
+  const reordered = compareSnapshot(unknown, {
+    windows: [...references.windows].reverse(), looping: references.looping, repo: references.repo,
+  });
+  assert.equal(unchanged.referenceNameSetsSha256, reordered.referenceNameSetsSha256,
+    "ordering is not a reference name-set change");
+  assert.notEqual(unchanged.referenceNameSetsSha256, compareSnapshot(unknown, {
+    ...references, repo: references.looping, looping: references.repo,
+  }).referenceNameSetsSha256, "catalog names must bind each set to its own scope");
   console.log("CAPABILITY_SNAPSHOT_REPORT_REGRESSION_PASS");
 }
 
