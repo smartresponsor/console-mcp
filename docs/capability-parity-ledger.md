@@ -86,42 +86,20 @@ implemented with the same native schemas on both hosts.
 ### Compare another captured catalog offline
 
 Use a locked install and build of the reference source. Set `snapshot` to the
-path of a JSON object containing `observedAt` (an observation timestamp) and
-`repo`, `looping`, and `windows` arrays of canonical names collected from
-the corresponding client catalogs. Resolve names against the reference
-rather than blindly replacing underscores with dots. Do not include
-credentials, URLs, response bodies or host details. Supply all three arrays;
-an uncollected catalog must not be represented as an empty observation.
+path of a JSON object with `observedAt` in UTC (for example,
+`2026-12-09T02:26:49Z`) and `repo`, `looping`, and `windows` fields. For
+each collected catalog supply a nonempty array of canonical names; supply
+`null` for an unobserved catalog. Empty or missing arrays are not evidence
+of absence. An observed Windows catalog can have zero names within the six
+reference groups even if its full observed name list is nonempty.
+
+Resolve names against the reference instead of treating transport wrappers
+as canonical names. Do not include credentials, URLs, response bodies or
+host details. The report emits `notAdvertised` only for observed catalogs.
 
 ```sh
-node --input-type=module - "$snapshot" <<'EOF'
-import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { REPO_FACADE_TOOL_NAMES } from "./dist/engine/repo-facade-tools.js";
-import { LOOPING_OWNED_TOOL_NAMES } from "./dist/engine/mcp-facades.js";
-const observation = JSON.parse(readFileSync(process.argv[2], "utf8"));
-assert.ok(Number.isFinite(Date.parse(observation.observedAt)));
-const groups = new Set(["database", "window", "archive", "file", "network", "transport"]);
-const inScope = name => groups.has(name.split(".")[1]);
-const admission = JSON.parse(readFileSync("policy/console-tool-admission.json", "utf8"));
-const windowsReference = admission.declarations.filter(entry =>
-  entry.lifecycle !== "retired" && entry.consumers.includes("chatgpt") && inScope(entry.name))
-  .map(entry => entry.name);
-const references = { repo: REPO_FACADE_TOOL_NAMES, looping: LOOPING_OWNED_TOOL_NAMES,
-  windows: windowsReference };
-const rows = Object.entries(references).map(([catalog, reference]) => {
-  const observed = observation[catalog];
-  assert.ok(Array.isArray(observed) && observed.every(name => typeof name === "string"), catalog);
-  assert.equal(new Set(observed).size, observed.length, `Duplicate names: ${catalog}`);
-  const expected = new Set(reference);
-  const scoped = new Set(catalog === "windows" ? observed.filter(inScope) : observed);
-  return { catalog, expected: expected.size, observedInScope: scoped.size,
-    matched: [...expected].filter(name => scoped.has(name)).length,
-    notAdvertised: [...expected].filter(name => !scoped.has(name)).sort(),
-    referenceUnmatched: [...scoped].filter(name => !expected.has(name)).sort() };
-});
-console.log(JSON.stringify({ observedAt: observation.observedAt, rows }, null, 2));
-EOF
+node tool/compare-capability-snapshot.mjs "$snapshot"
+node tool/compare-capability-snapshot.mjs --self-test
 ```
 
 Next handoff: have the operator bind the client catalog observations to the
