@@ -14,11 +14,14 @@ export async function inspectWindowsPassiveStatus(port: number | undefined, time
     status: "NOT_PROBED", reason: "DIAGNOSTIC_DEADLINE_EXHAUSTED", probeAttempted: false };
   const budget = Math.min(12000, Math.floor(timeoutMs));
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadlineMarker = Symbol("native probe deadline");
   try {
-    const native = await Promise.race([
-      probe(port, budget),
-      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("NATIVE_PROBE_DEADLINE")), budget); }),
-    ]);
+    // Start the observation deadline before the native subprocess sets its
+    // own timeout. A tie must report a diagnostic timeout, not a probe error.
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(deadlineMarker), budget);
+    });
+    const native = await Promise.race([deadline, probe(port, budget)]);
     if (!native || !Number.isSafeInteger(native.pid) || native.pid <= 0 ||
         !Number.isInteger(native.sessionId) || typeof native.name !== "string" ||
         [native.sameUser, native.sameSession, native.inputReady, native.headless, native.sessionLockStateKnown, native.sessionLocked].some(v => typeof v !== "boolean")) {
@@ -39,6 +42,6 @@ export async function inspectWindowsPassiveStatus(port: number | undefined, time
       sessionDisplayState: native.sessionDisplayState ?? null, consoleDisplayState: native.consoleDisplayState ?? null };
   } catch (error) {
     return { ...base, endpoint, probeAttempted: true, status: "WINDOWS_NATIVE_PROBE_UNAVAILABLE",
-      reason: error instanceof Error && error.message === "NATIVE_PROBE_DEADLINE" ? "NATIVE_PROBE_TIMEOUT" : "NATIVE_PROBE_FAILED" };
+      reason: error === deadlineMarker ? "NATIVE_PROBE_TIMEOUT" : "NATIVE_PROBE_FAILED" };
   } finally { if (timer !== undefined) clearTimeout(timer); }
 }

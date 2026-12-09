@@ -59,6 +59,14 @@ const started=performance.now();
 const timeout=await inspectWindowsPassiveStatus(9223,25,()=>new Promise(()=>{}));
 assert.equal(timeout.reason,'NATIVE_PROBE_TIMEOUT'); assert.equal(timeout.probeAttempted,true);
 assert.ok(performance.now()-started<1000,'Native diagnostics must not outlive a stalled probe'); neverReady(timeout);
+// The subprocess installs its own timer when the probe starts. It must not
+// win a tie at the requested deadline and turn a timeout into a generic failure.
+const tiedDeadline=await inspectWindowsPassiveStatus(9223,45,(_port,budget)=>new Promise((_,reject)=>{
+  const childDeadline = setTimeout(()=>reject(Error('private subprocess timeout')),budget);
+  childDeadline.unref();
+}));
+assert.equal(tiedDeadline.reason,'NATIVE_PROBE_TIMEOUT'); neverReady(tiedDeadline);
+assert.ok(!JSON.stringify(tiedDeadline).includes('private'));
 await assert.rejects(inspectWindowsNative(undefined));
 await assert.rejects(inspectWindowsNative(9223,0));
 // Real diagnostic registration: periodic response bytes cannot extend the deadline.
