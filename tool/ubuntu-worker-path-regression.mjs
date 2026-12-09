@@ -130,9 +130,13 @@ try {
   for (const command of ['id', 'useradd', 'setfacl', 'systemctl', 'install', 'runuser', 'chmod']) {
     writeFileSync(join(sentinels, command), '#!/bin/sh\nprintf bad >"$HOST_CALL"\nexit 97\n', { mode: 0o755 });
   }
-  const check = () => spawnSync('bash', [join(copiedOps, 'script', 'install-systemd.sh'), '--check'], {
-    encoding: 'utf8', env: { ...process.env, CONSOLE_MCP_ROOT: strictRoot, CONSOLE_MCP_WORKSPACE_ROOT: strictWorkspace,
-      PATH: sentinels + delimiter + process.env.PATH, TMPDIR: scratch, HOST_CALL: hostCall },
+  // Honor the caller's relative script path, not Bash's inherited CDPATH.
+  const decoy = join(fixture, 'cdpath-decoy');
+  mkdirSync(join(decoy, 'ops', 'ubuntu', 'script'), { recursive: true });
+  const check = () => spawnSync('bash', ['ops/ubuntu/script/install-systemd.sh', '--check'], {
+    cwd: join(fixture, 'check-source'), encoding: 'utf8',
+    env: { ...process.env, CONSOLE_MCP_ROOT: strictRoot, CONSOLE_MCP_WORKSPACE_ROOT: strictWorkspace,
+      CDPATH: decoy, PATH: sentinels + delimiter + process.env.PATH, TMPDIR: scratch, HOST_CALL: hostCall },
   });
   const validCheck = check();
   assert.equal(validCheck.status, 0, validCheck.stderr);
