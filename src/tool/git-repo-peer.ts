@@ -120,11 +120,16 @@ async function compareRepo(policy: ConsolePolicy, workspacePath: string, remote:
   if (localHead.value === remoteHead.value) {
     return { ok: true, status: "GIT_REPO_EQUAL", relation: "equal", cwd, remote, branch, localHead: localHead.value, remoteHead: remoteHead.value, ahead: 0, behind: 0, clean };
   }
-  const counts = await gitPlain(cwd, ["rev-list", "--left-right", "--count", `HEAD...${remoteRef}`]);
+  // Calculate counts and relation for the exact heads already observed.
+  const counts = await gitPlain(cwd, ["rev-list", "--left-right", "--count", `${localHead.value}...${remoteHead.value}`]);
   const [ahead, behind] = parseAheadBehind(counts.value);
-  const localAncestor = await gitPlain(cwd, ["merge-base", "--is-ancestor", "HEAD", remoteRef]);
-  const remoteAncestor = await gitPlain(cwd, ["merge-base", "--is-ancestor", remoteRef, "HEAD"]);
-  const relation = localAncestor.ok ? "remote_ahead" : remoteAncestor.ok ? "local_ahead" : "diverged";
+  if (!counts.ok || ahead === null || behind === null || !Number.isSafeInteger(ahead) ||
+      !Number.isSafeInteger(behind) || (ahead === 0 && behind === 0)) {
+    return { ok: false, status: "GIT_REPO_COMPARE_EVIDENCE_UNAVAILABLE", relation: null,
+      cwd, remote, branch, localHead: localHead.value, remoteHead: remoteHead.value,
+      ahead: null, behind: null, clean };
+  }
+  const relation = ahead === 0 ? "remote_ahead" : behind === 0 ? "local_ahead" : "diverged";
   return { ok: true, status: `GIT_REPO_${relation.toUpperCase()}`, relation, cwd, remote, branch, localHead: localHead.value, remoteHead: remoteHead.value, ahead, behind, clean };
 }
 
