@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import {mkdtemp,writeFile,chmod,rm,readFile} from "node:fs/promises";
+import {mkdir,mkdtemp,writeFile,chmod,rm,readFile} from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import {spawnSync} from "node:child_process";
@@ -14,5 +14,18 @@ try{
   assert.equal(q.status,0,q.stderr);
   await assert.rejects(readFile(marker),e=>e.code==="ENOENT");
  }
+ await rm(fake);
+ await mkdir(fake);
+ const staticReport = spawnSync(process.execPath,["--input-type=module","-e",`
+   import { registerHealthTool } from "./dist/tool/health.js";
+   let run;
+   registerHealthTool({ registerTool(_name,_config,handler) { run=handler; } }, { loaded:true }, { mode:"bearer" });
+   console.log((await run()).content[0].text);
+ `],{ cwd:process.cwd(), env:{ PATH:root, HOME:root, CONSOLE_MCP_MANAGED_RUNTIME:"systemd" }, encoding:"utf8", timeout:10000 });
+ assert.ifError(staticReport.error);
+ assert.equal(staticReport.status,0,staticReport.stderr);
+ const health=JSON.parse(staticReport.stdout);
+ assert.equal(health.powershell.available,false,"A directory named pwsh does not provide PowerShell.");
+ assert.equal(health.powershell.command,null);
  console.log("MANAGED_HEALTH_NO_SPAWN_PASS");
-}finally{await rm(path.join(root,"spawned"),{force:true});await rm(path.join(root,"pwsh"),{force:true});await (await import("node:fs/promises")).rmdir(root);}
+}finally{await rm(root,{recursive:true,force:true});}
