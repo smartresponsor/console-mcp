@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 const ledger = JSON.parse(await readFile(new URL("./fixture/jev-challenger-adjudicated.json", import.meta.url), "utf8"));
 const adjudicated = ledger.cases.filter((item) => item.adjudication_status === "adjudicated" && typeof item.truth_marker === "string");
 const taskIds = adjudicated.map((item) => item.task_id);
-const uniqueTaskIds = new Set(taskIds.filter((id) => typeof id === "string" && id.length > 0));
+const uniqueTaskIds = new Set(taskIds.filter((id) => typeof id === "string" && id.length > 0 && id === id.trim()));
 const invalidTaskIds = taskIds.length - uniqueTaskIds.size;
 const uniqueTaskGateOk = invalidTaskIds === 0;
 
