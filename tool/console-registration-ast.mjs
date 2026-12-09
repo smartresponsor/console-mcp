@@ -126,10 +126,12 @@ function resolveExpression(expression, contextNode, source, functionCalls, varia
     for (const element of expression.elements) {
       if (propertyName && ts.isObjectLiteralExpression(element)) {
         const property = element.properties.find((item) =>
-          ts.isPropertyAssignment(item) && propertyKey(item.name) === propertyName
+          (ts.isPropertyAssignment(item) || ts.isShorthandPropertyAssignment(item)) &&
+          propertyKey(item.name) === propertyName
         );
-        if (property && ts.isPropertyAssignment(property)) {
-          const result = resolveExpression(property.initializer, contextNode, source, functionCalls, variableInitializers, null, seen);
+        const value = property && (ts.isPropertyAssignment(property) ? property.initializer : property.name);
+        if (value) {
+          const result = resolveExpression(value, contextNode, source, functionCalls, variableInitializers, null, seen);
           values.push(...result.values);
           anyUnresolved ||= result.unresolved;
           if (result.reason) reasons.push(result.reason);
