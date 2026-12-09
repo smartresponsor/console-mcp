@@ -13,6 +13,7 @@ let jevDirect = 0;
 let jevCorrect = 0;
 let jevWrong = 0;
 let jevAbstained = 0;
+let jevUnrecorded = 0;
 
 const rows = adjudicated.map((item) => {
   const routerParity = item.router_marker === item.truth_marker;
@@ -21,6 +22,9 @@ const rows = adjudicated.map((item) => {
   let jevVerdict = "abstain";
   if (item.jev_abstained === true || item.jev_marker === null) {
     jevAbstained += 1;
+  } else if (typeof item.jev_marker !== "string" || !item.jev_marker.trim()) {
+    jevUnrecorded += 1;
+    jevVerdict = "unrecorded";
   } else {
     jevDirect += 1;
     if (item.jev_marker === item.truth_marker) {
@@ -44,18 +48,20 @@ const rows = adjudicated.map((item) => {
 });
 
 const coverage = adjudicated.length === 0 ? 0 : jevDirect / adjudicated.length;
-const gateOk = jevWrong === 0 && uniqueTaskGateOk;
+const gateOk = jevWrong === 0 && jevUnrecorded === 0 && uniqueTaskGateOk;
 const promotionReady = gateOk && adjudicated.length >= 100 && coverage >= 0.8;
 const promotionBlockers = [];
 if (adjudicated.length < 100) promotionBlockers.push(`adjudicated cases ${adjudicated.length}/100`);
 if (coverage < 0.8) promotionBlockers.push(`direct coverage ${coverage.toFixed(4)} < 0.8000`);
 if (jevWrong > 0) promotionBlockers.push(`wrong promoted markers ${jevWrong}`);
+if (jevUnrecorded > 0) promotionBlockers.push(`unrecorded markers ${jevUnrecorded}`);
 if (!uniqueTaskGateOk) promotionBlockers.push(`duplicate or missing adjudicated task IDs ${invalidTaskIds}`);
 
 console.log(JSON.stringify({
   ok: gateOk,
   status: !gateOk
-    ? (!uniqueTaskGateOk ? "JEV_CHALLENGER_NON_UNIQUE_TASK_IDS" : "JEV_CHALLENGER_WRONG_PROMOTED_MARKER")
+    ? (!uniqueTaskGateOk ? "JEV_CHALLENGER_NON_UNIQUE_TASK_IDS"
+      : jevWrong > 0 ? "JEV_CHALLENGER_WRONG_PROMOTED_MARKER" : "JEV_CHALLENGER_UNRECORDED_MARKERS")
     : promotionReady
       ? "JEV_CHALLENGER_PROMOTION_GATES_SATISFIED"
       : "JEV_CHALLENGER_ADJUDICATION_GREEN_NOT_PROMOTION_READY",
@@ -85,6 +91,7 @@ console.log(JSON.stringify({
     correct: jevCorrect,
     wrong_promoted: jevWrong,
     abstained: jevAbstained,
+    unrecorded: jevUnrecorded,
     direct_accuracy: jevDirect === 0 ? null : Number((jevCorrect / jevDirect).toFixed(4)),
     coverage: adjudicated.length === 0 ? null : Number((jevDirect / adjudicated.length).toFixed(4)),
   },
