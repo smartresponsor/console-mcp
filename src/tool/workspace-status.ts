@@ -59,7 +59,7 @@ export async function getWorkspaceStatus(policy: ConsolePolicy, workspacePath: s
     }
   }
   const results = await Promise.all([
-    runSupervisedCommand(cwd, "git", ["status", "--short"], 15000, 1024 * 1024),
+    runSupervisedCommand(cwd, "git", ["status", "--short", "--untracked-files=normal"], 15000, 1024 * 1024),
     runSupervisedCommand(cwd, "git", ["branch", "--show-current"], 15000, 1024 * 1024),
     runSupervisedCommand(cwd, "git", ["rev-parse", "--show-toplevel"], 15000, 1024 * 1024),
   ]);
@@ -70,14 +70,17 @@ export async function getWorkspaceStatus(policy: ConsolePolicy, workspacePath: s
     failures: failures.map(r => ({ args: r.args, exitCode: r.exitCode, stderr: r.stderr })) };
   const [status, branch, topLevel] = results.map(r => r.stdout);
 
-  const statusLines = status.trim() ? status.trim().split(/\r?\n/).slice(0, policy.maxStatusLines) : [];
+  // Keep both Git porcelain columns, including the leading blank on unstaged changes.
+  const statusText = status.replace(/(?:\r?\n)+$/, "");
+  const allStatusLines = statusText ? statusText.split(/\r?\n/) : [];
+  const statusLines = allStatusLines.slice(0, policy.maxStatusLines);
 
   return {
     workspace_path: cwd,
     git_top_level: topLevel.trim() || null,
     branch: branch.trim() || null,
-    status_line_count: status.trim() ? status.trim().split(/\r?\n/).length : 0,
+    status_line_count: allStatusLines.length,
     status_lines: statusLines,
-    status_lines_truncated: statusLines.length < (status.trim() ? status.trim().split(/\r?\n/).length : 0),
+    status_lines_truncated: statusLines.length < allStatusLines.length,
   };
 }

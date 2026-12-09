@@ -1,12 +1,12 @@
 import { existsSync, readdirSync } from "node:fs";
-import { resolve } from "node:path";
+import { basename, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 /** Resolve repository identity independently of cwd and filesystem casing. */
 export function resolveMcpSiblingRepository(name: "browsing" | "looping", repositoryRoot = fileURLToPath(new URL("../../", import.meta.url))): string {
   const checkoutParent = resolve(repositoryRoot, "..");
   // Git worktrees live in mcp/.worktrees; resolve siblings from the MCP root.
-  const parent = checkoutParent.endsWith("/.worktrees") ? resolve(checkoutParent, "..") : checkoutParent;
+  const parent = basename(checkoutParent).toLowerCase() === ".worktrees" ? resolve(checkoutParent, "..") : checkoutParent;
   const preferred = resolve(parent, name);
   const find = (directory: string, identity: string): string | undefined => {
     try {

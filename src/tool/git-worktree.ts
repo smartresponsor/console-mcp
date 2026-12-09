@@ -135,16 +135,20 @@ async function listGitWorktrees(policy: ConsolePolicy, workspacePath: string): P
   const workspace = assertAllowedRoot(workspacePath, policy.allowedRoots);
   assertNotWorkspaceUmbrellaRoot(policy, workspace, "git.worktree.list");
   const current = await realpath(workspace);
-  const result = await runSupervisedCommand(current, "git", ["worktree", "list", "--porcelain"], 15000, 1024 * 1024);
+  const result = await runSupervisedCommand(current, "git", ["worktree", "list", "--porcelain", "-z"], 15000, 1024 * 1024);
   if (!result.ok) return { ok: false, status: "GIT_WORKTREE_LIST_FAILED" };
-  const worktrees = result.stdout.trim().split(/\n\s*\n/).filter(Boolean).map(block => {
-    const lines = block.split(/\r?\n/);
+  // Git's NUL-delimited porcelain keeps whitespace within paths and lock reasons.
+  const worktrees = result.stdout.split("\0\0").filter(Boolean).map(block => {
+    const lines = block.split("\0");
+    const prunable = lines.find(line => line === "prunable" || line.startsWith("prunable "));
     return {
       path: lines.find(line => line.startsWith("worktree "))?.slice(9) ?? null,
       head: lines.find(line => line.startsWith("HEAD "))?.slice(5) ?? null,
       branch: lines.find(line => line.startsWith("branch "))?.slice(7) ?? null,
       detached: lines.includes("detached"),
-      locked: lines.some(line => line.startsWith("locked")),
+      locked: lines.some(line => line === "locked" || line.startsWith("locked ")),
+      prunable: prunable !== undefined,
+      prunableReason: prunable?.slice("prunable ".length) || null,
     };
   });
   return { ok: true, status: "GIT_WORKTREES_LISTED", worktrees };

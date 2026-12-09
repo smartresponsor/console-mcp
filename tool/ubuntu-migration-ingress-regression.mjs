@@ -1,9 +1,5 @@
 import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
-
-const root = process.cwd();
-const envExamplePath = resolve(root, "ops/ubuntu/config/console-mcp.env.example");
-const envExample = readFileSync(envExamplePath, "utf8");
+const envExample = readFileSync(new URL("../ops/ubuntu/config/console-mcp.env.example", import.meta.url), "utf8");
 
 const required = [
   "CONSOLE_MCP_PORT=3333",

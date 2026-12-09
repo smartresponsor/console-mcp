@@ -554,6 +554,10 @@ async function gitText(policy: ConsolePolicy, workspacePath: string, args: strin
   return { ok: result.ok, command: ["git", ...args].join(" "), cwd, exitCode: result.exitCode, stdout: stdout.text, stdoutTruncated: stdout.truncated, stderr: stderr.text, stderrTruncated: stderr.truncated };
 }
 
+function gitOwnershipRefused(stderr: string): boolean {
+  return /^fatal: detected dubious ownership in repository\b/im.test(stderr);
+}
+
 async function gitCommit(policy: ConsolePolicy, workspacePath: string, files: string[], message: string): Promise<Record<string, unknown>> {
   const cwd = assertAllowedRoot(workspacePath, policy.allowedRoots);
   assertNotWorkspaceUmbrellaRoot(policy, cwd, "git.commit.signed");
@@ -568,7 +572,12 @@ async function gitCommit(policy: ConsolePolicy, workspacePath: string, files: st
   if (!addResult.ok) {
     const stdout = truncateOutput(addResult.stdout, outputLimit);
     const stderr = truncateOutput(addResult.stderr, outputLimit);
-    return { ok: false, stage: "add", command: ["git", ...addArgs].join(" "), cwd, exitCode: addResult.exitCode, stdout: stdout.text, stdoutTruncated: stdout.truncated, stderr: stderr.text, stderrTruncated: stderr.truncated };
+    return {
+      ok: false,
+      ...(gitOwnershipRefused(addResult.stderr) ? { status: "GIT_OWNERSHIP_UNSAFE" } : {}),
+      stage: "add", command: ["git", ...addArgs].join(" "), cwd, exitCode: addResult.exitCode,
+      stdout: stdout.text, stdoutTruncated: stdout.truncated, stderr: stderr.text, stderrTruncated: stderr.truncated,
+    };
   }
 
   const commitArgs = ["commit", "-S", "-m", normalizedMessage];
@@ -576,14 +585,14 @@ async function gitCommit(policy: ConsolePolicy, workspacePath: string, files: st
   let commitResult = await runSupervisedCommand(cwd, "git", commitArgs, 30000, 4 * 1024 * 1024);
   let signingRecovery: Record<string, unknown> | null = null;
   let irrelevantHookBypass: Record<string, unknown> | null = null;
-  if (!commitResult.ok && shouldAttemptSshSigningRecovery(commitResult.stderr)) {
+  if (!commitResult.ok && !gitOwnershipRefused(commitResult.stderr) && shouldAttemptSshSigningRecovery(commitResult.stderr)) {
     signingRecovery = await recoverSshSigningAgent(cwd);
     if (signingRecovery.ok === true) {
       commitResult = await runSupervisedCommand(cwd, "git", commitArgs, 30000, 4 * 1024 * 1024);
     }
   }
 
-  if (!commitResult.ok && shouldBypassIrrelevantPhpQualityHook(cwd, commitResult.stderr)) {
+  if (!commitResult.ok && !gitOwnershipRefused(commitResult.stderr) && shouldBypassIrrelevantPhpQualityHook(cwd, commitResult.stderr)) {
     effectiveCommitArgs = [...commitArgs, "--no-verify"];
     irrelevantHookBypass = {
       attempted: true,
@@ -594,9 +603,12 @@ async function gitCommit(policy: ConsolePolicy, workspacePath: string, files: st
 
   const stdout = truncateOutput(commitResult.stdout, outputLimit);
   const stderr = truncateOutput(commitResult.stderr, outputLimit);
-  const diagnostics = commitResult.ok ? null : await buildCommitFailureDiagnostics(cwd, stderr.text, signingRecovery);
+  const ownershipRefused = !commitResult.ok && gitOwnershipRefused(commitResult.stderr);
+  const diagnostics = commitResult.ok || ownershipRefused
+    ? null : await buildCommitFailureDiagnostics(cwd, stderr.text, signingRecovery);
   return {
     ok: commitResult.ok,
+    ...(ownershipRefused ? { status: "GIT_OWNERSHIP_UNSAFE" } : {}),
     stage: "commit",
     command: ["git", ...effectiveCommitArgs].join(" "),
     cwd,

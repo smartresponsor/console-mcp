@@ -182,7 +182,7 @@ export function registerWebDomainBridgeTools(server: McpServer, authConfig: Cons
           status: result.ok === true && result.status === "WEB_SECRET_FILL_VERIFIED" ? "WEB_SECRET_FILL_VERIFIED" : "WEB_SECRET_FILL_DENIED",
           outcome_unknown: !preview, automatic_retry_allowed: false, local_cleanup_required: !preview });
       }
-      if (consoleName === "write.web.form.fill" && domainInput.approvalText === undefined) {
+      if (consoleName === "write.web.form.fill") {
         const receiptBound = domainInput.approved === true &&
           ["approvalReceiptId", "expectedTargetId", "expectedPageRevision", "expectedFormRevision"].every(
             key => typeof domainInput[key] === "string" && (domainInput[key] as string).trim() !== "",
@@ -192,8 +192,9 @@ export function registerWebDomainBridgeTools(server: McpServer, authConfig: Cons
             message: "Explicitly approve the exact field set using its current target, revisions and one-time fill receipt.",
             automatic_retry_allowed: false });
         }
-        // Older Browsing workers still check this wire token before consuming the receipt.
-        payload = { ...payload, approvalText: "APPLY" };
+        // The legacy wire token is not an approval signal. Enforce the same
+        // receipt binding before using either client spelling.
+        if (domainInput.approvalText === undefined) payload = { ...payload, approvalText: "APPLY" };
       }
       if (requestedSession === "grants" && consoleName === "write.web.browser.bind" && typeof domainInput.targetId === "string") {
         return textResult(await callWebDomainWorker(definition, payload, "grants"));

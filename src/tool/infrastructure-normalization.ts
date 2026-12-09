@@ -16,6 +16,15 @@ const record = (v:unknown):InfraRecord|null => v !== null && typeof v==="object"
 const rows = (v:unknown):InfraRecord[] => Array.isArray(v) ? v.map(record).filter((v):v is InfraRecord=>v!==null) : [];
 const str=(v:unknown):string|null=>typeof v==="string"?v:null;
 const num=(v:unknown):number|null=>typeof v==="number"&&Number.isFinite(v)?v:null;
+const winUnsigned=(v:unknown,max=Number.MAX_SAFE_INTEGER):number|null=>
+ typeof v==="number"&&Number.isSafeInteger(v)&&v>=0&&v<=max?v:null;
+const winAddressStates=["Invalid","Tentative","Duplicate","Deprecated","Preferred"] as const;
+const winAddressState=(v:unknown):string|null=>
+ typeof v==="number" && Number.isInteger(v) && v>=0 && v<winAddressStates.length
+ ? winAddressStates[v] : str(v);
+const winServiceStartType=(v:unknown):string|null=>
+ typeof v==="number" && Number.isSafeInteger(v) && v>=0 ? String(v)
+ : typeof v==="string" && v.trim().length>0 ? v : null;
 const winServiceState=(v:unknown):string|null=>{
  const states:Record<number,string>={1:"Stopped",2:"StartPending",3:"StopPending",4:"Running",5:"ContinuePending",6:"PausePending",7:"Paused"};
  return typeof v==="number"?states[v]??null:str(v);
@@ -27,7 +36,7 @@ export function normalizeInfraData(operation:InfraOperation, platform:InfraPlatf
       const items=platform==="linux"?rows(input.interfaces):rows(input.records);
       return {interfaces:items.map(v=>platform==="linux"?
         {name:str(v.name),state:str(v.state),mtu:num(v.mtu),addresses:rows(v.addresses).map(a=>({address:str(a.address),prefixLength:num(a.prefixLength)}))}:
-        {name:str(v.InterfaceAlias),state:str(v.AddressState),mtu:null,addresses:[{address:str(v.IPAddress),prefixLength:num(v.PrefixLength)}]})};
+        {name:str(v.InterfaceAlias),state:winAddressState(v.AddressState),mtu:null,addresses:[{address:str(v.IPAddress),prefixLength:num(v.PrefixLength)}]})};
     }
     case "ipv4.route.list": {
       const items=platform==="linux"?rows(input.routes):rows(input.records);
@@ -59,13 +68,18 @@ export function normalizeInfraData(operation:InfraOperation, platform:InfraPlatf
         return {totalBytes:num(bytes.MemTotal),availableBytes:num(bytes.MemAvailable),swapTotalBytes:num(bytes.SwapTotal),swapFreeBytes:num(bytes.SwapFree)};
       }
       const v=rows(input.records)[0]??{};
-      const kb=(x:unknown)=>num(x)===null?null:num(x)!*1024;
-      return {totalBytes:kb(v.TotalVisibleMemorySize),availableBytes:kb(v.FreePhysicalMemory),swapTotalBytes:null,swapFreeBytes:null};
+      const kibToBytes=(value:unknown)=>typeof value==="number"&&Number.isSafeInteger(value)&&
+        value>=0&&value<=Math.floor(Number.MAX_SAFE_INTEGER/1024)?value*1024:null;
+      const totalBytes=kibToBytes(v.TotalVisibleMemorySize),freeBytes=kibToBytes(v.FreePhysicalMemory);
+      const availableBytes=totalBytes!==null&&freeBytes!==null&&freeBytes>totalBytes?null:freeBytes;
+      return {totalBytes,availableBytes,swapTotalBytes:null,swapFreeBytes:null};
     }
     case "system.cpu.load.inspect": {
       if(platform==="linux"){const v=record(input.load)??{};return {load1:num(v.load1),load5:num(v.load5),load15:num(v.load15),utilizationPercent:null};}
-      const cpus=rows(input.records);
-      return {load1:null,load5:null,load15:null,utilizationPercent:cpus.length?cpus.reduce((n,v)=>n+(num(v.LoadPercentage)??0),0)/cpus.length:null};
+      const loads=rows(input.records).map(v=>num(v.LoadPercentage));
+      const utilizationPercent=loads.length>0 && loads.every((load):load is number=>load!==null&&load>=0&&load<=100)
+        ? loads.reduce((sum,load)=>sum+load,0)/loads.length : null;
+      return {load1:null,load5:null,load15:null,utilizationPercent};
     }
     case "dns.resolver.inspect": {
       if(platform==="linux"){const v=record(input.resolver)??{};return {resolverAddresses:Array.isArray(v.servers)?v.servers.filter(x=>typeof x==="string"):[],searchDomains:Array.isArray(v.domains)?v.domains.filter(x=>typeof x==="string"):[]};}
@@ -75,17 +89,17 @@ export function normalizeInfraData(operation:InfraOperation, platform:InfraPlatf
     case "system.service.status": {
       const v=platform==="linux"?(record(input.service)??{}):(record(input.service)??{});
       return platform==="linux"?{id:str(v.Id),state:str(v.ActiveState),subState:str(v.SubState),pid:num(v.MainPID),startType:str(v.UnitFileState)}:
-        {id:str(v.Name),state:winServiceState(v.Status),subState:null,pid:null,startType:v.StartType===null?null:String(v.StartType??"")};
+        {id:str(v.Name),state:winServiceState(v.Status),subState:null,pid:null,startType:winServiceStartType(v.StartType)};
     }
     case "system.process.detail": {
       const v=record(input.process)??{};
       return platform==="linux"?{pid:num(v.pid),ppid:num(v.ppid),name:str(v.name),state:str(v.state),rssBytes:num(v.rssBytes)}:
-        {pid:num(v.ProcessId),ppid:num(v.ParentProcessId),name:str(v.Name),state:null,rssBytes:num(v.WorkingSetSize)};
+        {pid:winUnsigned(v.ProcessId,0xffffffff),ppid:winUnsigned(v.ParentProcessId,0xffffffff),name:str(v.Name),state:null,rssBytes:winUnsigned(v.WorkingSetSize)};
     }
     case "system.process.list": {
       const items=platform==="linux"?rows(input.processes):rows(input.records);
       return {processes:items.map(v=>platform==="linux"?{pid:num(v.pid),ppid:num(v.ppid),name:str(v.name),rssBytes:num(v.rssBytes)}:
-        {pid:num(v.ProcessId),ppid:num(v.ParentProcessId),name:str(v.Name),rssBytes:num(v.WorkingSetSize)})};
+        {pid:winUnsigned(v.ProcessId,0xffffffff),ppid:winUnsigned(v.ParentProcessId,0xffffffff),name:str(v.Name),rssBytes:winUnsigned(v.WorkingSetSize)})};
     }
 
     case "ipv4.neighbor.list":
@@ -94,8 +108,12 @@ export function normalizeInfraData(operation:InfraOperation, platform:InfraPlatf
       return platform==="linux"?{backend:str(input.backend),baseChains:rows(input.baseChains).map(v=>({chain:str(v.chain),hook:str(v.hook),priority:str(v.priority),policy:str(v.policy)})),verdictUnknown:true}:{backend:"Windows Defender Firewall",profiles:rows(input.records).map(v=>({name:str(v.Name),enabled:v.Enabled===true,inboundPolicy:str(v.DefaultInboundAction),outboundPolicy:str(v.DefaultOutboundAction)})),verdictUnknown:true};
     case "firewall.chain.list":
       return {chainNames:Array.isArray(input.chains)?input.chains.filter(v=>typeof v==="string").slice(0,100):[],ruleCoverage:false};
-    case "system.storage.io.status":
-      return platform==="linux"?{devices:rows(input.disks).map(v=>({device:str(v.device),readsCompleted:num(v.readsCompleted),sectorsRead:num(v.sectorsRead),writesCompleted:num(v.writesCompleted),sectorsWritten:num(v.sectorsWritten),ioMilliseconds:num(v.ioMilliseconds),counterType:"cumulative"}))}:{devices:rows(input.records).map(v=>({device:str(v.Name),readsCompleted:num(v.DiskReadsPerSec),writesCompleted:num(v.DiskWritesPerSec),readBytesCounter:num(v.DiskReadBytesPerSec),writeBytesCounter:num(v.DiskWriteBytesPerSec),counterType:"raw-performance-counter",timestamp:num(v.Timestamp_PerfTime),frequency:num(v.Frequency_PerfTime)}))};
+    case "system.storage.io.status": {
+      if(platform==="linux")return {devices:rows(input.disks).map(v=>({device:str(v.device),readsCompleted:num(v.readsCompleted),sectorsRead:num(v.sectorsRead),writesCompleted:num(v.writesCompleted),sectorsWritten:num(v.sectorsWritten),ioMilliseconds:num(v.ioMilliseconds),counterType:"cumulative"}))};
+      const samples=rows(input.records).map(v=>({device:str(v.Name),readsCompleted:num(v.DiskReadsPerSec),writesCompleted:num(v.DiskWritesPerSec),readBytesCounter:num(v.DiskReadBytesPerSec),writeBytesCounter:num(v.DiskWriteBytesPerSec),counterType:"raw-performance-counter",timestamp:num(v.Timestamp_PerfTime),frequency:num(v.Frequency_PerfTime)}));
+      const totals=samples.filter(sample=>sample.device==="_Total");
+      return {devices:samples.filter(sample=>sample.device!=="_Total"),...(totals.length===1?{aggregate:totals[0]}:{})};
+    }
     case "system.journal.record.list":
       return {records:rows(input.records).map(v=>({
         cursor:str(v.cursor),timestampUsec:str(v.timestampUsec),priority:str(v.priority),unit:str(v.unit),
@@ -116,7 +134,7 @@ export function normalizeInfraData(operation:InfraOperation, platform:InfraPlatf
       const items=platform==="linux"?rows(input.services):rows(input.services);
       return {services:items.map(v=>platform==="linux"?
         {id:str(v.unit),state:str(v.active),subState:str(v.sub),startType:null}:
-        {id:str(v.Name),state:winServiceState(v.Status),subState:null,startType:typeof v.StartType==="number"?String(v.StartType):str(v.StartType)})};
+        {id:str(v.Name),state:winServiceState(v.Status),subState:null,startType:winServiceStartType(v.StartType)})};
     }
   }
 }

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { ConsolePolicy } from "../../Policy/ConsolePolicy.js";
@@ -36,6 +37,9 @@ export async function createVisualArtifactRun(
   workspacePath: string | null,
   metadata: VisualArtifactRunMetadata,
 ): Promise<VisualArtifactRun> {
+  // Refuse invalid measurements before creating or replacing any evidence.
+  const consoleErrors = normalizeErrorCount(metadata.consoleErrors);
+  const failedRequests = normalizeErrorCount(metadata.failedRequests);
   const capturedAt = metadata.capturedAt ?? new Date();
   const date = capturedAt.toISOString().slice(0, 10);
   const component = sanitizeArtifactSegment(workspacePath ? path.win32.basename(workspacePath) : "console-mcp");
@@ -64,8 +68,8 @@ export async function createVisualArtifactRun(
     task_id: metadata.taskId ?? null,
     captured_at: capturedAt.toISOString(),
     status: metadata.status ?? "NOT_VERIFIED",
-    console_errors: Math.max(0, Math.floor(metadata.consoleErrors ?? 0)),
-    failed_requests: Math.max(0, Math.floor(metadata.failedRequests ?? 0)),
+    console_errors: consoleErrors,
+    failed_requests: failedRequests,
     screenshots_dir: path.relative(runDir, screenshotsDir).replaceAll("\\", "/"),
     logs_dir: path.relative(runDir, logsDir).replaceAll("\\", "/"),
   };
@@ -103,7 +107,15 @@ export function sanitizeArtifactSegment(value: string): string {
   return sanitized || "artifact";
 }
 
+function normalizeErrorCount(value: number | undefined): number {
+  if (value === undefined) return 0;
+  if (!Number.isFinite(value)) throw new Error("Visual artifact counters must be finite numbers.");
+  return Math.max(0, Math.floor(value));
+}
+
 function buildRunId(capturedAt: Date, taskId?: string): string {
   const time = capturedAt.toISOString().slice(11, 19).replaceAll(":", "-");
-  return taskId ? `${time}_${taskId}` : `run-${time}`;
+  const label = taskId ? `${time}_${taskId}` : `run-${time}`;
+  // Concurrent captures can share a timestamp or task; keep their evidence separate.
+  return `${label}_${randomUUID()}`;
 }

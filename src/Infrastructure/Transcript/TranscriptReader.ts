@@ -17,8 +17,19 @@ export async function readLatestBuildCommand(transcriptDir: string): Promise<str
     files.sort((a, b) => b.mtimeMs - a.mtimeMs);
 
     for (const { filePath } of files) {
-      const parsed = JSON.parse(await readFile(filePath, "utf8")) as { checkName?: string; command?: string; args?: string[] };
-      const command = formatCommand(parsed.command, parsed.args ?? []);
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(await readFile(filePath, "utf8"));
+      } catch {
+        // A single incomplete or unreadable transcript cannot erase older evidence.
+        continue;
+      }
+      if (parsed === null || typeof parsed !== "object" || !("command" in parsed)
+        || typeof parsed.command !== "string") continue;
+
+      const args = "args" in parsed ? parsed.args ?? [] : [];
+      if (!Array.isArray(args) || args.some((value) => typeof value !== "string")) continue;
+      const command = formatCommand(parsed.command, args);
       if (/^(npm|composer|php)\b/i.test(command) && /(build|test|validate|cache:clear|diff)/i.test(command)) {
         return command;
       }

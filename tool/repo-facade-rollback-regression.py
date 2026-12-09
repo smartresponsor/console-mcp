@@ -190,6 +190,9 @@ def main():
         PINS[label] = pin
     if PINS['baseline'] == PINS['candidate']:
         parser.error('Baseline and candidate must be two distinct revisions')
+    missing = [tool for tool in ('git', 'node', 'npm') if shutil.which(tool) is None]
+    if missing:
+        parser.error('Required tools missing from PATH: ' + ', '.join(missing))
     with tempfile.TemporaryDirectory(prefix='rd6-build-') as raw:
         work = pathlib.Path(raw)
         out, home = work / 'out', work / 'home'

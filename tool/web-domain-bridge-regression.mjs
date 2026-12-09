@@ -98,6 +98,10 @@ try {
       assert.equal(JSON.parse(response.content[0].text).status, 'WEB_BROWSER_WORKER_CONFIGURATION_INVALID', 'Visible proposal preview must reject an unpinned fixture worker, not fall back to isolated.');
       continue;
     }
+    if (d.consoleName === 'write.web.form.fill') {
+      assert.equal(JSON.parse(response.content[0].text).status, 'WEB_APPROVAL_REQUIRED');
+      continue;
+    }
     const observed = calls.at(-1);
     assert.equal(observed.route, d.route);
     assert.equal(observed.authorization, 'Bearer fixture-only-not-a-production-secret');
@@ -119,7 +123,7 @@ try {
   assert.equal(visibleCalls.length, 0);
   process.env.BROWSER_MCP_VISIBLE_WORKER_URL = process.env.BROWSER_MCP_BROWSER_WORKER_URL;
   assert.equal(JSON.parse((await visibleTool.handler(visibleInput)).content[0].text).status, 'WEB_TARGET_NOT_FOUND_IN_ANY_SESSION');
-  assert.equal(calls.length, consoleWebDomainToolNames.length + 1, 'Visible proposal preview cannot fall back to the isolated worker.');
+  assert.equal(calls.length, consoleWebDomainToolNames.length, 'Visible proposal preview cannot fall back to the isolated worker.');
   const secretFields = [{ controlId: 'fixture-field', secretRef: 'fixture-ref' }];
   const pairFields = [...secretFields, { controlId: 'fixture-confirmation', secretRef: 'fixture-ref' }];
   const fillSchema = registered.get('write.web.form.fill').config.inputSchema;
@@ -146,7 +150,7 @@ try {
   process.env.BROWSER_MCP_BROWSER_WORKER_URL = 'http://example.invalid:8791';
   const result = await registered.get('read_.web.form.inspect').handler({});
   assert.equal(JSON.parse(result.content[0].text).status, 'WEB_BROWSER_WORKER_CONFIGURATION_INVALID');
-  assert.equal(calls.length, consoleWebDomainToolNames.length + 2, 'Non-loopback worker must never receive requests.');
+  assert.equal(calls.length, consoleWebDomainToolNames.length + 1, 'Non-loopback worker must never receive requests.');
   process.env.BROWSER_MCP_BROWSER_WORKER_URL = `http://127.0.0.1:${worker.address().port}`;
   const callStart = calls.length;
   const implicitVisible = JSON.parse((await registered.get('write.web.form.fill').handler({
@@ -166,6 +170,8 @@ try {
     const refused = JSON.parse((await ordinaryFill.handler({...approvedFill,...patch})).content[0].text);
     assert.equal(refused.status,'WEB_APPROVAL_REQUIRED');
     assert.doesNotMatch(JSON.stringify(refused),/APPLY/);
+    const legacy = JSON.parse((await ordinaryFill.handler({...approvedFill,approvalText:'APPLY',...patch})).content[0].text);
+    assert.equal(legacy.status,'WEB_APPROVAL_REQUIRED','Legacy text never replaces scoped approval');
   }
   assert.equal(calls.length,callStart,'Unapproved or unbound fills never reach the worker');
   const quota = JSON.parse((await registered.get('write.web.form.fill').handler({

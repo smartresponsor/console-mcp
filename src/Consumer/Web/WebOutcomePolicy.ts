@@ -129,7 +129,19 @@ export function classifyWebConsumerOutcome(value: unknown, expectedTargetId?: st
       "Do not replay the mutation. Re-bind/re-inspect the exact target and obtain fresh revisions first.");
   }
 
+  if (status === "WEB_OPERATION_LIMIT_REACHED") {
+    return classification(status, "reinspect", false, true, false,
+      "The provider reported a quota denial without a verified reset time. Inspect read-only quota evidence; do not rotate the browser or replay the fill. Resume only after verifying the exact target and obtaining fresh approval.",
+      { reasonCode: status, resolution: { actor: "engineering", action: "INSPECT_PROVIDER_QUOTA_EVIDENCE" }, automatic_retry_allowed: false });
+  }
+
   if (status === "WEB_RATE_LIMITED") {
+    const retryAfterSeconds = isRecord(result.evidence) ? result.evidence.retryAfterSeconds : undefined;
+    if (typeof retryAfterSeconds !== "number" || !Number.isSafeInteger(retryAfterSeconds) || retryAfterSeconds <= 0) {
+      return classification(status, "reinspect", false, true, false,
+        "The rate-limit response has no verified reset time. Inspect read-only quota evidence; do not rotate the browser or replay the fill. Resume only after verifying the exact target and obtaining fresh approval.",
+        { reasonCode: status, resolution: { actor: "engineering", action: "INSPECT_PROVIDER_QUOTA_EVIDENCE" }, automatic_retry_allowed: false });
+    }
     return classification(status, "reinspect", false, true, false,
       "Rate window exhausted. Respect evidence.retryAfterSeconds and re-inspect target/form; obtain fresh approval, never automatically replay.", resolveWebFailureReason(result));
   }

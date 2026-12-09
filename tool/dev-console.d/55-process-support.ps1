@@ -275,23 +275,30 @@ function Invoke-WatchdogAlertIfNeeded {
                 return
             }
             $now = (Get-Date).ToUniversalTime()
-            $last = $null
-            try { $last = Get-Content -LiteralPath $stateFile -Raw -ErrorAction Stop | ConvertFrom-Json } catch { }
-            if ($last -and $last.status -ceq $Status -and $last.at) {
-                try {
-                    $previous = if ($last.at -is [datetime]) { $last.at.ToUniversalTime() } elseif ($last.at -is [datetimeoffset]) { $last.at.UtcDateTime } else { [datetimeoffset]::Parse([string]$last.at, [System.Globalization.CultureInfo]::InvariantCulture).UtcDateTime }
-                    $age = ($now - $previous).TotalMinutes
-                    if ($age -ge 0 -and $age -lt 30) { return }
-                } catch { }
+            $recent = [System.Collections.Generic.List[object]]::new()
+            if (Test-Path -LiteralPath $stateFile -ErrorAction Stop) {
+                $last = Get-Content -LiteralPath $stateFile -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+                if ($null -eq $last) { throw 'Missing operational alert receipt' }
+                $receipts = @($last)
+                if ($last.PSObject.Properties['recent']) { $receipts += @($last.recent) }
+                if ($receipts.Count -gt 16) { throw 'Oversized operational alert history' }
+                foreach ($receipt in $receipts) {
+                    if ($receipt.status -isnot [string] -or [string]::IsNullOrWhiteSpace($receipt.status) -or -not $receipt.at) { throw 'Malformed operational alert receipt' }
+                    $previous = if ($receipt.at -is [datetime]) { $receipt.at.ToUniversalTime() } elseif ($receipt.at -is [datetimeoffset]) { $receipt.at.UtcDateTime } else { [datetimeoffset]::Parse([string]$receipt.at, [System.Globalization.CultureInfo]::InvariantCulture).UtcDateTime }
+                    if (($now - $previous).TotalMinutes -ge 30) { continue }
+                    if ($receipt.status -ceq $Status) { return }
+                    $recent.Add([pscustomobject]@{ status = $receipt.status; at = $previous.ToString('o'); delivered = ($receipt.delivered -eq $true) })
+                }
             }
+            # Never evict a cooldown still in force to make room for a new key.
+            if ($recent.Count -ge 16) { return }
             # Reserve the attempt before notification, including failed delivery.
-            # If persistence fails, do not send an unbounded stream of alerts.
-            $record = [pscustomobject]@{ status = $Status; at = $now.ToString('o'); delivered = $false }
-            $record | ConvertTo-Json -Compress | Set-Content -LiteralPath $stateFile -Encoding utf8 -ErrorAction Stop
+            $record = [pscustomobject]@{ status = $Status; at = $now.ToString('o'); delivered = $false; recent = $recent.ToArray() }
+            $record | ConvertTo-Json -Compress -Depth 4 | Set-Content -LiteralPath $stateFile -Encoding utf8 -ErrorAction Stop
             $sent = @(Send-WatchdogAlert -Status $Status -Reason $Reason)
             if ($sent.Count -eq 1 -and $sent[0] -is [bool] -and $sent[0]) {
                 $record.delivered = $true
-                $record | ConvertTo-Json -Compress | Set-Content -LiteralPath $stateFile -Encoding utf8 -ErrorAction Stop
+                $record | ConvertTo-Json -Compress -Depth 4 | Set-Content -LiteralPath $stateFile -Encoding utf8 -ErrorAction Stop
             }
         } catch {
             Write-Warning 'Operational health alert state or delivery unavailable'

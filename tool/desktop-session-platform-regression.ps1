@@ -7,6 +7,20 @@ function query { throw 'Windows session query was invoked on Linux' }
 function Get-CimInstance { throw 'Windows CIM was invoked on Linux' }
 . (Join-Path $PSScriptRoot 'dev-console.d/20-browser-health.ps1')
 . (Join-Path $PSScriptRoot 'dev-console.d/50-desktop-session.ps1')
+$now = [datetime]::new(2026, 12, 9, 0, 0, 0, [DateTimeKind]::Utc)
+$maximum = 3600
+foreach ($fixture in @(
+    @{ observed = $now.AddSeconds(1); fresh = $false; age = -1 },
+    @{ observed = $now.AddTicks(1); fresh = $false; age = 0 },
+    @{ observed = $now; fresh = $true; age = 0 },
+    @{ observed = $now.AddSeconds(-$maximum); fresh = $true; age = 3600 },
+    @{ observed = $now.AddSeconds(-$maximum).AddTicks(-1); fresh = $false; age = 3600 }
+)) {
+    $freshness = Get-DesktopSnapshotFreshness $fixture.observed $now $maximum
+    if ($freshness.fresh -ne $fixture.fresh -or $freshness.age_seconds -ne $fixture.age) {
+        throw "Unexpected desktop snapshot freshness for $($fixture.observed.ToString('o'))"
+    }
+}
 $health = Get-InteractiveConsoleSessionReport
 $session = Get-ConsoleSessionReport
 if ($health.status -ne 'WINDOWS_CONSOLE_QUERY_NOT_APPLICABLE' -or $health.authoritative_source -ne 'linux_desktop_agent') {

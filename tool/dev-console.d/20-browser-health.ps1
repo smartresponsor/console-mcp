@@ -2,6 +2,15 @@ function Get-InteractiveConsoleSessionReport {
     if (-not $IsWindows) {
         return [pscustomobject]@{ raw = $null; has_active_console = $null; status = 'WINDOWS_CONSOLE_QUERY_NOT_APPLICABLE'; authoritative_source = 'linux_desktop_agent'; visibility_verified = $false; user_interaction_ready = $false }
     } try { $raw = (query user 2>&1 | Out-String).Trim(); return [pscustomobject]@{ raw = Sanitize-Text $raw; has_active_console = [bool]($raw -match 'console' -and $raw -match '(Active|Активно)') } } catch { return [pscustomobject]@{ raw = Sanitize-Text $_.Exception.Message; has_active_console = $false } } }
+function Get-DesktopSnapshotFreshness {
+    param([datetime]$ObservedUtc, [datetime]$NowUtc, [double]$MaxAgeSeconds)
+    $age = ($NowUtc - $ObservedUtc).TotalSeconds
+    [pscustomobject]@{
+        age_seconds = [Math]::Round($age, 3)
+        fresh = [bool]($age -ge 0 -and $age -le $MaxAgeSeconds)
+    }
+}
+
 function Get-BrowserStackHealthReport {
     if (-not $IsWindows) {
         return [pscustomobject]@{
@@ -32,8 +41,9 @@ function Get-BrowserStackHealthReport {
     if (Test-Path -LiteralPath $desktopSnapshotFile -PathType Leaf) {
         $desktopSnapshotItem = Get-Item -LiteralPath $desktopSnapshotFile -ErrorAction SilentlyContinue
         if ($desktopSnapshotItem) {
-            $desktopSnapshotAgeSeconds = [Math]::Round(((Get-Date).ToUniversalTime() - $desktopSnapshotItem.LastWriteTimeUtc).TotalSeconds, 3)
-            $desktopSnapshotFresh = [bool]($desktopSnapshotAgeSeconds -le $desktopSnapshotMaxAgeSeconds)
+            $freshness = Get-DesktopSnapshotFreshness $desktopSnapshotItem.LastWriteTimeUtc ((Get-Date).ToUniversalTime()) $desktopSnapshotMaxAgeSeconds
+            $desktopSnapshotAgeSeconds = $freshness.age_seconds
+            $desktopSnapshotFresh = $freshness.fresh
         }
         try {
             $desktopSnapshot = Get-Content -LiteralPath $desktopSnapshotFile -Raw | ConvertFrom-Json

@@ -16,7 +16,7 @@ Environment=__EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa
 Environment=LIBGL_ALWAYS_SOFTWARE=1
 RuntimeDirectory=console-mcp-browser
 StateDirectory=console-mcp-browser
-ExecStart=/home/alex/smartresponse/mcp/console-mcp/ops/ubuntu/script/run-browser.sh
+ExecStart="@@DEPLOYMENT_ROOT@@/ops/ubuntu/script/run-browser.sh"
 Restart=on-failure
 RestartSec=5s
 TimeoutStopSec=30s
@@ -37,8 +37,8 @@ RestrictNamespaces=user pid net ipc mnt uts
 RestrictRealtime=true
 LockPersonality=true
 ReadWritePaths=/var/lib/console-mcp-browser /run/console-mcp-browser
-ReadWritePaths=/home/alex/smartresponse/var/artifacts/uploads
-NoExecPaths=/home/alex/smartresponse/var/artifacts/uploads
+ReadWritePaths="@@WORKSPACE_ROOT@@/var/artifacts/uploads"
+NoExecPaths="@@WORKSPACE_ROOT@@/var/artifacts/uploads"
 AppArmorProfile=msedge
 NoNewPrivileges=yes
 CapabilityBoundingSet=

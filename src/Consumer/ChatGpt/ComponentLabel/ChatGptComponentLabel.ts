@@ -71,7 +71,10 @@ export async function resolveChatGptComponentLabel(policy: ConsolePolicy, worksp
     };
   }
 
-  const composerName = typeof (parsed as { name?: unknown }).name === "string" ? (parsed as { name: string }).name.trim().toLowerCase() : null;
+  const manifestName = parsed !== null && typeof parsed === "object" && "name" in parsed
+    ? parsed.name
+    : undefined;
+  const composerName = typeof manifestName === "string" ? manifestName.trim().toLowerCase() : null;
   if (!composerName) {
     reasons.push("composer_name_missing");
   } else if (!COMPOSER_NAME_PATTERN.test(composerName)) {
@@ -130,7 +133,12 @@ export function buildPrefixedChatTitle(titlePrefix: string, currentTitle?: strin
   const cleanedCurrent = String(currentTitle ?? "").replace(/\s+/g, " ").trim();
   const currentWithoutOldPrefix = cleanedCurrent.replace(/^\[[a-z0-9][a-z0-9_.-]{0,119}:[A-Za-z0-9_-]{6,16}\]\s*/u, "").trim();
   const suffix = currentWithoutOldPrefix.length > 0 ? currentWithoutOldPrefix : "New chat";
-  return `${titlePrefix} ${suffix}`.slice(0, 120);
+  const title = `${titlePrefix} ${suffix}`;
+  const maxCodeUnits = 120;
+  // Keep the existing UTF-16 limit without cutting a surrogate pair in half.
+  const lastCodePoint = title.codePointAt(maxCodeUnits - 1);
+  const splitsPair = lastCodePoint !== undefined && lastCodePoint > 0xffff;
+  return title.slice(0, splitsPair ? maxCodeUnits - 1 : maxCodeUnits);
 }
 
 export function shouldRecordChatGptComponentChatToken(renameResult: { ok?: unknown }): boolean {

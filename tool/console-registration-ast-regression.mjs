@@ -54,6 +54,47 @@ function registerParameterized(server: any, name: string): void {
     await writeFile(path.join(tempRoot, "src", "index.ts"), statement);
     assert.deepEqual((await scanConsoleRegistrations(tempRoot)).registeredNames, ["read_.staged"]);
   }
+  // A reachable module may live below src/tool, not only directly in it.
+  const nestedToolDir = path.join(toolDir, "group");
+  const siblingDir = path.join(tempRoot, "src", "tooling");
+  await mkdir(nestedToolDir);
+  await mkdir(siblingDir);
+  await writeFile(path.join(nestedToolDir, "reachable.ts"), 'server.registerTool("read_.nested.fixture.status", {}, handler);');
+  await writeFile(path.join(nestedToolDir, "unwired.ts"), 'server.registerTool("read_.nested.unwired.status", {}, handler);');
+  await writeFile(path.join(siblingDir, "sibling.ts"), 'server.registerTool("read_.sibling.fixture.status", {}, handler);');
+  await writeFile(path.join(tempRoot, "src", "index.ts"),
+    'import "./tool/group/reachable.js"; import "./tooling/sibling.js";');
+  const nested = await scanConsoleRegistrations(tempRoot);
+  assert.deepEqual(nested.registeredNames, ["read_.nested.fixture.status"],
+    "inventory must include reachable nested tools without including siblings or unwired modules");
+  assert.deepEqual(nested.runtimeToolFiles, ["group/reachable.ts"]);
+  assert.equal(nested.registrations[0].file, "group/reachable.ts");
+
+  const aliasFixture = path.join(toolDir, "shorthand.ts");
+  const explicitAliases = `
+    const name = "read_.fixture.shorthand.status";
+    export function registerFixture(server: any, dynamicName: string): void {
+      for (const alias of [{ name: name }]) {
+        server.registerTool(alias.name, {}, async () => ({}));
+      }
+      for (const uncertainAlias of [{ dynamicName: dynamicName }]) {
+        server.registerTool(uncertainAlias.dynamicName, {}, async () => ({}));
+      }
+    }
+  `;
+  await writeFile(path.join(tempRoot, "src", "index.ts"), 'import "./tool/shorthand.js";');
+  await writeFile(aliasFixture, explicitAliases);
+  const explicitInventory = await scanConsoleRegistrations(tempRoot);
+  assert.deepEqual(explicitInventory.registeredNames, ["read_.fixture.shorthand.status"]);
+  assert.equal(explicitInventory.unresolved.length, 1);
+  await writeFile(aliasFixture,
+    explicitAliases.replace("{ name: name }", "{ name }").replace("{ dynamicName: dynamicName }", "{ dynamicName }"));
+  const shorthandInventory = await scanConsoleRegistrations(tempRoot);
+  assert.deepEqual(shorthandInventory.registeredNames, explicitInventory.registeredNames,
+    "Static shorthand property must resolve like the equivalent explicit assignment");
+  assert.equal(shorthandInventory.unresolved.length, 1, "Unknown shorthand value must remain unresolved");
+  assert.match(shorthandInventory.unresolved[0].reason, /dynamicName/);
+
   await writeFile(path.join(tempRoot, "src", "index.ts"), 'import "./tool/missing.js";');
   await assert.rejects(scanConsoleRegistrations(tempRoot), /Unresolved runtime import/);
 

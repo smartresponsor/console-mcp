@@ -1,15 +1,36 @@
-$ErrorActionPreference='Stop'
-$workspace='/home/alex/smartresponse/netmcp-pr207-validation/network-m2-serial-20261115'
-Push-Location $workspace
+[CmdletBinding()]
+param([switch]$FullSuite)
+
+$ErrorActionPreference = 'Stop'
+$workspace = Split-Path -Parent $PSScriptRoot
+$npm = if ($IsWindows) { 'npm.cmd' } else { 'npm' }
+
+function Invoke-Check {
+    param([string]$Executable, [string[]]$CommandArguments)
+    & $Executable @CommandArguments
+    if ($LASTEXITCODE -ne 0) {
+        throw "$Executable $($CommandArguments -join ' ') failed (exit $LASTEXITCODE)"
+    }
+}
+
+Push-Location -LiteralPath $workspace
 try {
-  & npm ci --ignore-scripts --no-audit --no-fund
-  if ($LASTEXITCODE -ne 0) { throw 'NPM_CI_FAILED' }
-  & npm run build
-  if ($LASTEXITCODE -ne 0) { throw 'BUILD_FAILED' }
-  $env:GIT_CONFIG_COUNT='1'
-  $env:GIT_CONFIG_KEY_0='commit.gpgsign'
-  $env:GIT_CONFIG_VALUE_0='false'
-  & npm test
-  if ($LASTEXITCODE -ne 0) { throw 'FULL_LOCAL_REGRESSION_FAILED' }
-  Write-Output 'M2_VIRTUAL_SERIAL_LOCAL_ACCEPTANCE_PASS'
-} finally { Pop-Location }
+    Invoke-Check $npm @('ci', '--ignore-scripts', '--no-audit', '--no-fund')
+    Invoke-Check $npm @('run', 'build')
+    foreach ($script in @(
+        'network-serial-pty-gate.mjs',
+        'network-pty-com-offline-regression.mjs',
+        'network-virtual-serial-regression.mjs',
+        'network-serial-mock-handle-cancel-cleanup-regression.mjs',
+        'network-serial-native-open-boundary-regression.mjs',
+        'network-facade-projection-regression.mjs'
+    )) {
+        Invoke-Check 'node' @("tool/$script")
+    }
+    if ($FullSuite) {
+        Invoke-Check $npm @('test')
+    }
+    Write-Output 'M2_VIRTUAL_SERIAL_LOCAL_ACCEPTANCE_PASS'
+} finally {
+    Pop-Location
+}

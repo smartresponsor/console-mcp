@@ -1,6 +1,14 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
-import { collectPairs } from "./jev-shadow-history-extract.mjs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { collectPairs, isHistoryExtractorMain } from "./jev-shadow-history-extract.mjs";
+
+const extractorPath = path.resolve("Synthetic workspace #349", "tool", "jev-shadow-history-extract.mjs");
+const extractorUrl = pathToFileURL(extractorPath).href;
+assert.equal(isHistoryExtractorMain(extractorUrl, extractorPath), true, "encoded checkout paths still launch the CLI");
+assert.equal(isHistoryExtractorMain(extractorUrl, path.resolve("other-cli.mjs")), false, "imports must not launch the CLI");
+assert.equal(isHistoryExtractorMain(extractorUrl, undefined), false);
 
 const duplicateTaskEvents = [
   { event: "executor_answer_captured", task_id: "same-task", event_id: "capture-a", ts: "2026-01-01T00:00:00Z", data: { latest_assistant: { text: "continue" } } },

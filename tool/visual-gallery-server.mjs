@@ -1,18 +1,24 @@
-import { createReadStream, existsSync } from "node:fs";
+import { createReadStream, existsSync, realpathSync } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
-const args = parseArgs(process.argv.slice(2));
-const root = path.resolve(required(args, "root"));
-const host = required(args, "host");
-const port = Number.parseInt(required(args, "port"), 10);
+// Import directory rendering without binding a port (e.g. offline fixtures).
+if (process.argv[1] && existsSync(process.argv[1]) && pathToFileURL(realpathSync(process.argv[1])).href === import.meta.url) {
+  const args = parseArgs(process.argv.slice(2));
+  const root = path.resolve(required(args, "root"));
+  const host = required(args, "host");
+  const port = Number.parseInt(required(args, "port"), 10);
+  if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error("Invalid port.");
 
-if (!Number.isInteger(port) || port < 1024 || port > 65535) {
-  throw new Error("Invalid port.");
+  const server = createServer((req, res) => handleRequest(root, host, port, req, res));
+  server.listen(port, host, () => {
+    console.log("visual-gallery listening on http://" + host + ":" + port + "/ root=" + root);
+  });
 }
 
-const server = createServer(async (req, res) => {
+async function handleRequest(root, host, port, req, res) {
   try {
     const url = new URL(req.url ?? "/", `http://${req.headers.host ?? `${host}:${port}`}`);
     if (req.method !== "GET" && req.method !== "HEAD") {
@@ -25,7 +31,7 @@ const server = createServer(async (req, res) => {
       return;
     }
 
-    const resolved = resolveRequestPath(url.pathname);
+    const resolved = resolveRequestPath(root, url.pathname);
     if (!resolved.ok) {
       send(res, 403, "text/plain; charset=utf-8", "Forbidden\n");
       return;
@@ -64,11 +70,7 @@ const server = createServer(async (req, res) => {
   } catch (error) {
     send(res, 500, "text/plain; charset=utf-8", `Gallery error: ${error instanceof Error ? error.message : String(error)}\n`);
   }
-});
-
-server.listen(port, host, () => {
-  console.log(`visual-gallery listening on http://${host}:${port}/ root=${root}`);
-});
+}
 
 function parseArgs(values) {
   const out = {};
@@ -91,7 +93,7 @@ function required(values, name) {
   return value;
 }
 
-function resolveRequestPath(pathname) {
+function resolveRequestPath(root, pathname) {
   let decoded;
   try {
     decoded = decodeURIComponent(pathname);
@@ -151,7 +153,7 @@ p{line-height:1.45;color:#555}
 </html>`;
 }
 
-async function renderDirectory(requestPath, absolute) {
+export async function renderDirectory(requestPath, absolute) {
   const entries = (await readdir(absolute, { withFileTypes: true }))
     .filter((entry) => !entry.name.startsWith("."))
     .sort((left, right) => {
@@ -171,7 +173,7 @@ async function renderDirectory(requestPath, absolute) {
     if (entry.isDirectory()) {
       const preview = await findFolderPreviewImages(path.join(absolute, entry.name), href, 4, 5);
       const summary = await summarizeFolderArtifacts(path.join(absolute, entry.name), 5);
-      const attention = summary.status === "ATTENTION" || preview.some((item) => /(?:fail|error|exception|console|broken|red)/i.test(item.name));
+      const attention = summary.status === "ATTENTION" || preview.some((item) => hasAttentionMarker(item.name));
       const previewHtml = preview.length > 0
         ? `<div class="preview-grid">${preview.map((item) => `<img loading="lazy" src="${escapeHtml(item.href)}" alt="${escapeHtml(item.name)}">`).join("")}</div>`
         : `<div class="folder-placeholder">folder</div>`;
@@ -190,7 +192,8 @@ async function renderDirectory(requestPath, absolute) {
   }
 
   const parent = normalized === "/" ? null : normalized.split("/").filter(Boolean).slice(0, -1);
-  const parentHref = parent ? `/${parent.map(encodeURIComponent).join("/")}${parent.length ? "/" : ""}` : null;
+  // requestPath is URL.pathname: parent segments are already percent-encoded.
+  const parentHref = parent ? `/${parent.join("/")}${parent.length ? "/" : ""}` : null;
 
   return `<!doctype html>
 <html lang="en">
@@ -290,6 +293,11 @@ async function serveFile(headOnly, res, filePath) {
   createReadStream(filePath).pipe(res);
 }
 
+function hasAttentionMarker(name) {
+  // Treat labels as words: "shared" and "captured" are not "red".
+  return /(?:^|[^\p{L}\p{N}])(?:fail(?:ed|ures?)?|errors?|exceptions?|console|broken|red|attention)(?=$|[^\p{L}\p{N}])/iu.test(name);
+}
+
 function isImage(name) {
   return /\.(png|jpe?g|webp|gif)$/i.test(name);
 }
@@ -314,32 +322,42 @@ function escapeHtml(value) {
 }
 async function summarizeFolderArtifacts(folderPath, maxDepth = 4) {
   const summary = { status: "NOT_VERIFIED", platform: null, cohort: null, scenario: null, consoleErrors: 0, failedRequests: 0, imageCount: 0 };
+  let incompleteEvidence = false;
   const walk = async (currentPath, depth) => {
     if (depth > maxDepth) return;
     let entries = [];
-    try { entries = await readdir(currentPath, { withFileTypes: true }); } catch { return; }
+    try { entries = await readdir(currentPath, { withFileTypes: true }); } catch { incompleteEvidence = true; return; }
     for (const entry of entries) {
       if (entry.name.startsWith(".")) continue;
       const fullPath = path.join(currentPath, entry.name);
       if (entry.isFile() && isImage(entry.name)) {
         summary.imageCount += 1;
-        if (/(?:fail|error|exception|console|broken|red)/i.test(entry.name)) summary.status = "ATTENTION";
+        if (hasAttentionMarker(entry.name)) summary.status = "ATTENTION";
       } else if (entry.isFile() && entry.name === "manifest.json") {
         try {
           const manifest = JSON.parse(await readFile(fullPath, "utf8"));
+          if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) {
+            incompleteEvidence = true;
+            continue;
+          }
           const explicit = typeof manifest.status === "string" ? manifest.status.toUpperCase() : "";
           if (["FAILED", "RED", "ATTENTION"].includes(explicit)) summary.status = "ATTENTION";
           else if (summary.status !== "ATTENTION" && ["GREEN", "PASSED", "PASS"].includes(explicit)) summary.status = "GREEN";
           if (!summary.platform && typeof manifest.platform === "string") summary.platform = manifest.platform;
           if (!summary.cohort && typeof manifest.cohort === "string") summary.cohort = manifest.cohort;
           if (!summary.scenario && typeof manifest.scenario === "string") summary.scenario = manifest.scenario;
-          if (Number.isFinite(manifest.console_errors)) summary.consoleErrors += Number(manifest.console_errors);
-          if (Number.isFinite(manifest.failed_requests)) summary.failedRequests += Number(manifest.failed_requests);
+          for (const [field, counter] of [["console_errors", "consoleErrors"], ["failed_requests", "failedRequests"]]) {
+            if (!Object.hasOwn(manifest, field)) continue;
+            const count = manifest[field];
+            if (Number.isSafeInteger(count) && count >= 0) summary[counter] += count;
+            else incompleteEvidence = true;
+          }
           if (summary.consoleErrors > 0 || summary.failedRequests > 0) summary.status = "ATTENTION";
-        } catch {}
+        } catch { incompleteEvidence = true; }
       } else if (entry.isDirectory()) await walk(fullPath, depth + 1);
     }
   };
   await walk(folderPath, 0);
+  if (incompleteEvidence && summary.status === "GREEN") summary.status = "NOT_VERIFIED";
   return summary;
 }

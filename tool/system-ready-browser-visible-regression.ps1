@@ -46,7 +46,12 @@ function Get-WatchdogLoopHeartbeatState { param($Loop) [pscustomobject]@{ ok = (
 function Get-BrowserStackHealthReport { return $script:BrowserFixture }
 function Get-ManagedProcessState { param($Spec) [pscustomobject]@{ running = $true; port_open = $script:PortOpen; port_conflict = $false } }
 function Get-ChatgptSpec { [pscustomobject]@{ Name = 'stub-chatgpt' } }
-function Invoke-ChatgptSmoke { param($Origin, $Label, [switch]$Quiet) [pscustomobject]@{ ok = $true; metadata_ok = $script:TransportOk; mcp_unauthorized = $script:TransportOk; mcp_status = 401 } }
+$script:ChallengeOverride = $null
+function Invoke-ChatgptSmoke {
+    param($Origin, $Label, [switch]$Quiet)
+    $challenge = if ($null -ne $script:ChallengeOverride) { $script:ChallengeOverride.observed } else { $script:TransportOk }
+    [pscustomobject]@{ ok = $true; metadata_ok = $script:TransportOk; mcp_unauthorized = $challenge; mcp_status = 401 }
+}
 function Get-WatchdogLaunchFailureClassification { param($Loop, $Heartbeat, $Browser, $Oauth) [pscustomobject]@{ reason = 'STUB_CLASSIFICATION'; detail = $null; next_action = 'stub' } }
 
 function New-BrowserFixture {
@@ -150,6 +155,23 @@ try {
     $script:BrowserFixture = New-BrowserFixture
     $script:LoopRunning = $true
     Assert-Equal 'HEALTHY' (Get-SystemReadyState).operational_health.status 'Recovered interactive profile'
+
+    $script:ChallengeOverride = @{ observed = $false }
+    $missingChallenge = (Get-SystemReadyState).operational_health
+    Assert-Equal 'FAILED' $missingChallenge.status 'Healthy metadata without the required challenge is failed transport'
+    Assert-Equal 'critical' $missingChallenge.alert_severity 'Confirmed transport failure is critical'
+
+    $script:ChallengeOverride = @{ observed = $null }
+    $unobservedChallenge = (Get-SystemReadyState).operational_health
+    Assert-Equal 'UNKNOWN' $unobservedChallenge.status 'Unobserved challenge with healthy metadata is unknown'
+    Assert-True ($null -eq $unobservedChallenge.transport_available) 'Unknown transport must not become false or true'
+
+    $script:ChallengeOverride = $null
+    $env:CONSOLE_MCP_HEALTH_PROFILE = 'unrecognized-fixture'
+    $unrecognized = (Get-SystemReadyState).operational_health
+    Assert-True $unrecognized.transport_available 'Transport evidence survives an unrecognized profile'
+    Assert-Equal 'UNKNOWN' $unrecognized.status 'Unrecognized profile cannot report healthy'
+    Assert-Equal 0 @($unrecognized.required_capabilities).Count 'No capability contract claimed for an unrecognized profile'
 } finally {
     $env:CONSOLE_MCP_HEALTH_PROFILE = $originalHealthProfile
 }
@@ -265,6 +287,11 @@ try {
     Invoke-WatchdogVerifyAndHeal -MaxAttempts 1 -SettleSeconds 0 | Out-Null
     Assert-Equal 2 $script:AlertCalls.Count 'Failed delivery is also throttled'
     Assert-True (-not (Get-Content -LiteralPath "$AlertStateFile.operational" -Raw | ConvertFrom-Json).delivered) 'Failed delivery not recorded as success'
+    $script:ReadyFixture = New-ReadyFixture 'interactive' 'DEGRADED' $true
+    Invoke-WatchdogVerifyAndHeal -MaxAttempts 1 -SettleSeconds 0 | Out-Null
+    $script:ReadyFixture = New-ReadyFixture 'interactive' 'FAILED' $false
+    Invoke-WatchdogVerifyAndHeal -MaxAttempts 1 -SettleSeconds 0 | Out-Null
+    Assert-Equal 2 $script:AlertCalls.Count 'Distinct failing states each notify once while flapping'
     $script:ReadyFixture = New-ReadyFixture 'remote-only' 'REMOTE_ONLY' $false
     $r = Invoke-WatchdogVerifyAndHeal -MaxAttempts 1 -SettleSeconds 0
     Assert-True (-not $r.ok) 'Remote-only does not bypass explicit verification'
@@ -283,6 +310,42 @@ try {
     $script:ReadyFixture = New-ReadyFixture 'interactive' 'HEALTHY' $true
     Invoke-WatchdogVerifyAndHeal -MaxAttempts 1 -SettleSeconds 0 | Out-Null
     Assert-True (-not (Test-Path -LiteralPath "$AlertStateFile.operational")) 'Healthy observation clears scoped state'
+
+    $beforeUnknown = $script:AlertCalls.Count
+    $script:ReadyFixture = [pscustomobject]@{ ok=$true; status='fixture'; not_ready=@(); failure_classification=$null }
+    $legacy = Invoke-WatchdogVerifyAndHeal -MaxAttempts 1 -SettleSeconds 0
+    Assert-True $legacy.ok 'Missing observer does not change legacy readiness'
+    Assert-Equal 'system-ready:unknown:UNKNOWN' $script:AlertCalls[-1] 'Missing observer uses the unknown alert key'
+    Invoke-WatchdogVerifyAndHeal -MaxAttempts 1 -SettleSeconds 0 | Out-Null
+    Assert-Equal ($beforeUnknown + 1) $script:AlertCalls.Count 'Missing observer warning is deduplicated'
+
+    $operationalFile = "$AlertStateFile.operational"
+    $expired = Get-Content -LiteralPath $operationalFile -Raw | ConvertFrom-Json
+    $expired.PSObject.Properties.Remove('recent')
+    $expired | ConvertTo-Json -Compress | Set-Content -LiteralPath $operationalFile
+    Invoke-WatchdogVerifyAndHeal -MaxAttempts 1 -SettleSeconds 0 | Out-Null
+    Assert-Equal ($beforeUnknown + 1) $script:AlertCalls.Count 'Legacy single receipt retains its cooldown'
+    $expired.at = (Get-Date).ToUniversalTime().AddMinutes(-31).ToString('o')
+    $expired | ConvertTo-Json -Compress | Set-Content -LiteralPath $operationalFile
+    Invoke-WatchdogVerifyAndHeal -MaxAttempts 1 -SettleSeconds 0 | Out-Null
+    Assert-Equal ($beforeUnknown + 2) $script:AlertCalls.Count 'Same warning is eligible again after the interval'
+    Invoke-WatchdogVerifyAndHeal -MaxAttempts 1 -SettleSeconds 0 | Out-Null
+    Assert-Equal ($beforeUnknown + 2) $script:AlertCalls.Count 'New warning attempt renews the suppression interval'
+
+    $at = (Get-Date).ToUniversalTime().ToString('o')
+    $capacity = [pscustomobject]@{ status='fixture-0'; at=$at; delivered=$true; recent=@(
+        1..15 | ForEach-Object { [pscustomobject]@{ status="fixture-$_"; at=$at; delivered=$true } }
+    ) }
+    $capacity | ConvertTo-Json -Compress -Depth 4 | Set-Content -LiteralPath $operationalFile
+    Invoke-WatchdogAlertIfNeeded -OperationalHealth -Status 'fixture-new' -Ok $false
+    Assert-Equal ($beforeUnknown + 2) $script:AlertCalls.Count 'Full history does not evict a live cooldown'
+    $capacity.at = (Get-Date).ToUniversalTime().AddMinutes(-31).ToString('o')
+    $capacity | ConvertTo-Json -Compress -Depth 4 | Set-Content -LiteralPath $operationalFile
+    Invoke-WatchdogAlertIfNeeded -OperationalHealth -Status 'fixture-new' -Ok $false
+    Invoke-WatchdogAlertIfNeeded -OperationalHealth -Status 'fixture-new' -Ok $false
+    Assert-Equal ($beforeUnknown + 3) $script:AlertCalls.Count 'A pruned receipt allows one new attempt'
+
 } finally { Remove-Item -LiteralPath $alertFixture -Recurse -Force }
 Write-Output 'OPERATIONAL_HEALTH_ALERT_CONSUMPTION_PASS'
+Write-Output 'OPERATIONAL_HEALTH_EDGE_CASES_PASS'
 Write-Output '{"ok":true,"status":"SYSTEM_READY_BROWSER_VISIBLE_REGRESSION_GREEN"}'
