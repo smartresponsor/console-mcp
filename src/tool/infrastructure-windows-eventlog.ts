@@ -19,13 +19,16 @@ export function parseWindowsEventJson(stdout:string):Record<string,unknown>[]|nu
   return items.every(v=>v!==null&&typeof v==="object"&&!Array.isArray(v))?items as Record<string,unknown>[]:null;
  }catch{return null;}
 }
+const standardEventLevels = ["LogAlways","Critical","Error","Warning","Informational","Verbose"] as const;
 export function mapWindowsEvent(row:Record<string,unknown>){
  const id=row.RecordId;
  if(typeof id!=="number"||!Number.isSafeInteger(id)||id<=0)return null;
  return {cursor:"System:"+String(id),timestampUsec:null,priority:null,
   timestamp:typeof row.TimeCreated==="string"?row.TimeCreated:null,
   unit:typeof row.ProviderName==="string"?row.ProviderName.slice(0,128):null,
-  eventId:typeof row.Id==="number"?row.Id:null,level:typeof row.Level==="number"?row.Level:null};
+  eventId:typeof row.Id==="number"?row.Id:null,level:typeof row.Level==="number"?row.Level:null,
+  severity:typeof row.Level==="number" && Number.isInteger(row.Level) && row.Level>=0 && row.Level<standardEventLevels.length
+   ? standardEventLevels[row.Level] : null};
 }
 export function classifyWindowsEventFailure(stderr:string):"no_data"|"unavailable"{
  // Get-WinEvent uses a terminating exception when the filter matches no events.
@@ -64,5 +67,5 @@ export async function inspectWindowsEventRecord(input:unknown):Promise<Result>{
  // Exact record-id filter, without scanning an arbitrary window of 10000 events.
  const q=await query(script);if("failure" in q)return q.failure;
  const record=q.rows.map(mapWindowsEvent).find(v=>v?.cursor===p.cursor);
- return record?result("complete",{record:{timestamp:record.timestamp,severity:record.priority,unit:record.unit,messageRedacted:true,cursor:record.cursor}}):result("no_data",{});
+ return record?result("complete",{record:{timestamp:record.timestamp,severity:record.severity,unit:record.unit,messageRedacted:true,cursor:record.cursor}}):result("no_data",{});
 }
