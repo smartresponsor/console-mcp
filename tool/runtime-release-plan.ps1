@@ -27,7 +27,7 @@ $enabled = (Test-Path -LiteralPath $releasePolicy) -and ((Get-Content -Raw -Lite
  implementation_schema = 3
  authorization_can_enable = $false
  blockers = @(
-   'Production activation policy remains disabled until required acceptance gates pass.'
+   if (-not $enabled) { 'Production activation policy remains disabled until required acceptance gates pass.' }
    'The active managed broker must advertise release-v3 and preserve the control root.'
    'A fresh broker-authenticated validation report must bind the exact candidate content.'
    'Rollback, authentication, configuration, native visibility and browser continuity must pass.'
