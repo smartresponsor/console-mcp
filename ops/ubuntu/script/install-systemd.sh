@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-repository_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+# An inherited CDPATH can select a different checkout and pollute stdout.
+repository_root="$(CDPATH= cd -- "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 unit_source="${repository_root}/ops/ubuntu/systemd/console-mcp.service"
 browser_unit_source="${repository_root}/ops/ubuntu/systemd/console-mcp-browser.service"
 watchdog_unit_source="${repository_root}/ops/ubuntu/systemd/console-mcp-watchdog.service"
@@ -13,7 +14,7 @@ env_target="${config_dir}/console-mcp.env"
 browser_env_target="${config_dir}/browser.env"
 
 deployment_root="${CONSOLE_MCP_ROOT:-${repository_root}}"
-workspace_root="${CONSOLE_MCP_WORKSPACE_ROOT:-$(cd "${deployment_root}/../.." && pwd)}"
+workspace_root="${CONSOLE_MCP_WORKSPACE_ROOT:-$(CDPATH= cd -- "${deployment_root}/../.." && pwd)}"
 
 render_bootstrap_env() {
   python3 - "${env_example}" "${deployment_root}" "${workspace_root}" <<'BOOTSTRAP_ENV_PY'
