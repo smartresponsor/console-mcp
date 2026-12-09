@@ -65,14 +65,20 @@ if ! "$check_only"; then
 fi
 
 render_unit() {
-  python3 - "$1" "$2" "${deployment_root}" "${workspace_root}" <<'UNIT_PY'
+  python3 - "$1" "$2" "${deployment_root}" "${workspace_root}" "${check_only}" <<'UNIT_PY'
 import sys
 from pathlib import Path
-source, target, root, workspace = sys.argv[1:]
+source, target, root, workspace, preview = sys.argv[1:]
 import re
 parent = Path(root).parent
 def child(directory, name):
- return next((p for p in directory.iterdir() if p.name.lower() == name and p.is_dir()), None)
+ try:
+  return next((p for p in directory.iterdir() if p.name.lower() == name and p.is_dir()), None)
+ except FileNotFoundError:
+  if preview != 'true':
+   raise
+  # The preview can render a checkout that has not been staged yet.
+  return None
 looping = child(parent, 'looping')
 browsing = child(parent, 'browsing') or (child(looping, 'browsing') if looping else None) or parent / 'browsing'
 def systemd_fragment(value):
