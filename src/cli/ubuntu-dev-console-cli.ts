@@ -1,6 +1,6 @@
 import { selectVisibleTarget } from "../service/visible-browser-session.js";
 import { inspectLinuxBrowserSession } from "../service/linux-browser-session.js";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { inspectAuthStatus, inspectComposerPreflight, inventoryChatGptTargets } from "../service/browser-session-executor.js";
 import { readRuntimeCapacity } from "../service/runtime-capacity.js";
@@ -9,10 +9,18 @@ const root = fileURLToPath(new URL("../../", import.meta.url));
 const command = process.argv[2];
 const supported = ["browser-status", "browser-ensure-visible", "chatgpt-page-status", "chatgpt-session-status", "stack-preflight", "doctor", "doctor-json", "status"];
 if (process.platform !== "linux" || !supported.includes(command ?? "")) throw new Error("Unsupported Linux diagnostic command");
-const active = (unit: string): boolean => {
-  try { return execFileSync("systemctl", ["is-active", unit], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() === "active"; }
-  catch { return false; }
-};
+const nonActiveStates = new Set(["inactive", "failed", "activating", "deactivating", "maintenance"]);
+function observeUnitState(unit: string): string {
+  const result = spawnSync("systemctl", ["is-active", unit], {
+    encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 3000,
+  });
+  if (result.error || result.signal) return "unknown";
+  const state = result.stdout?.trim();
+  if (result.status === 0 && (state === "active" || state === "reloading" || state === "refreshing")) return state;
+  if (result.status === 3 && state && nonActiveStates.has(state)) return state;
+  return "unknown";
+}
+const active = (unit: string): boolean => observeUnitState(unit) === "active";
 try {
   if (command === "browser-ensure-visible") {
     const visible = await selectVisibleTarget([9224]);
@@ -20,12 +28,14 @@ try {
     process.exit(visible.ok ? 0 : 1);
   }
   if (["doctor", "doctor-json", "status"].includes(command)) {
-    const units = Object.fromEntries(["console-mcp.service", "console-mcp-browser.service", "browser-mcp-worker.service", "console-mcp-watchdog.timer"].map(unit => [unit, active(unit)]));
+    const unitStates = Object.fromEntries(["console-mcp.service", "console-mcp-browser.service", "browser-mcp-worker.service", "console-mcp-watchdog.timer"]
+      .map(unit => [unit, observeUnitState(unit)]));
+    const units = Object.fromEntries(Object.entries(unitStates).map(([unit, state]) => [unit, state === "active"]));
     const browser = await inspectLinuxBrowserSession({ ports: [9223, 8791], healthUrls: ["http://127.0.0.1:9223/json/version"], includeBrowserProcesses: true, includeListeners: true, includeHealthUrls: true, includeRawDetails: false, timeoutMs: 3000 });
     const listeners = browser.listeners as { open_count: number };
     const health = browser.health as { ok_count: number };
     const ok = units["console-mcp.service"] && units["console-mcp-browser.service"] && units["browser-mcp-worker.service"] && listeners.open_count === 2 && health.ok_count === 1;
-    console.log(JSON.stringify({ ok, status: ok ? "READY" : "NOT_READY", command, platform: "linux", units, browser, recovery_owner: "systemd", browser_restarted: false }));
+    console.log(JSON.stringify({ ok, status: ok ? "READY" : "NOT_READY", command, platform: "linux", units, unit_states: unitStates, browser, recovery_owner: "systemd", browser_restarted: false }));
     process.exit(ok ? 0 : 1);
   }
   // nosemgrep: typescript.react.security.react-insecure-request.react-insecure-request -- Fixed loopback CDP endpoint; no user-controlled URL or remote transport.
