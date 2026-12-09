@@ -76,7 +76,7 @@ async function inspectRepo(policy: ConsolePolicy, workspacePath: string): Promis
   const [branch, head, status, upstream, remotes] = await Promise.all([
     gitPlain(cwd, ["branch", "--show-current"]),
     gitPlain(cwd, ["rev-parse", "HEAD"]),
-    gitPlain(cwd, ["status", "--porcelain=v1"]),
+    gitPlain(cwd, ["status", "--porcelain=v1", "--untracked-files=normal"]),
     gitPlain(cwd, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]),
     gitPlain(cwd, ["remote", "-v"]),
   ]);
@@ -101,7 +101,7 @@ async function compareRepo(policy: ConsolePolicy, workspacePath: string, remote:
   const [localHead, remoteHead, status] = await Promise.all([
     gitPlain(cwd, ["rev-parse", "HEAD"]),
     gitPlain(cwd, ["rev-parse", "--verify", remoteRef]),
-    gitPlain(cwd, ["status", "--porcelain=v1"]),
+    gitPlain(cwd, ["status", "--porcelain=v1", "--untracked-files=normal"]),
   ]);
   const clean = status.ok ? status.value.length === 0 : null;
   if (!localHead.ok || !remoteHead.ok) {
