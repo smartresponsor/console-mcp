@@ -66,8 +66,11 @@ export function normalizeInfraData(operation:InfraOperation, platform:InfraPlatf
         return {totalBytes:num(bytes.MemTotal),availableBytes:num(bytes.MemAvailable),swapTotalBytes:num(bytes.SwapTotal),swapFreeBytes:num(bytes.SwapFree)};
       }
       const v=rows(input.records)[0]??{};
-      const kb=(x:unknown)=>num(x)===null?null:num(x)!*1024;
-      return {totalBytes:kb(v.TotalVisibleMemorySize),availableBytes:kb(v.FreePhysicalMemory),swapTotalBytes:null,swapFreeBytes:null};
+      const kibToBytes=(value:unknown)=>typeof value==="number"&&Number.isSafeInteger(value)&&
+        value>=0&&value<=Math.floor(Number.MAX_SAFE_INTEGER/1024)?value*1024:null;
+      const totalBytes=kibToBytes(v.TotalVisibleMemorySize),freeBytes=kibToBytes(v.FreePhysicalMemory);
+      const availableBytes=totalBytes!==null&&freeBytes!==null&&freeBytes>totalBytes?null:freeBytes;
+      return {totalBytes,availableBytes,swapTotalBytes:null,swapFreeBytes:null};
     }
     case "system.cpu.load.inspect": {
       if(platform==="linux"){const v=record(input.load)??{};return {load1:num(v.load1),load5:num(v.load5),load15:num(v.load15),utilizationPercent:null};}

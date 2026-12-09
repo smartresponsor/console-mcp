@@ -15,6 +15,16 @@ assert.deepEqual(normalizeInfraData("system.memory.status","linux",{bytes:{MemTo
  {totalBytes:1048576,availableBytes:524288,swapTotalBytes:0,swapFreeBytes:0});
 assert.deepEqual(normalizeInfraData("system.memory.status","windows",{records:[{TotalVisibleMemorySize:1024,FreePhysicalMemory:512}]}),
  {totalBytes:1048576,availableBytes:524288,swapTotalBytes:null,swapFreeBytes:null});
+for (const [totalKiB,freeKiB,totalBytes,availableBytes] of [
+  [-1,0,null,0], [8,12,8192,null], [8,0,8192,0], [8,2,8192,2048],
+  [1.5,1,null,1024], [Number.MAX_VALUE,3,null,3072],
+  [8796093022207,8796093022207,9007199254739968,9007199254739968],
+  [8796093022208,8796093022208,null,null], [null,null,null,null],
+]) {
+  assert.deepEqual(normalizeInfraData("system.memory.status","windows",{
+    records:[{TotalVisibleMemorySize:totalKiB,FreePhysicalMemory:freeKiB}],
+  }),{totalBytes,availableBytes,swapTotalBytes:null,swapFreeBytes:null});
+}
 assert.deepEqual(normalizeInfraData("tcp.listener.list","windows",{
  sockets:[{LocalAddress:"0.0.0.0",LocalPort:443,State:"Listen",OwningProcess:123}]
 }),{listeners:[{localAddress:"0.0.0.0",localPort:443,state:"Listen",pid:123}]});
