@@ -33,3 +33,29 @@ checks that they require OAuth and own their groups exclusively. It does not
 invoke write tools, connect ChatGPT, or verify which names fit in the client
 catalog. Keep client-side visibility and any migration decision separate from
 this server-side result.
+
+
+## Parent rollout status
+
+The [#156 rollout](https://github.com/smartresponsor/console-mcp/issues/156)
+started from a historical client inventory, not a universal 256-tool
+cutoff. Its original ten child issues now have three different outcomes:
+
+- Closed as completed: [Release #154](https://github.com/smartresponsor/console-mcp/issues/154),
+  [Repo #157](https://github.com/smartresponsor/console-mcp/issues/157),
+  [Transport #163](https://github.com/smartresponsor/console-mcp/issues/163),
+  and [Network #164](https://github.com/smartresponsor/console-mcp/issues/164).
+- Closed as not planned: #160, #161, #162, and #165. These groups use
+  the canonical main catalog as above; their retired routes are not gaps.
+- Open: [Runtime #158](https://github.com/smartresponsor/console-mcp/issues/158)
+  and [Browser #159](https://github.com/smartresponsor/console-mcp/issues/159).
+  Source projects these groups, but the dedicated authenticated ChatGPT
+  catalogs and serving artifacts still require verification.
+
+Do not infer deployment or permissions from issue state. The integrated
+stack has separate acceptance in
+[#175](https://github.com/smartresponsor/console-mcp/issues/175).
+Keep one bounded record per installed route/profile with observation UTC,
+the serving artifact identity, exact catalog/schemas, an authorized approved
+operation, a scoped denial and rollback evidence. A source or isolated HTTP
+result is not a deployed connector result. No rollout is authorized here.
