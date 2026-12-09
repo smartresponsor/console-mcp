@@ -1,6 +1,6 @@
 import os from "node:os";
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
+import { statSync } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -160,8 +160,12 @@ function findExecutableOnPath(command: string): string | null {
       ? [path.join(directory, command)]
       : pathExt.map((extension) => path.join(directory, `${command}${extension.toLowerCase()}`));
     for (const candidate of candidates) {
-      if (existsSync(candidate)) {
-        return candidate;
+      try {
+        if (statSync(candidate, { throwIfNoEntry: false })?.isFile()) {
+          return candidate;
+        }
+      } catch {
+        // Entries that cannot be inspected do not supply a static capability.
       }
     }
   }
