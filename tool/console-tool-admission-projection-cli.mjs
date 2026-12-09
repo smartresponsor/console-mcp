@@ -21,27 +21,17 @@ if (mode !== "--check") {
 }
 
 const current = JSON.parse(await fs.readFile(target, "utf8"));
-const currentComparable = {
-  schemaVersion: current.schemaVersion,
-  id: current.id,
-  status: current.status,
-  generatedFrom: current.generatedFrom,
-  declarations: current.declarations,
-};
-const projectedComparable = {
-  schemaVersion: projected.schemaVersion,
-  id: projected.id,
-  status: projected.status,
-  generatedFrom: projected.generatedFrom,
-  declarations: projected.declarations,
-};
+const comparable = ({ schemaVersion, id, status, generatedFrom, overridesFrom, declarations }) => ({
+  schemaVersion, id, status, generatedFrom, overridesFrom, declarations,
+});
 
-if (JSON.stringify(currentComparable) !== JSON.stringify(projectedComparable)) {
+if (JSON.stringify(comparable(current)) !== JSON.stringify(comparable(projected))) {
   console.error(JSON.stringify({
     ok: false,
     status: "CONSOLE_TOOL_ADMISSION_PROJECTION_DRIFT",
     currentCount: current.declarations?.length ?? 0,
     projectedCount: projected.declarations.length,
+    overridesFromChanged: current.overridesFrom !== projected.overridesFrom,
   }, null, 2));
   process.exit(1);
 }
