@@ -16,6 +16,10 @@ const record = (v:unknown):InfraRecord|null => v !== null && typeof v==="object"
 const rows = (v:unknown):InfraRecord[] => Array.isArray(v) ? v.map(record).filter((v):v is InfraRecord=>v!==null) : [];
 const str=(v:unknown):string|null=>typeof v==="string"?v:null;
 const num=(v:unknown):number|null=>typeof v==="number"&&Number.isFinite(v)?v:null;
+const winAddressStates=["Invalid","Tentative","Duplicate","Deprecated","Preferred"] as const;
+const winAddressState=(v:unknown):string|null=>
+ typeof v==="number" && Number.isInteger(v) && v>=0 && v<winAddressStates.length
+ ? winAddressStates[v] : str(v);
 const winServiceStartType=(v:unknown):string|null=>
  typeof v==="number" && Number.isSafeInteger(v) && v>=0 ? String(v)
  : typeof v==="string" && v.trim().length>0 ? v : null;
@@ -30,7 +34,7 @@ export function normalizeInfraData(operation:InfraOperation, platform:InfraPlatf
       const items=platform==="linux"?rows(input.interfaces):rows(input.records);
       return {interfaces:items.map(v=>platform==="linux"?
         {name:str(v.name),state:str(v.state),mtu:num(v.mtu),addresses:rows(v.addresses).map(a=>({address:str(a.address),prefixLength:num(a.prefixLength)}))}:
-        {name:str(v.InterfaceAlias),state:str(v.AddressState),mtu:null,addresses:[{address:str(v.IPAddress),prefixLength:num(v.PrefixLength)}]})};
+        {name:str(v.InterfaceAlias),state:winAddressState(v.AddressState),mtu:null,addresses:[{address:str(v.IPAddress),prefixLength:num(v.PrefixLength)}]})};
     }
     case "ipv4.route.list": {
       const items=platform==="linux"?rows(input.routes):rows(input.records);
