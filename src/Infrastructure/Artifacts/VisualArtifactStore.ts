@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { ConsolePolicy } from "../../Policy/ConsolePolicy.js";
@@ -105,5 +106,7 @@ export function sanitizeArtifactSegment(value: string): string {
 
 function buildRunId(capturedAt: Date, taskId?: string): string {
   const time = capturedAt.toISOString().slice(11, 19).replaceAll(":", "-");
-  return taskId ? `${time}_${taskId}` : `run-${time}`;
+  const label = taskId ? `${time}_${taskId}` : `run-${time}`;
+  // Concurrent captures can share a timestamp or task; keep their evidence separate.
+  return `${label}_${randomUUID()}`;
 }
