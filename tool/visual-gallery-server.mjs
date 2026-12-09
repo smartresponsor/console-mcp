@@ -192,7 +192,8 @@ export async function renderDirectory(requestPath, absolute) {
   }
 
   const parent = normalized === "/" ? null : normalized.split("/").filter(Boolean).slice(0, -1);
-  const parentHref = parent ? `/${parent.map(encodeURIComponent).join("/")}${parent.length ? "/" : ""}` : null;
+  // requestPath is URL.pathname: parent segments are already percent-encoded.
+  const parentHref = parent ? `/${parent.join("/")}${parent.length ? "/" : ""}` : null;
 
   return `<!doctype html>
 <html lang="en">
