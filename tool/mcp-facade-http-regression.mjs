@@ -28,7 +28,33 @@ function assertSuccessfulToolCall(response, label) {
   assert.notEqual(result.isError, true, `${label}: tool reported isError`);
 }
 
+function assertSameMainToolContract(enabled, disabled) {
+  const descriptors = response => {
+    assert.equal(response.status, 200, "expected the main endpoint to answer");
+    assert.ok(Array.isArray(response.body.result?.tools), "expected a main tool list");
+    return response.body.result.tools.map(({ name, description, inputSchema }) =>
+      ({ name, description, inputSchema })).sort((left, right) => left.name.localeCompare(right.name));
+  };
+  assert.deepEqual(descriptors(disabled), descriptors(enabled),
+    "disabling the dedicated Repo route changed the main tool contract");
+}
+
 const group = process.argv[2];
+if (group === "--check-main-contract") {
+  const first = { name: "read_.fixture.one", description: "first", inputSchema: { type: "object" } };
+  const second = { name: "read_.fixture.two", description: "second", inputSchema: { type: "object" } };
+  const response = tools => ({ status: 200, body: { result: { tools } } });
+  const enabled = response([first, second]);
+  assertSameMainToolContract(enabled, response([second, first]));
+  for (const drift of [[first], [first, second, { ...second, name: "read_.fixture.extra" }],
+    [first, { ...second, description: "changed" }], [first, { ...second, inputSchema: { type: "array" } }]]) {
+    // These have no legacy Repo names and passed the old absence-only check.
+    assert.ok(drift.every(tool => !REPO_FACADE_TOOL_NAMES.includes(tool.name)));
+    assert.throws(() => assertSameMainToolContract(enabled, response(drift)), /changed the main tool contract/);
+  }
+  console.log("FACADE_MAIN_CONTRACT_CHECK_PASS");
+  process.exit(0);
+}
 if (group === "--check-tool-envelope") {
   for (const result of [
     { content: [] },
@@ -216,6 +242,7 @@ async function verifyFacade() {
     assert.equal(dedicatedOff.status, 404, "disabled dedicated Repo route must be unavailable");
     const mainOff = await mcp(disabledPort, "/mcp", { method: "tools/list", id: 123 }, disabledHeaders);
     assert.equal(mainOff.status, 200);
+    assertSameMainToolContract(baseline, mainOff);
     const mainOffNames = new Set(mainOff.body.result.tools.map(({ name }) => name));
     for (const name of REPO_FACADE_TOOL_NAMES) {
       assert.ok(!mainOffNames.has(name), `dedicated Repo disable must not expose ${name} on main`);
