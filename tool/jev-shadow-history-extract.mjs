@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { classifyActionMarkerFromText, normalizeActionMarker } from "../dist/engine/action-marker-router.js";
 
 function parseArgs(argv) {
@@ -288,7 +289,11 @@ async function main() {
   process.stdout.write(output);
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname)) main().catch((error) => {
+export function isHistoryExtractorMain(moduleUrl, scriptArgument) {
+  return Boolean(scriptArgument) && path.resolve(scriptArgument) === path.resolve(fileURLToPath(moduleUrl));
+}
+
+if (isHistoryExtractorMain(import.meta.url, process.argv[1])) main().catch((error) => {
   console.error(JSON.stringify({
     ok: false,
     status: "JEV_SHADOW_HISTORY_EXTRACT_FAILED",
