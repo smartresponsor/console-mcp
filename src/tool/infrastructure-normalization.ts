@@ -64,8 +64,10 @@ export function normalizeInfraData(operation:InfraOperation, platform:InfraPlatf
     }
     case "system.cpu.load.inspect": {
       if(platform==="linux"){const v=record(input.load)??{};return {load1:num(v.load1),load5:num(v.load5),load15:num(v.load15),utilizationPercent:null};}
-      const cpus=rows(input.records);
-      return {load1:null,load5:null,load15:null,utilizationPercent:cpus.length?cpus.reduce((n,v)=>n+(num(v.LoadPercentage)??0),0)/cpus.length:null};
+      const loads=rows(input.records).map(v=>num(v.LoadPercentage));
+      const utilizationPercent=loads.length>0 && loads.every((load):load is number=>load!==null&&load>=0&&load<=100)
+        ? loads.reduce((sum,load)=>sum+load,0)/loads.length : null;
+      return {load1:null,load5:null,load15:null,utilizationPercent};
     }
     case "dns.resolver.inspect": {
       if(platform==="linux"){const v=record(input.resolver)??{};return {resolverAddresses:Array.isArray(v.servers)?v.servers.filter(x=>typeof x==="string"):[],searchDomains:Array.isArray(v.domains)?v.domains.filter(x=>typeof x==="string"):[]};}
