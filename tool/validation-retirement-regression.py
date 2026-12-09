@@ -582,9 +582,34 @@ class ProvisionOperatorCustody(unittest.TestCase):
         reads=sorted(n.lineno for n in ast.walk(main) if isinstance(n,ast.Call) and isinstance(n.func,ast.Name) and n.func.id=='read_pinned')
         loads=sorted(n.lineno for n in ast.walk(main) if isinstance(n,ast.Call) and isinstance(n.func,ast.Name) and n.func.id=='load_verified')
         # Three initial reads (observer is conditional) precede all module loads.
-        # Acquisition, legacy and activation actions recheck pinned inputs inside their witnesses.
-        self.assertEqual(len(reads),13);self.assertEqual(len(loads),4)
+        # Terminal retirement adds one looped read site and one observer load.
+        self.assertEqual(len(reads),14);self.assertEqual(len(loads),5)
         self.assertLess(reads[2],min(loads))
+        initial=sorted((n.lineno,n.args[1].value) for n in ast.walk(main)
+                       if isinstance(n,ast.Call) and isinstance(n.func,ast.Name)
+                       and n.func.id=='read_pinned' and n.lineno in reads[:3])
+        self.assertEqual([name for _,name in initial],
+                         ['release-broker.py','release-policy-cas.py','premerge-provision.py'])
+        # Check terminal witness separately: every admitted operator is
+        # rechecked both before and after collecting the live rollback proof.
+        terminal=next(n for n in ast.walk(main) if isinstance(n,ast.FunctionDef) and n.name=='witness'
+                      and any(isinstance(c,ast.Call) and isinstance(c.func,ast.Attribute)
+                              and c.func.attr=='terminal_owner_handoff_witness' for c in ast.walk(n)))
+        guard=next(n for n in terminal.body if isinstance(n,ast.FunctionDef) and n.name=='verify_inputs')
+        loop=next(n for n in guard.body if isinstance(n,ast.For))
+        self.assertEqual([item.elts[0].value for item in loop.iter.elts],
+                         ['release-broker.py','release-policy-cas.py','premerge-provision.py','release-owner-provision.py'])
+        guard_reads=[n for n in ast.walk(loop) if isinstance(n,ast.Call) and isinstance(n.func,ast.Name)
+                     and n.func.id=='read_pinned']
+        self.assertEqual(len(guard_reads),1)
+        self.assertEqual([n.id for n in guard_reads[0].args],['fd','name','expected'])
+        self.assertTrue(any(isinstance(n,ast.Raise) for n in ast.walk(loop)))
+        checks=sorted(n.lineno for n in ast.walk(terminal) if isinstance(n,ast.Call)
+                      and isinstance(n.func,ast.Name) and n.func.id=='verify_inputs')
+        observation=next(n.lineno for n in ast.walk(terminal) if isinstance(n,ast.Call)
+                         and isinstance(n.func,ast.Attribute) and n.func.attr=='terminal_owner_handoff_witness')
+        self.assertEqual(len(checks),2)
+        self.assertLess(checks[0],observation);self.assertLess(observation,checks[1])
         activation=next(n for n in ast.walk(main) if isinstance(n,ast.FunctionDef) and n.name=='activation_witness')
         calls=sorted((n.lineno,n.args[1].value) for n in ast.walk(activation) if isinstance(n,ast.Call)
                      and isinstance(n.func,ast.Name) and n.func.id=='read_pinned')

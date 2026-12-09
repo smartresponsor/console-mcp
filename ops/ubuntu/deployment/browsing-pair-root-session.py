@@ -124,6 +124,45 @@ class RootSession:
             need(ingress['read'](fd,0) is None,'ROOT_SESSION_FRESH_INGRESS_CLOSED')
             return replay['publish_fresh'](fd,g,0,self.read,self.reg,self.validate,pin,self.verify_fresh_reconciliation)
         finally:os.close(fd)
+    def successor_checkpoint(self):
+        """Authenticate archived predecessor using pinned historical operators.
+        Never depend on the mutable current journal after the new write.
+        """
+        self.guard()
+        b=self.reg.get('guardedRollback')
+        need(type(b) is dict and b.get('schemaVersion')==2,'ROOT_SESSION_SUCCESSOR_SCHEMA')
+        g=self.reg['checkpoint'];pin=self.reg['checkpointManifestSha256']
+        directory=self.base/'checkpoints'/g
+        h=self.reg['operatorHashes']
+        check=load_operator('browsing-pair-checkpoint.py',h)
+        need(check['verify'](directory,g,pin,self.uid) is True,'ROOT_SESSION_SUCCESSOR_CHECKPOINT')
+        D=os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW
+        fd=os.open(directory,D)
+        try:
+            archive=os.open('deployment-controller',D,dir_fd=fd)
+            try:
+                rr=check['file_bytes'](archive,'registry.json',self.uid,LIMIT)
+                jr=check['file_bytes'](archive,'transaction.json',self.uid,LIMIT)
+                predecessor=b['predecessor']
+                need(digest(rr)==predecessor['registrySha256'] and digest(jr)==predecessor['journalSha256'],'ROOT_SESSION_SUCCESSOR_ARCHIVE_PIN')
+                old=decode(rr);hashes=old['operatorHashes']
+                prep=check['file_bytes'](archive,'prepare.py',self.uid,LIMIT)
+                names=declared_operator_scope(prep,hashes)
+                for name in names:
+                    need(digest(check['file_bytes'](archive,name,self.uid,LIMIT))==hashes[name],'ROOT_SESSION_SUCCESSOR_OLD_OPERATOR')
+                prior=runpy.run_path(str(directory/'deployment-controller/browsing-pair-cutover.py'),run_name='root_session_prior_cutover')
+                witness=decode(check['file_bytes'](fd,'successor-predecessor-witness.json',self.uid,LIMIT))
+                hold=check['file_bytes'](fd,'successor-predecessor-hold',self.uid,65536)
+            finally:os.close(archive)
+        finally:os.close(fd)
+        bridge=load_operator('browsing-pair-guarded-rollback.py',h)
+        need(bridge['successor_binding'](self.reg,rr,jr,prior['validate'],witness)==b,'ROOT_SESSION_SUCCESSOR_BINDING')
+        replay=load_operator('browsing-pair-replay-publication.py',h)
+        need(hold==replay['expected'](predecessor['checkpoint'].rsplit('-',1)[-1],decode(jr))
+             and digest(hold)==predecessor['replayHoldSha256'],'ROOT_SESSION_SUCCESSOR_HOLD')
+        need(check['verify'](directory,g,pin,self.uid) is True,'ROOT_SESSION_SUCCESSOR_CHECKPOINT_DRIFT')
+        self.guard()
+        return jr,hold
     def current(self):
         self.guard();raw=self.read_member('transaction.json',optional=True)
         return None if raw is None else decode(raw)
@@ -135,6 +174,21 @@ class RootSession:
             validate(s,self.reg)
         else:
             need(s is None or s.get('phase') in ('committed','rolled_back'),'ROOT_SESSION_PENDING')
+        if self.reg.get('guardedRollback',{}).get('schemaVersion')==2:
+            prior,hold=self.successor_checkpoint()
+            if not recover:
+                need(self.read_member('transaction.json')==prior,'ROOT_SESSION_SUCCESSOR_CURRENT_PREDECESSOR')
+                # Fail before journal creation if an external actor removed
+                # or resumed the previous deny-only hold.
+                ingress=load_operator('browsing-pair-ingress-publication.py',self.reg['operatorHashes'])
+                publication=load_operator('browsing-pair-publication.py',self.reg['operatorHashes'])
+                replay=load_operator('browsing-pair-replay-publication.py',self.reg['operatorHashes'])
+                fd=ingress['open_production_parent']()
+                try:
+                    need(publication['read_member'](fd,replay['NAME'],self.uid)==hold
+                         and publication['read_member'](fd,replay['RESUME_NAME'],self.uid) is None,'ROOT_SESSION_SUCCESSOR_DENY_ONLY')
+                finally:os.close(fd)
+            need(self.current()==s,'ROOT_SESSION_SUCCESSOR_JOURNAL_DRIFT')
         self.expected=copy.deepcopy(s);self.bound=True
         return copy.deepcopy(s)
     def read(self):
@@ -154,6 +208,9 @@ class RootSession:
         self.validate(state,self.reg)
         need(hasattr(self,'activation_record') and state.get('activationAdmission')==self.activation_record,'ROOT_SESSION_ADMISSION_IMMUTABLE')
         if self.activation_initial:
+            if self.reg.get('guardedRollback',{}).get('schemaVersion')==2:
+                prior,_=self.successor_checkpoint()
+                need(self.read_member('transaction.json')==prior,'ROOT_SESSION_SUCCESSOR_PREWRITE_DRIFT')
             need(state['phase']=='pending' and state['direction']=='forward' and state['completed']==[] and state['intent'] is None and state['decision'] is None,'ROOT_SESSION_ADMISSION_INITIAL')
             for name,pin in self.activation_pins.items():self.pin_member(name,pin)
             import time

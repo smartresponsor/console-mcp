@@ -64,7 +64,15 @@ class FileLifecycle:
         state=self.state(b,g,{('forward','quiesce'),('rollback','quiesce')} if b.get('guardedRollback') is not None else {('forward','quiesce')})
         need(self.marker_verify(b,g) and self.host.assert_external_excluded(g,b) is True and self.journal()==state,'HOST_FILES_REPLAY_EXCLUSION')
         fd=self.m['ingress']['open_production_parent']()
-        try:return self.m['replay']['publish'](fd,g,0,self.journal,self.reg,self.validate,self.host.assert_external_excluded)
+        try:
+            replay=self.m['replay']
+            if b.get('guardedRollback',{}).get('schemaVersion')==2:
+                prior,hold=self.host.session.successor_checkpoint()
+                def verify_predecessor(s,r):
+                    return s==state and r==hold and self.host.session.successor_checkpoint()==(prior,hold)
+                return replay['rollover'](fd,g,0,self.journal,self.reg,self.validate,self.host.assert_external_excluded,
+                    prior_hold=hold,verify_predecessor=verify_predecessor)
+            return replay['publish'](fd,g,0,self.journal,self.reg,self.validate,self.host.assert_external_excluded)
         finally:os.close(fd)
     def publish_pair(self,b,g,install):
         need(type(install) is bool,'HOST_FILES_DIRECTION')

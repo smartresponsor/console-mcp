@@ -50,6 +50,7 @@ class FixedHost:
         raw=self.session.pin_member('maintenance-admission-'+self.g+'.json',m['activationApprovalSha256'])
         record=self.m['session']['decode'](raw)
         expected={'schemaVersion':1,'kind':'owner-maintenance-admission','candidate':b['candidate'],'checkpoint':b['checkpoint'],'incumbent':b['rollback'],'bridge':p['sourceSHA'],'bridgeManifestSha256':p['manifestSha256'],'bootId':m['bootId'],'externalFencePlanSha256':m['externalFencePlanSha256'],'browserIdentitySha256':m['browserIdentitySha256'],'outstandingInventorySha256':m['outstandingInventorySha256'],'unknownOutcomePolicy':m['unknownOutcomePolicy']}
+        if p['schemaVersion']==2:expected.update(schemaVersion=2,predecessor=p['predecessor'])
         need(type(record.get('schemaVersion')) is int and record==expected,'FIXED_HOST_APPROVAL_BINDING')
         need(self.session.guard() is True,'FIXED_HOST_APPROVAL_DRIFT')
         # This verifies an existing owner record, not independent replay or

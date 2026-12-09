@@ -19,9 +19,9 @@ import uuid
 BASE=Path('/opt/console-mcp-deploy')
 CAP_ROOT=Path('/home/alex/smartresponse/mcp')
 OPS={
- 'premerge-admission.py':'4c05cf8122dc945e1e7f86446cc26eebf23c6a70dafdfaad1bfd47380459cf1e',
+ 'premerge-admission.py':'fde1e4b5e264ccd3a46dccbb79a323eb7b1d1494a559ecc9ce1c34b8261fa2f6',
  'premerge-bwrap-launcher.py':'9467f3a39a9d746d0beaf5ce652c252791d8b7f8b268e6a2a6d2e214dab76794',
- 'premerge-provision.py':'97e81a2f84a65cf5a75d7d44550b641cee1804a0824ef7009c8d1512ff14ea9a'}
+ 'premerge-provision.py':'82c773605d2ec244a7b8fabd9d4a645c147c6e902b14d8890c6daba2a4c71fcc'}
 SIGNERS='34143d3a95f7c4fdcb4725ad73e64b5801a20dd2ffae4bfdc87bb20d94d14bcc'
 SIGNER='SHA256:Bt2B2CF6uL5A9VwIjUkPfzIr48lT0Eqv5rvo2Oj4rWo'
 LOCKS=('mcp-server/package-lock.json','playwright-worker/package-lock.json')
