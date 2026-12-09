@@ -16,6 +16,8 @@ const record = (v:unknown):InfraRecord|null => v !== null && typeof v==="object"
 const rows = (v:unknown):InfraRecord[] => Array.isArray(v) ? v.map(record).filter((v):v is InfraRecord=>v!==null) : [];
 const str=(v:unknown):string|null=>typeof v==="string"?v:null;
 const num=(v:unknown):number|null=>typeof v==="number"&&Number.isFinite(v)?v:null;
+const winUnsigned=(v:unknown,max=Number.MAX_SAFE_INTEGER):number|null=>
+ typeof v==="number"&&Number.isSafeInteger(v)&&v>=0&&v<=max?v:null;
 const winAddressStates=["Invalid","Tentative","Duplicate","Deprecated","Preferred"] as const;
 const winAddressState=(v:unknown):string|null=>
  typeof v==="number" && Number.isInteger(v) && v>=0 && v<winAddressStates.length
@@ -92,12 +94,12 @@ export function normalizeInfraData(operation:InfraOperation, platform:InfraPlatf
     case "system.process.detail": {
       const v=record(input.process)??{};
       return platform==="linux"?{pid:num(v.pid),ppid:num(v.ppid),name:str(v.name),state:str(v.state),rssBytes:num(v.rssBytes)}:
-        {pid:num(v.ProcessId),ppid:num(v.ParentProcessId),name:str(v.Name),state:null,rssBytes:num(v.WorkingSetSize)};
+        {pid:winUnsigned(v.ProcessId,0xffffffff),ppid:winUnsigned(v.ParentProcessId,0xffffffff),name:str(v.Name),state:null,rssBytes:winUnsigned(v.WorkingSetSize)};
     }
     case "system.process.list": {
       const items=platform==="linux"?rows(input.processes):rows(input.records);
       return {processes:items.map(v=>platform==="linux"?{pid:num(v.pid),ppid:num(v.ppid),name:str(v.name),rssBytes:num(v.rssBytes)}:
-        {pid:num(v.ProcessId),ppid:num(v.ParentProcessId),name:str(v.Name),rssBytes:num(v.WorkingSetSize)})};
+        {pid:winUnsigned(v.ProcessId,0xffffffff),ppid:winUnsigned(v.ParentProcessId,0xffffffff),name:str(v.Name),rssBytes:winUnsigned(v.WorkingSetSize)})};
     }
 
     case "ipv4.neighbor.list":
