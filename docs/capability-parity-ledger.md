@@ -190,3 +190,32 @@ serving process (especially Silver), with timestamp, source SHA, artifact
 digest and per-profile native schemas and admission observations. Preserve
 read-only collection; no runtime, owner policy, or connector configuration
 was changed.
+
+### Compare native schemas once operator receipts are available
+
+Keep raw captures and cursors private. For each host and the same consumer
+profile, capture all results from the authorized native `tools/list` flow.
+Independently bind the capture to the running artifact; a checkout SHA, a
+build on disk, or the broker's candidate is not that binding. Gold needs
+the sealed manifest digest for the loaded release; Silver needs a serving
+artifact receipt with source SHA and digest. Do not widen connector access.
+
+The offline comparator takes one JSON file per host with `observedAt`
+(UTC ISO 8601 with milliseconds), `profile` (`chatgpt`, `codex`, or
+`runner`), `sourceSHA` (40 lowercase hex), `artifactSHA256` (64 lowercase
+hex), `manifestSHA256` (digest of the manifest binding the artifact, 64
+lowercase hex), and `pages` (array of `{cursor, result}`, where the first cursor is
+null and subsequent cursors are the preceding native result's
+`nextCursor`). Every native result contains `tools`; its last page omits
+`nextCursor`.
+
+```sh
+node tool/compare-native-tool-schemas.mjs --self-test
+node tool/compare-native-tool-schemas.mjs gold.json silver.json
+```
+
+The report includes changed names, input/output change flags, and a stable
+digest per catalog, not raw schemas or cursors. Object key order is ignored; array order is preserved.
+A changed digest is a structural difference, not a compatibility or
+authorization verdict. Provenance is operator-supplied and unverified by
+this tool. Matching reports do not establish callable permissions.
