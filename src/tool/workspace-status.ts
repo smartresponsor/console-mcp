@@ -59,7 +59,7 @@ export async function getWorkspaceStatus(policy: ConsolePolicy, workspacePath: s
     }
   }
   const results = await Promise.all([
-    runSupervisedCommand(cwd, "git", ["status", "--short"], 15000, 1024 * 1024),
+    runSupervisedCommand(cwd, "git", ["status", "--short", "--untracked-files=normal"], 15000, 1024 * 1024),
     runSupervisedCommand(cwd, "git", ["branch", "--show-current"], 15000, 1024 * 1024),
     runSupervisedCommand(cwd, "git", ["rev-parse", "--show-toplevel"], 15000, 1024 * 1024),
   ]);
