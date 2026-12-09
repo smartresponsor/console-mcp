@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { isOwnerManagedGitPath } from "../dist/Infrastructure/Process/GitOwnershipContract.js";
 import { loadConsolePolicy } from "../dist/Policy/ConsolePolicy.js";
 import { REPO_FACADE_TOOL_NAMES } from "../dist/engine/repo-facade-tools.js";
 import { createRepoCanonicalRegistrar } from "../dist/engine/repo-canonical-registrar.js";
@@ -19,7 +20,13 @@ import { registerGitWorktreeTools } from "../dist/tool/git-worktree.js";
 const gitList = "read_.repo.git.worktree.list";
 const fixtureAuth = { mode: "bearer", bearerTokens: ["repo-policy-fixture-only-credential"] };
 const defaults = await loadConsolePolicy(fileURLToPath(new URL("../", import.meta.url)));
-const directory = await realpath(await mkdtemp(path.join(os.tmpdir(), "repo-policy-")));
+// The generic fixture must not be mistaken for a managed Gold repository.
+const defaultTemp = await realpath(os.tmpdir());
+const fixtureTemp = process.platform === "linux" && isOwnerManagedGitPath(defaultTemp)
+  ? await realpath("/tmp") : defaultTemp;
+assert.equal(process.platform === "linux" && isOwnerManagedGitPath(fixtureTemp), false,
+  "The disposable Git fixture requires a temporary root outside the owner-managed tree");
+const directory = await realpath(await mkdtemp(path.join(fixtureTemp, "repo-policy-")));
 const roots = [path.join(directory, "repo-a"), path.join(directory, "repo-b")];
 
 // Exclude the operator's Git configuration from this disposable test.
