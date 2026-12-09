@@ -14,7 +14,12 @@ env_target="${config_dir}/console-mcp.env"
 browser_env_target="${config_dir}/browser.env"
 
 deployment_root="${CONSOLE_MCP_ROOT:-${repository_root}}"
-workspace_root="${CONSOLE_MCP_WORKSPACE_ROOT:-$(CDPATH= cd -- "${deployment_root}/../.." && pwd)}"
+workspace_root="${CONSOLE_MCP_WORKSPACE_ROOT:-}"
+if [[ -z "${workspace_root}" ]] &&
+   ! workspace_root="$(CDPATH= cd -- "${deployment_root}/../.." 2>/dev/null && pwd)"; then
+  printf 'Cannot derive CONSOLE_MCP_WORKSPACE_ROOT from deployment checkout %s; set CONSOLE_MCP_WORKSPACE_ROOT explicitly.\n' "${deployment_root}" >&2
+  exit 1
+fi
 
 render_bootstrap_env() {
   python3 - "${env_example}" "${deployment_root}" "${workspace_root}" <<'BOOTSTRAP_ENV_PY'

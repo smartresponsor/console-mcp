@@ -148,6 +148,13 @@ try {
   assert.equal(unstaged.status, 0, unstaged.stderr);
   assert.match(unstaged.stdout, /OK \(not installed\)/);
   assert.equal(existsSync(future), false);
+  const missingWorkspace = renderEnv({
+    CONSOLE_MCP_ROOT: join(future, 'console-mcp'),
+    CONSOLE_MCP_WORKSPACE_ROOT: '',
+  });
+  assert.equal(missingWorkspace.status, 1);
+  assert.match(missingWorkspace.stderr, /Cannot derive CONSOLE_MCP_WORKSPACE_ROOT.*set CONSOLE_MCP_WORKSPACE_ROOT explicitly/);
+  assert.equal(missingWorkspace.stdout, '');
   const notInstalling = renderStrictUnit(join(copiedOps, 'systemd', 'console-mcp.service'),
     join(fixture, 'no-install.service'), join(future, 'console-mcp'));
   assert.equal(notInstalling.status, 1);
