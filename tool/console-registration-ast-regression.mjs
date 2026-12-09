@@ -70,6 +70,31 @@ function registerParameterized(server: any, name: string): void {
   assert.deepEqual(nested.runtimeToolFiles, ["group/reachable.ts"]);
   assert.equal(nested.registrations[0].file, "group/reachable.ts");
 
+  const aliasFixture = path.join(toolDir, "shorthand.ts");
+  const explicitAliases = `
+    const name = "read_.fixture.shorthand.status";
+    export function registerFixture(server: any, dynamicName: string): void {
+      for (const alias of [{ name: name }]) {
+        server.registerTool(alias.name, {}, async () => ({}));
+      }
+      for (const uncertainAlias of [{ dynamicName: dynamicName }]) {
+        server.registerTool(uncertainAlias.dynamicName, {}, async () => ({}));
+      }
+    }
+  `;
+  await writeFile(path.join(tempRoot, "src", "index.ts"), 'import "./tool/shorthand.js";');
+  await writeFile(aliasFixture, explicitAliases);
+  const explicitInventory = await scanConsoleRegistrations(tempRoot);
+  assert.deepEqual(explicitInventory.registeredNames, ["read_.fixture.shorthand.status"]);
+  assert.equal(explicitInventory.unresolved.length, 1);
+  await writeFile(aliasFixture,
+    explicitAliases.replace("{ name: name }", "{ name }").replace("{ dynamicName: dynamicName }", "{ dynamicName }"));
+  const shorthandInventory = await scanConsoleRegistrations(tempRoot);
+  assert.deepEqual(shorthandInventory.registeredNames, explicitInventory.registeredNames,
+    "Static shorthand property must resolve like the equivalent explicit assignment");
+  assert.equal(shorthandInventory.unresolved.length, 1, "Unknown shorthand value must remain unresolved");
+  assert.match(shorthandInventory.unresolved[0].reason, /dynamicName/);
+
   await writeFile(path.join(tempRoot, "src", "index.ts"), 'import "./tool/missing.js";');
   await assert.rejects(scanConsoleRegistrations(tempRoot), /Unresolved runtime import/);
 
