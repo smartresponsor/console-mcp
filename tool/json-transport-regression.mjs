@@ -107,3 +107,39 @@ test("JSON transport hashes and preserves the exact UTF-8 inbox bytes", async ()
     await rm(inbox, { recursive: true, force: true });
   }
 });
+
+test("JSON transport enforces the wire byte limit, not the JavaScript string length", async () => {
+  const inbox = await mkdtemp(path.join(tmpdir(), "cmcp-json-size-"));
+  const destination = "test-consumer/inbox";
+  const registry = { [destination]: { inboxPath: inbox } };
+  const maxBytes = 1024 * 1024;
+  const multibyte = "☕";
+  function fixture(batchId, byteCount) {
+    const prefix = '{\n  "batchId": "' + batchId + '",\n  "payload": "';
+    const suffix = '"\n}\n';
+    const budget = byteCount - Buffer.byteLength(prefix + suffix, "utf8");
+    const width = Buffer.byteLength(multibyte, "utf8");
+    const payload = multibyte.repeat(Math.floor(budget / width)) + "a".repeat(budget % width);
+    return { artifact: { batchId, payload }, wire: prefix + payload + suffix };
+  }
+  const accepted = fixture("wire-size-max", maxBytes);
+  const rejected = fixture("wire-size-big", maxBytes + 1);
+  const send = (artifact) => deliverJsonArtifact(
+    { destination, artifact, expectedSha256: canonicalJsonSha256(artifact) }, registry,
+  );
+  try {
+    assert.equal(Buffer.byteLength(accepted.wire, "utf8"), maxBytes);
+    assert.equal(Buffer.byteLength(rejected.wire, "utf8"), maxBytes + 1);
+    assert.ok(rejected.wire.length < maxBytes);
+    await assert.rejects(send(rejected.artifact), /TRANSPORT_SIZE_EXCEEDED/);
+    assert.deepEqual(await readdir(inbox), []);
+    const result = await send(accepted.artifact);
+    assert.equal(result.status, "TRANSPORT_DELIVERED");
+    assert.equal(result.bytes, maxBytes);
+    const name = accepted.artifact.batchId + ".json";
+    assert.deepEqual(await readFile(path.join(inbox, name)), Buffer.from(accepted.wire, "utf8"));
+    assert.deepEqual(await readdir(inbox), [name]);
+  } finally {
+    await rm(inbox, { recursive: true, force: true });
+  }
+});
