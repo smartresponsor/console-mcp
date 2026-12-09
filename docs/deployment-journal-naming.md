@@ -45,6 +45,27 @@ alone.
   revision that emitted the observed journal, and correspondence with a
   release manifest. No evidence here calls for recovering a lost commit.
 
+The follow-up check at
+[`df994df6`](https://github.com/smartresponsor/console-mcp/commit/df994df6e42e6be016297303919e879d29ed76cd)
+resolved all seven public naming-history references and verified each as an
+ancestor of that canonical commit:
+
+| Preserved public source milestone | Exact commit |
+| --- | --- |
+| Public naming canon | [`e48e3b6d`](https://github.com/smartresponsor/console-mcp/commit/e48e3b6d9478532fc57e96296650c8b26dca3f94) |
+| Provider-prefix removal | [`d94df70a`](https://github.com/smartresponsor/console-mcp/commit/d94df70abdfe380d90da7073748eca11915267fc) |
+| Network to Web naming | [`e43eff3c`](https://github.com/smartresponsor/console-mcp/commit/e43eff3c5ded024a52c5092f4e970cd5dd8772f9) |
+| Web capability bridge | [`4afea06d`](https://github.com/smartresponsor/console-mcp/commit/4afea06d97d556fa5966dce39023f98e79344c2c) |
+| Cross-platform bridge | [`46bc3517`](https://github.com/smartresponsor/console-mcp/commit/46bc3517dc1f5fd7ff4f608b1ccbdfa7a6b06a4e) |
+| Web vocabulary | [`f4f2a47b`](https://github.com/smartresponsor/console-mcp/commit/f4f2a47b685df394b1f4bd9c0ebd055a9ac28565) |
+| Tool, consumer and infrastructure identities | [`6c969692`](https://github.com/smartresponsor/console-mcp/commit/6c969692fdb31dfbaa65efc8872833a17d926199) |
+
+Both producer changes above are also ancestors. The producer Git blob is
+unchanged at this checkpoint and the three isolated label tests pass. This
+classifies the listed source milestones as preserved, not lost. The
+installed producer, the journal it actually emitted, and their artifact
+binding remain unverified. No migration or journal rewrite was performed.
+
 If a future schema uses typed values, keep `unit` separate from the
 semantic step (for example, `removeMaintenanceHold`, `reloadManager`,
 `restorePinnedState`). Require versioned readers and explicit recovery
