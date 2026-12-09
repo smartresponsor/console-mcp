@@ -9,6 +9,15 @@ assert.equal(buildChatGptTitlePrefix("cataloging", "6a44512a11"), "[cataloging:6
 assert.equal(buildPrefixedChatTitle("[cataloging:6a44512a11]", "Deep RC plan"), "[cataloging:6a44512a11] Deep RC plan");
 assert.equal(buildPrefixedChatTitle("[cataloging:6a44512a11]", "[vendoring:abc123cha] Deep RC plan"), "[cataloging:6a44512a11] Deep RC plan");
 assert.equal(buildPrefixedChatTitle("[cataloging:6a44512a11]", ""), "[cataloging:6a44512a11] New chat");
+const titlePrefix = "[cataloging:6a44512a11]";
+const nearlyFull = "я".repeat(120 - titlePrefix.length - 2);
+const beforeEmoji = titlePrefix + " " + nearlyFull;
+assert.equal(beforeEmoji.length, 119);
+assert.equal(buildPrefixedChatTitle(titlePrefix, nearlyFull + "🙂 more"), beforeEmoji);
+const completeEmoji = buildPrefixedChatTitle(titlePrefix, nearlyFull.slice(1) + "🙂 more");
+assert.equal(completeEmoji, titlePrefix + " " + nearlyFull.slice(1) + "🙂");
+assert.equal(completeEmoji.length, 120);
+
 assert.equal(shouldRecordChatGptComponentChatToken({ ok: true }), true);
 assert.equal(shouldRecordChatGptComponentChatToken({ ok: false }), false);
 
