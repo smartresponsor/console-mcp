@@ -1,11 +1,24 @@
 import { createHash } from "node:crypto";
-import { lstat, readFile, readdir, realpath } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { lstat, readdir, realpath } from "node:fs/promises";
 import path from "node:path";
 
-async function checkedRoot(argument) {
+async function buildStat(location) {
+  try {
+    return await lstat(location);
+  } catch (error) {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  }
+}
+
+async function checkedRoot(argument, label) {
   const location = path.resolve(argument);
-  if (!(await lstat(location)).isDirectory() || !(await lstat(path.join(location, "index.js"))).isFile()) {
-    throw new Error("Each input must be a real build directory containing a regular index.js.");
+  if (!(await buildStat(location))?.isDirectory()) {
+    throw new Error(label + " must be a real build directory: " + location);
+  }
+  if (!(await buildStat(path.join(location, "index.js")))?.isFile()) {
+    throw new Error(label + " has no regular index.js; run the build first: " + location);
   }
   return realpath(location);
 }
@@ -19,8 +32,13 @@ async function inventory(root) {
       if (entry.isDirectory()) {
         await visit(location, relative + "/");
       } else if (entry.isFile()) {
-        const bytes = await readFile(location);
-        files.set(relative, { size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") });
+        const hash = createHash("sha256");
+        let size = 0;
+        for await (const chunk of createReadStream(location)) {
+          size += chunk.length;
+          hash.update(chunk);
+        }
+        files.set(relative, { size, sha256: hash.digest("hex") });
       } else {
         throw new Error("Unsupported build entry: " + JSON.stringify(relative));
       }
@@ -32,7 +50,8 @@ async function inventory(root) {
 
 async function main(args) {
   if (args.length !== 2) throw new Error("Usage: node tool/compare-compiled-output.mjs <first-dist> <second-dist>");
-  const [leftRoot, rightRoot] = await Promise.all(args.map(checkedRoot));
+  const leftRoot = await checkedRoot(args[0], "First input");
+  const rightRoot = await checkedRoot(args[1], "Second input");
   if (leftRoot === rightRoot) throw new Error("Supply two distinct build directories.");
   const [left, right] = await Promise.all([inventory(leftRoot), inventory(rightRoot)]);
   const paths = [...new Set([...left.keys(), ...right.keys()])].sort();
