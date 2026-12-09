@@ -20,6 +20,7 @@ try {
   const clean = await getWorkspaceStatus(policy, root);
   assert.equal(clean.status_line_count, 0);
   assert.deepEqual(clean.status_lines, []);
+  git("config", "--local", "status.showUntrackedFiles", "no");
   await writeFile(path.join(root, "A.txt"), "edited\n");
   await writeFile(path.join(root, "B.txt"), "untracked\n");
   const result = await getWorkspaceStatus(policy, root);
