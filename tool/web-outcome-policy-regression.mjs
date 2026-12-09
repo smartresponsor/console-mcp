@@ -207,6 +207,15 @@ const modernQuota = classifyWebConsumerOutcome({
 assert.equal(modernQuota.reasonCode, "WEB_RATE_LIMITED");
 assert.equal(modernQuota.automaticRetryAllowed, false);
 assert.match(modernQuota.recommendedAction, /retryAfterSeconds/);
+for (const evidence of [undefined, null, {}, ...[0, -1, 0.5, "7", Infinity].map(retryAfterSeconds => ({ retryAfterSeconds }))]) {
+  const outcome = classifyWebConsumerOutcome({ status: "WEB_RATE_LIMITED", ok: false, evidence });
+  assert.equal(outcome.disposition, "reinspect");
+  assert.equal(outcome.reasonCode, "WEB_RATE_LIMITED");
+  assert.deepEqual(outcome.resolution, { actor: "engineering", action: "INSPECT_PROVIDER_QUOTA_EVIDENCE" });
+  assert.equal(outcome.automaticRetryAllowed, false);
+  assert.match(outcome.recommendedAction, /no verified reset time/);
+  assert.match(outcome.recommendedAction, /fresh approval/);
+}
 assert.equal(classifyWebConsumerOutcome({ status: "WEB_OPERATION_LIMIT_REACHED",
   outcome_unknown: true }).disposition, "terminal_uncertain");
 console.log("LEGACY_QUOTA_DIAGNOSTIC_PASS");
