@@ -116,3 +116,77 @@ corresponding serving artifacts and authorized projections before deciding
 whether differences should be corrected or recorded as intentional. For the
 Repo profiles, follow [#383](https://github.com/smartresponsor/console-mcp/issues/383);
 for Network fleet parity, follow [#261](https://github.com/smartresponsor/console-mcp/issues/261).
+
+## Gold and Silver running-process and client comparison · 2026-12-09
+
+Observation window: approximately 18:03–18:05 UTC. Both primary connectors
+answered the read-only Console health and description operations. The
+connected client tool inventory was compared separately. These are three
+different evidence sources, not interchangeable catalogs:
+
+| Observation | Gold (Ubuntu) | Silver (Windows) |
+| --- | --- | --- |
+| `describe` static reference list | 322 names | Same ordered 322 names |
+| Running build fingerprint | `6af258a3f2624b2b` | `fb375cc585cccd2e` |
+| Running canonical registry fingerprint | `4de1cc2e1725cbed` | `ae1c71fbc164d650` |
+| Runtime-reported primary ChatGPT projection | 259 names, schema fingerprint `49c22f550c1ed4a9` | 299 names, schema fingerprint `c74737dbbc043255` |
+| Runtime-reported Codex / runner counts | 306 / 319 | 306 / 319 (counts match; schema fingerprints differ) |
+| Client-discovered primary names | 259 | 299 |
+
+The source implementation of [`describe`](../src/tool/describe.ts) returns
+the static list; it is not the active projection. For example, the client's
+metadata for `write.repo.git.remote.add` was visible on both primary
+connections but neither static list reported it. This does not assert that
+a call is allowed. The [health implementation](../src/tool/health.ts)
+reports fingerprints and projection sizes from the process, not the
+individual native schemas. Equal counts do not imply equal schemas.
+
+### Client reconciliation
+
+All 259 primary Gold names were also in Silver. The 40 Silver-only primary
+names were all observed across four connected catalogs: Looping 26, Repo 8,
+Transaction 5 and Transport 1. The Gold primary plus those four catalogs
+equals the Silver primary name set. The separately connected Network
+Facade contributes seven more names, for a combined 306. Connected
+facade visibility is not proof of serving host or artifact identity;
+no facade mutation or permission test was performed.
+
+The following SHA-256 identifiers are over each sorted unique canonical
+name array encoded as compact UTF-8 JSON, with no trailing newline. The
+client wrapper spellings were normalized against canonical names.
+
+| Name array | Count | SHA-256 |
+| --- | ---: | --- |
+| Gold primary client | 259 | `20c1c5cdd8fe147d0986dcfd92fb3150f19f2b0f487b80793a5dba07b8e5e0de` |
+| Silver primary client | 299 | `2eff9cd2c517d3984cc2753518e11e0640e63e3df97dddd3f038d3080590f47d` |
+| Identical static reference list | 322 | `2f202195a842d795fc6f3b941718fd7f9e7dd377fa94aeb36fd7bb5a24ed4d7a` |
+
+### Serving release and repository ancestry
+
+- **Gold:** the broker's loaded release was
+  [`32e5c4c8e714c970a0d68f400171f4a37dc36aae`](https://github.com/smartresponsor/console-mcp/commit/32e5c4c8e714c970a0d68f400171f4a37dc36aae).
+  Its reported PID matched the Console health PID. It is an ancestor of
+  the observed GitHub master
+  [`76610685b2d313d37e7d1a63afa61280d2f1a454`](https://github.com/smartresponsor/console-mcp/commit/76610685b2d313d37e7d1a63afa61280d2f1a454)
+  (left/right counts 0/1495). This binds the broker's loaded release
+  identifier to the process observation, not the full installed bytes:
+  the guarded file tool could not read the sealed manifest. The broker's
+  candidate is not the loaded release.
+- **Silver:** health returned a live build fingerprint, but release status
+  reported `RELEASE_BROKER_NOT_CONFIGURED`. The checkout and its built
+  entrypoint on disk are not evidence of the source SHA of the process
+  serving the connector.
+- **Checkouts:** both compared working trees were dirty. Gold was 2 ahead
+  and 174 behind its tracked origin/master; Silver was 0 ahead and 1651
+  behind its own tracked origin/master, which was itself 99 commits behind
+  the independently observed GitHub master. These are checkout/ref
+  comparisons, not deployed-runtime comparisons.
+
+Keep [#187](https://github.com/smartresponsor/console-mcp/issues/187),
+[#188](https://github.com/smartresponsor/console-mcp/issues/188) and
+[#197](https://github.com/smartresponsor/console-mcp/issues/197) open.
+The shared missing evidence is an authorized, immutable manifest for each
+serving process (especially Silver), with timestamp, source SHA, artifact
+digest and per-profile native schemas and admission observations. Preserve
+read-only collection; no runtime, owner policy, or connector configuration
+was changed.
