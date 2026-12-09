@@ -51,3 +51,41 @@ test("blank IDs and padded aliases do not count as independent adjudications", a
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("unrecorded decisions block promotion without counting as wrong decisions", async () => {
+  const root = await mkdtemp(join(tmpdir(), "console-jev-unrecorded-"));
+  try {
+    const entrypoint = join(root, "jev-challenger-adjudication-report.mjs");
+    await copyFile(new URL("./jev-challenger-adjudication-report.mjs", import.meta.url), entrypoint);
+    await mkdir(join(root, "fixture"));
+    const cases = [{}, { jev_marker: false }, { jev_marker: " " },
+      { jev_marker: null }, { jev_marker: "continue" }].map((fields, index) => ({
+        name: "fixture-" + index, task_id: String(index), adjudication_status: "adjudicated",
+        truth_marker: "continue", router_marker: "continue", ...fields,
+      }));
+    const ledgerPath = join(root, "fixture", "jev-challenger-adjudicated.json");
+    const report = async () => {
+      await writeFile(ledgerPath, JSON.stringify({ cases }));
+      const run = spawnSync(process.execPath, [entrypoint], { encoding: "utf8", timeout: 5000 });
+      assert.ifError(run.error);
+      assert.equal(run.status, 1);
+      return JSON.parse(run.stdout);
+    };
+    const missing = await report();
+    assert.equal(missing.status, "JEV_CHALLENGER_UNRECORDED_MARKERS");
+    assert.equal(missing.jev.unrecorded, 3);
+    assert.equal(missing.jev.wrong_promoted, 0);
+    assert.equal(missing.jev.direct, 1);
+    assert.equal(missing.jev.abstained, 1);
+    assert.equal(missing.promotion_ready, false);
+
+    cases[4].jev_marker = "wrong";
+    const wrong = await report();
+    assert.equal(wrong.status, "JEV_CHALLENGER_WRONG_PROMOTED_MARKER");
+    assert.equal(wrong.jev.wrong_promoted, 1);
+    assert.equal(wrong.jev.unrecorded, 3);
+    assert.equal(wrong.promotion_ready, false);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
