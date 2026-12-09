@@ -92,6 +92,18 @@ does not attest to dependency contents, file permissions, package metadata,
 signature, installation, or rollback. It never creates or publishes an
 archive or release.
 
+### Linux source-build observation
+
+On 2026-12-09 at 20:43 UTC, two independent clean Linux checkouts of
+[`3f510f11`](https://github.com/smartresponsor/console-mcp/commit/3f510f114a018cab755ac53ed505083dfeae6af6)
+used separate locked installs and caches with Node 24.22.3 and npm 11.21.3.
+Both passed the seven compiled-output tests and matched all 238 compiled
+files. Lockfile SHA-256:
+`225095e4bebfc1f34d38e6e95cd34ca634eba60f7b46ca9c0e93f6c7b49421ab`.
+Compiled inventory SHA-256:
+`b7cc85cafb07fb3516d139b341ac8d7709d0032aa9eed8ad00778bda82274017`.
+This does not qualify native packages, consumer staging or restoration.
+
 Public version and digest answer **what was built and published**. They do
 not confer admission or activation authority. Internal
 [premerge admission](m7-premerge-admission.md) is exact-source evidence, not a
