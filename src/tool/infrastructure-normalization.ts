@@ -16,6 +16,9 @@ const record = (v:unknown):InfraRecord|null => v !== null && typeof v==="object"
 const rows = (v:unknown):InfraRecord[] => Array.isArray(v) ? v.map(record).filter((v):v is InfraRecord=>v!==null) : [];
 const str=(v:unknown):string|null=>typeof v==="string"?v:null;
 const num=(v:unknown):number|null=>typeof v==="number"&&Number.isFinite(v)?v:null;
+const winServiceStartType=(v:unknown):string|null=>
+ typeof v==="number" && Number.isSafeInteger(v) && v>=0 ? String(v)
+ : typeof v==="string" && v.trim().length>0 ? v : null;
 const winServiceState=(v:unknown):string|null=>{
  const states:Record<number,string>={1:"Stopped",2:"StartPending",3:"StopPending",4:"Running",5:"ContinuePending",6:"PausePending",7:"Paused"};
  return typeof v==="number"?states[v]??null:str(v);
@@ -77,7 +80,7 @@ export function normalizeInfraData(operation:InfraOperation, platform:InfraPlatf
     case "system.service.status": {
       const v=platform==="linux"?(record(input.service)??{}):(record(input.service)??{});
       return platform==="linux"?{id:str(v.Id),state:str(v.ActiveState),subState:str(v.SubState),pid:num(v.MainPID),startType:str(v.UnitFileState)}:
-        {id:str(v.Name),state:winServiceState(v.Status),subState:null,pid:null,startType:v.StartType===null?null:String(v.StartType??"")};
+        {id:str(v.Name),state:winServiceState(v.Status),subState:null,pid:null,startType:winServiceStartType(v.StartType)};
     }
     case "system.process.detail": {
       const v=record(input.process)??{};
@@ -118,7 +121,7 @@ export function normalizeInfraData(operation:InfraOperation, platform:InfraPlatf
       const items=platform==="linux"?rows(input.services):rows(input.services);
       return {services:items.map(v=>platform==="linux"?
         {id:str(v.unit),state:str(v.active),subState:str(v.sub),startType:null}:
-        {id:str(v.Name),state:winServiceState(v.Status),subState:null,startType:typeof v.StartType==="number"?String(v.StartType):str(v.StartType)})};
+        {id:str(v.Name),state:winServiceState(v.Status),subState:null,startType:winServiceStartType(v.StartType)})};
     }
   }
 }

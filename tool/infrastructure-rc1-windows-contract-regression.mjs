@@ -17,4 +17,13 @@ const state=normalizeInfraData("system.service.status","windows",{service:{Name:
 assert.equal(state.state,"Running");
 const services=normalizeInfraData("system.service.list","windows",{services:[{Name:"Spooler",Status:1,StartType:2}]});
 assert.equal(services.services[0].state,"Stopped");
+for(const [value,expected] of [
+ [undefined,null],[null,null],[false,null],[{type:"Manual"},null],[" ",null],
+ [2.5,null],[0,"0"],[2,"2"],["Automatic","Automatic"],
+]){
+ const row=value===undefined?{Name:"Fixture"}:{Name:"Fixture",StartType:value};
+ const details=normalizeInfraData("system.service.status","windows",{service:row});
+ const listing=normalizeInfraData("system.service.list","windows",{services:[row]});
+ assert.deepEqual([details.startType,listing.services[0].startType],[expected,expected]);
+}
 console.log("RC1 Windows normalization fixtures: PASS");
