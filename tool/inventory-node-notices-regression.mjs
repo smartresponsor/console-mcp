@@ -58,6 +58,18 @@ try {
   writeFileSync(join(scoped, "package.json"), JSON.stringify({ name: "@fixture/scoped", version: "1.0.0", license: "MIT" }));
   writeFileSync(join(scoped, "LICENSE"), "Synthetic license filename fixture.");
   assert.equal(runWith({ ...base, license: "MIT" }, { [scopedPath]: { version: "1.0.0", license: "MIT" } }).status, 0);
+  const malformedPath = "node_modules/fixture-malformed";
+  const malformed = join(root, ...malformedPath.split("/"));
+  mkdirSync(malformed, { recursive: true });
+  for (const contents of ["{", "null", "[]", "123"]) {
+    writeFileSync(join(malformed, "package.json"), contents);
+    const diagnostic = runWith({ ...base, license: "MIT" }, {
+      [malformedPath]: { version: "4.0.0", license: "MIT", optional: true },
+    });
+    assert.equal(diagnostic.status, 1);
+    assert.deepEqual(diagnostic.report.invalidPackageMetadata, [{ path: malformedPath, version: "4.0.0" }]);
+    assert.deepEqual(diagnostic.report.licenseCounts, { MIT: 1 });
+  }
   console.log("NODE_NOTICE_METADATA_REGRESSION_PASS");
 } finally {
   rmSync(root, { recursive: true, force: true });
