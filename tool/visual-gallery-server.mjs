@@ -321,10 +321,11 @@ function escapeHtml(value) {
 }
 async function summarizeFolderArtifacts(folderPath, maxDepth = 4) {
   const summary = { status: "NOT_VERIFIED", platform: null, cohort: null, scenario: null, consoleErrors: 0, failedRequests: 0, imageCount: 0 };
+  let incompleteEvidence = false;
   const walk = async (currentPath, depth) => {
     if (depth > maxDepth) return;
     let entries = [];
-    try { entries = await readdir(currentPath, { withFileTypes: true }); } catch { return; }
+    try { entries = await readdir(currentPath, { withFileTypes: true }); } catch { incompleteEvidence = true; return; }
     for (const entry of entries) {
       if (entry.name.startsWith(".")) continue;
       const fullPath = path.join(currentPath, entry.name);
@@ -334,19 +335,28 @@ async function summarizeFolderArtifacts(folderPath, maxDepth = 4) {
       } else if (entry.isFile() && entry.name === "manifest.json") {
         try {
           const manifest = JSON.parse(await readFile(fullPath, "utf8"));
+          if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) {
+            incompleteEvidence = true;
+            continue;
+          }
           const explicit = typeof manifest.status === "string" ? manifest.status.toUpperCase() : "";
           if (["FAILED", "RED", "ATTENTION"].includes(explicit)) summary.status = "ATTENTION";
           else if (summary.status !== "ATTENTION" && ["GREEN", "PASSED", "PASS"].includes(explicit)) summary.status = "GREEN";
           if (!summary.platform && typeof manifest.platform === "string") summary.platform = manifest.platform;
           if (!summary.cohort && typeof manifest.cohort === "string") summary.cohort = manifest.cohort;
           if (!summary.scenario && typeof manifest.scenario === "string") summary.scenario = manifest.scenario;
-          if (Number.isFinite(manifest.console_errors)) summary.consoleErrors += Number(manifest.console_errors);
-          if (Number.isFinite(manifest.failed_requests)) summary.failedRequests += Number(manifest.failed_requests);
+          for (const [field, counter] of [["console_errors", "consoleErrors"], ["failed_requests", "failedRequests"]]) {
+            if (!Object.hasOwn(manifest, field)) continue;
+            const count = manifest[field];
+            if (Number.isSafeInteger(count) && count >= 0) summary[counter] += count;
+            else incompleteEvidence = true;
+          }
           if (summary.consoleErrors > 0 || summary.failedRequests > 0) summary.status = "ATTENTION";
-        } catch {}
+        } catch { incompleteEvidence = true; }
       } else if (entry.isDirectory()) await walk(fullPath, depth + 1);
     }
   };
   await walk(folderPath, 0);
+  if (incompleteEvidence && summary.status === "GREEN") summary.status = "NOT_VERIFIED";
   return summary;
 }
