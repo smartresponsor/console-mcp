@@ -70,7 +70,7 @@ test("wrong argument count, invalid entry point and the same root produce exit 2
   const missing = run(first, second);
   assert.equal(missing.status, 2);
   assert.equal(missing.stdout, "");
-  assert.match(missing.stderr, /index\.js/);
+  assert.match(missing.stderr, /^Second input has no regular index\.js; run the build first:/);
   mkdirSync(join(second, "index.js"));
   for (const [args, message] of [
     [[first], /Usage:/],
@@ -91,4 +91,21 @@ test("a linked directory is not accepted as compiled output", (t) => {
   assert.equal(result.status, 2);
   assert.equal(result.stdout, "");
   assert.match(result.stderr, /Unsupported build entry: "linked"/);
+});
+
+test("compares complete files spanning multiple read chunks", (t) => {
+  const { first, second } = fixture(t);
+  const multi = Buffer.alloc(2 * 1024 * 1024 + 7, 0x53);
+  writeFileSync(join(first, "payload.bin"), multi);
+  writeFileSync(join(second, "payload.bin"), multi);
+  const equal = run(first, second);
+  assert.equal(equal.status, 0);
+  assert.equal(JSON.parse(equal.stdout).files, 3);
+  multi[multi.length - 1] ^= 1;
+  writeFileSync(join(second, "payload.bin"), multi);
+  const unequal = run(first, second);
+  assert.equal(unequal.status, 1);
+  assert.deepEqual(JSON.parse(unequal.stdout).differences, [
+    { path: "payload.bin", difference: "different_bytes" },
+  ]);
 });
