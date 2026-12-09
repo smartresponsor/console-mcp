@@ -51,8 +51,16 @@ export async function deliverJsonArtifact(input: JsonTransportInput, registry: J
   const configured = registry[input.destination].inboxPath;
   if (!path.isAbsolute(configured)) throw new Error("TRANSPORT_INBOX_NOT_ABSOLUTE");
   // Provision destinations outside this capability: no creation or traversal of caller paths.
-  const root = await realpath(configured);
-  if (root !== path.resolve(configured)) throw new Error("TRANSPORT_INBOX_SYMLINK");
+  let root: string;
+  try {
+    root = await realpath(configured);
+    if (root !== path.resolve(configured)) throw new Error("TRANSPORT_INBOX_SYMLINK");
+    if (!(await lstat(root)).isDirectory()) throw new Error("TRANSPORT_INBOX_UNAVAILABLE");
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") throw new Error("TRANSPORT_INBOX_UNAVAILABLE");
+    throw error;
+  }
   const target = path.join(root, artifact.batchId + ".json");
   try {
     const current = await existingArtifactHash(target,bytes.length);
