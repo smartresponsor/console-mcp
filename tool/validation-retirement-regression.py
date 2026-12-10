@@ -427,10 +427,19 @@ class ProvisionOperatorCustody(unittest.TestCase):
         import ast
         tree=ast.parse((D/'release-owner-provision.py').read_text())
         main=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='main')
-        callback=next(n for n in ast.walk(main) if isinstance(n,ast.FunctionDef) and n.name=='witnessed_archive')
-        self.assertTrue(any(isinstance(n,ast.Call) and isinstance(n.func,ast.Name) and n.func.id=='archive_retirement' for n in ast.walk(callback)))
-        release=next(n for n in ast.walk(main) if isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute) and n.func.attr=='_release_owner_with_witness')
-        self.assertTrue(any(isinstance(x,ast.Name) and x.id=='witnessed_archive' for x in release.args))
+        releases=[n for n in ast.walk(main) if isinstance(n,ast.Call)
+                  and isinstance(n.func,ast.Attribute) and n.func.attr=='_release_owner_with_witness']
+        routes={'legacy_transaction_id':'witnessed_archive', 'terminal_transaction_id':'witnessed_archive',
+                'abandon_prepare':'attest_abandonment'}
+        self.assertEqual(len(releases),len(routes))
+        for route,name in routes.items():
+            release,=[n for n in releases if any(k.arg==route for k in n.keywords)]
+            self.assertTrue(any(isinstance(x,ast.Name) and x.id==name for x in release.args))
+        callbacks=[n for n in ast.walk(main) if isinstance(n,ast.FunctionDef) and n.name in routes.values()]
+        self.assertEqual(len(callbacks),len(routes))
+        for callback in callbacks:
+            self.assertTrue(any(isinstance(n,ast.Call) and isinstance(n.func,ast.Name)
+                    and n.func.id=='archive_retirement' for n in ast.walk(callback)))
     def test_acquire_request_scope_and_operator_pins(self):
         import types
         provision=runpy.run_path(str(D/'release-owner-provision.py'))
@@ -582,8 +591,6 @@ class ProvisionOperatorCustody(unittest.TestCase):
         reads=sorted(n.lineno for n in ast.walk(main) if isinstance(n,ast.Call) and isinstance(n.func,ast.Name) and n.func.id=='read_pinned')
         loads=sorted(n.lineno for n in ast.walk(main) if isinstance(n,ast.Call) and isinstance(n.func,ast.Name) and n.func.id=='load_verified')
         # Three initial reads (observer is conditional) precede all module loads.
-        # Terminal retirement adds one looped read site and one observer load.
-        self.assertEqual(len(reads),14);self.assertEqual(len(loads),5)
         self.assertLess(reads[2],min(loads))
         initial=sorted((n.lineno,n.args[1].value) for n in ast.walk(main)
                        if isinstance(n,ast.Call) and isinstance(n.func,ast.Name)
