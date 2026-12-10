@@ -42,6 +42,21 @@ def proc_identity(pid):
     require(fields[0] not in ('Z','X','x'),'PAIR_WITNESS_PROCESS_DEAD')
     return (fields[19],os.readlink(p/'ns/mnt'),(p/'cgroup').read_text())
 
+def startup_ticks(pid):
+    """Track process incarnation while systemd is still switching credentials.
+
+    This is not an identity witness for authorizing a runtime. The caller must
+    run the normal UID, namespace and loaded-release checks after readiness.
+    """
+    require(type(pid) is int and pid>0,'PAIR_WITNESS_PID')
+    raw=(Path('/proc')/str(pid)/'stat').read_text()
+    end=raw.rfind(')')
+    fields=raw[end+2:].split()
+    require(raw.startswith(str(pid)+' (') and end>0 and len(fields)>19
+            and fields[19].isdigit() and fields[0] not in ('Z','X','x'),
+            'PAIR_WITNESS_STARTUP_PROCESS')
+    return fields[19]
+
 def unit_pid(show,unit):
     require(show(unit,'ActiveState')=='active','PAIR_WITNESS_UNIT_INACTIVE')
     raw=show(unit,'MainPID')
@@ -94,10 +109,11 @@ def proc_snapshot(pid,console,browsing,worker=False,*,worker_source='browsing'):
     require((again.st_dev,again.st_ino,again.st_uid,again.st_mode)==(s.st_dev,s.st_ino,s.st_uid,s.st_mode),'PAIR_WITNESS_LEASE_DRIFT')
     return result
 
-def listener_pid(port,run=subprocess.check_output):
+def listener_pid(port,run=subprocess.check_output,*,allow_absent=False):
     require(type(port) is int and 1<=port<=65535,'PAIR_WITNESS_PORT')
     raw=run(['/usr/bin/ss','-H','-ltnp','sport = :'+str(port)],text=True,timeout=5)
     rows=raw.strip().splitlines()
+    if allow_absent and not rows:return None
     require(len(rows)==1,'PAIR_WITNESS_LISTENER_COUNT')
     parts=rows[0].split(None,5)
     require(len(parts)==6 and parts[0]=='LISTEN' and parts[3]=='127.0.0.1:'+str(port),'PAIR_WITNESS_LISTENER_ADDRESS')
