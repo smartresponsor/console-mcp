@@ -131,7 +131,7 @@ class Legacy(F['Abandonment']):
                     O['retired_prepare_abandonment'](*args,migration_observer=object())
             else:
                 self.assertFalse(O['retired_prepare_abandonment'](*args,migration_observer=object())['automaticRetryAllowed'])
-                with self.assertRaises(FileNotFoundError):
+                with self.assertRaisesRegex(RuntimeError,'OWNER_ABANDON_REVIEW_SCOPE'):
                     O['retired_prepare_abandonment'](*args)
         self.assertFalse(self.witness_path.exists())
         self.assertEqual(json.loads((self.root/'successor-acquire-approval.json').read_bytes()),self.original)
