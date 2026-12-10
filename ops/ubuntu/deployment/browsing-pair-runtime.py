@@ -69,7 +69,7 @@ def render(console, browsing, pair):
     }
     return plan
 
-def first_rollout_baseline(show,exists):
+def unit_baseline(show):
     # This scope cannot safely drain an arbitrary legacy/active worker.
     require(show(WORKER,'LoadState')=='loaded','PAIR_WORKER_UNIT_MISSING')
     require(show(WORKER,'ActiveState')=='inactive' and show(WORKER,'MainPID')=='0','PAIR_FIRST_ROLLOUT_WORKER_NOT_INACTIVE')
@@ -77,8 +77,12 @@ def first_rollout_baseline(show,exists):
     for u in (CONSOLE,WORKER):
         require(not show(u,'BindsTo') and not show(u,'PartOf'),'PAIR_UNEXPECTED_UNIT_COUPLING')
     require(show(WATCHDOG,'ActiveState')=='inactive','PAIR_WATCHDOG_IN_FLIGHT')
+    return {'consolePid':int(show(CONSOLE,'MainPID')),'workerState':'inactive','watchdogState':'inactive'}
+
+def first_rollout_baseline(show,exists):
+    baseline=unit_baseline(show)
     require(not exists(LEASE),'PAIR_LEASE_ROOT_ALREADY_EXISTS')
-    return {'consolePid':int(show(CONSOLE,'MainPID')),'workerState':'inactive','watchdogState':'inactive','leaseRootExisted':False}
+    return dict(baseline,leaseRootExisted=False)
 
 def initial_plan(console,browsing,pair,show,exists):
     baseline=first_rollout_baseline(show,exists)
@@ -110,3 +114,63 @@ def verify_effective(console,browsing,pair,console_proc,worker_proc):
     require(len(token)>=32 and token==we.get('BROWSER_MCP_BROWSER_WORKER_TOKEN') and len(drain)>=32 and drain!=token,'PAIR_EFFECTIVE_AUTH')
     require(c.get('lockModuleSha256')==w.get('lockModuleSha256')==pair['leaseModuleSha256'] and w.get('workerSha256')==pair['workerSha256'],'PAIR_EFFECTIVE_MODULE')
     return {'status':'PAIR_EFFECTIVE_RUNTIME_PASS','consolePid':c['pid'],'workerPid':w['pid'],'leaseIdentity':c['leaseIdentity'],'activationEligible':False}
+
+
+def lease_metadata(s):
+    return dict(dev=s.st_dev,ino=s.st_ino,uid=s.st_uid,gid=s.st_gid,mode=stat.S_IMODE(s.st_mode))
+
+def validate_retained(plan,bridge,paths):
+    base=plan.get('baseline')
+    require(type(plan.get('schemaVersion')) is int and plan['schemaVersion']==2
+            and type(bridge) is dict and bridge.get('schemaVersion')==2
+            and set(plan)=={'schemaVersion','pair','baseline','files','activationEligible'}
+            and type(base) is dict and set(base)=={'consolePid','workerState','watchdogState',
+                'leaseRootExisted','leaseRootIdentity','retainedFiles','predecessorJournalSha256'}
+            and base['leaseRootExisted'] is True and type(base['consolePid']) is int and base['consolePid']>0
+            and base['workerState']==base['watchdogState']=='inactive'
+            and base['predecessorJournalSha256']==bridge['predecessor']['journalSha256'],
+            'PAIR_RETAINED_SCHEMA')
+    ident=base['leaseRootIdentity']
+    files=base['retainedFiles']
+    require(type(ident) is dict and set(ident)=={'dev','ino','uid','gid','mode'}
+            and all(type(v) is int for v in ident.values()) and ident['ino']>0 and ident['dev']>=0
+            and (ident['uid'],ident['gid'],ident['mode'])==(993,988,0o700),'PAIR_RETAINED_LEASE_IDENTITY')
+    require(type(files) is dict and set(files)=={str(p) for p in paths}
+            and files[str(Path('/etc/systemd/system')/(WATCHDOG+'.d')/DROP)] is None
+            and sum(v is None for v in files.values())==1
+            and all(v is None or type(v) is str and PIN.fullmatch(v) for v in files.values()),'PAIR_RETAINED_INVENTORY')
+    return base
+
+def verify_predecessor_inventory(prior_plan,observed):
+    prior=prior_plan.get('files')
+    require(type(prior) is dict and set(prior)==set(observed)
+            and all(type(v) is str and PIN.fullmatch(v) for v in prior.values())
+            and all(v is None or v==prior[k] for k,v in observed.items()),'PAIR_RETAINED_PREDECESSOR_BYTES')
+    return True
+
+def retained_plan(console,browsing,pair,show,bridge,prior_plan,observed,lease_identity):
+    actual=unit_baseline(show)
+    rendered=render(console,browsing,pair)
+    verify_predecessor_inventory(prior_plan,observed)
+    result=dict(schemaVersion=2,pair=pair,baseline=dict(actual,leaseRootExisted=True,
+                leaseRootIdentity=lease_identity,retainedFiles=observed,
+                predecessorJournalSha256=bridge['predecessor']['journalSha256']),
+                files={str(p):hashlib.sha256(raw).hexdigest() for p,raw in rendered.items()},activationEligible=False)
+    validate_retained(result,bridge,rendered)
+    return result
+
+def incumbent_lease(pid,identity):
+    # Compare the protected host directory with the exact incumbent mount
+    # namespace and required environment. Do not copy or log other variables.
+    proc=Path('/proc')/str(pid)
+    p=proc/'root'/str(LEASE).lstrip('/')
+    before=LEASE.lstat(); mounted=p.lstat()
+    require(stat.S_ISDIR(before.st_mode) and stat.S_ISDIR(mounted.st_mode)
+            and lease_metadata(before)==lease_metadata(mounted)==identity,'PAIR_RETAINED_LEASE_MOUNT')
+    with (proc/'environ').open('rb') as f:raw=f.read(1024*1024+1)
+    require(len(raw)<=1024*1024,'PAIR_RETAINED_ENV_SIZE')
+    entries=raw.split(b'\0')
+    require(all([e for e in entries if e.startswith((k+'=').encode())]==[(k+'='+v).encode()]
+                for k,v in LEASE_NAMES.items()),'PAIR_RETAINED_LEASE_ENV')
+    require(lease_metadata(LEASE.lstat())==lease_metadata(p.lstat())==identity,'PAIR_RETAINED_LEASE_DRIFT')
+    return True

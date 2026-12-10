@@ -105,6 +105,12 @@ class FixedHost:
     def prepare_candidate_unix_startup(self,b,g):return self.boundary.transfer(b,g,'forward')
     def prepare_guarded_rollback_startup(self,b,g):return self.boundary.transfer(b,g,'rollback')
     def publish_pair(self,b,g,install):
+        if b['plan'].get('schemaVersion')==2:
+            need(self.assert_excluded(g,b) is True and self.ops.switch.absent(WORKER) is True
+                 and self.ops.switch.verify_legacy_absent() is True,'FIXED_HOST_RETAINED_RUNTIME_ABSENCE')
+            with self.files.retained_lease_exclusion(b,g):
+                need(self.files.publish_pair(b,g,install) is True,'FIXED_HOST_PAIR_PUBLICATION')
+                return self.files.lease_custody(b,g,install)
         need(self.files.publish_pair(b,g,install) is True,'FIXED_HOST_PAIR_PUBLICATION')
         return self.files.lease_custody(b,g,install)
     def quiesce_guarded_producers(self,g,b):return self.ops.quiesce_guarded_producers(g,b)
@@ -320,6 +326,11 @@ class FixedHost:
     def verify_worker_startup_exclusion(self,b):
         self.same(b);s=self.session.read();switch=self.ops.switch
         if s is None or s.get('binding')!=b or s.get('phase')!='pending':
+            if b['plan'].get('schemaVersion')==2:
+                base=b['plan']['baseline']
+                return (self.files.verify_publication(b,self.g,False) is True
+                        and self.m['runtime']['incumbent_lease'](base['consolePid'],base['leaseRootIdentity']) is True
+                        and self.m['runtime']['unit_baseline'](fixed_show)=={k:base[k] for k in ('consolePid','workerState','watchdogState')})
             actual=self.m['runtime']['verify_plan'](b['plan'],switch.console,switch.browsing,b['pair'],fixed_show,os.path.lexists)
             return actual==b['plan']
         need(s['direction']=='forward' and s['intent']=='start_worker' and s['decision'] is None,'FIXED_HOST_WORKER_START_INTENT')

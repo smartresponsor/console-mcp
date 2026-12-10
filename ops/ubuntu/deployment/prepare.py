@@ -132,7 +132,7 @@ def load_guarded_intent():
     return raw,i
 
 
-def verify_guarded_inputs(reg,source,deploy,intent_raw,*,deployment_lock=None):
+def verify_guarded_inputs(reg,source,deploy,intent_raw,*,deployment_lock=None,prepared=False):
     current,i=load_guarded_intent()
     if current!=intent_raw:raise RuntimeError('GUARDED_PREPARE_INTENT_DRIFT')
     g=i['checkpoint'].rsplit('-',1)[-1]
@@ -144,7 +144,8 @@ def verify_guarded_inputs(reg,source,deploy,intent_raw,*,deployment_lock=None):
     deploy['preservation_admission'](tree)
     result=guarded_contract(reg,i,plan,approval,manifest,(tree/'release.json').read_bytes(),source)
     if result['guardedRollback']['schemaVersion']==2:
-        successor_evidence(result,source,deployment_lock)
+        if prepared:verify_prepared_successor(result,source,deploy,deployment_lock)
+        else:successor_evidence(result,source,deployment_lock)
     # All observations are fresh and independently obtained. Root namespace
     # admission and no-replay are intentionally NOT inferred here.
     m=result['maintenanceBootstrap'];w=runpy.run_path(str(source/'browsing-pair-independent-witness.py'),run_name='guarded_prepare_witness')
@@ -198,16 +199,79 @@ def successor_evidence(reg,source,lock):
         raise RuntimeError('SUCCESSOR_PREPARE_WITNESS_DRIFT')
     return rr,jr,witness,hold
 
-def capture_successor_checkpoint(generation,pid,*,destination,reg,source,lock):
+def observe_retained(reg,source,deploy,gates,prior_raw):
+    runtime=runpy.run_path(str(source/'browsing-pair-runtime.py'))
+    publication=runpy.run_path(str(source/'browsing-pair-publication.py'))
+    live=runpy.run_path(str(source/'browsing-pair-live-witness.py'))
+    pid=reg['oldPid'];identity=live['proc_identity'](pid)
+    root=runtime['LEASE']
+    metadata=runtime['lease_metadata'](root.lstat())
+    fd=os.open('/',os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        originals=publication['snapshot'](fd,0)
+        pair=reg['browsingPair']
+        result=runtime['retained_plan'](deploy['release'](reg,'candidate'),
+            B/'browsing-releases'/pair['consoleSHA']/pair['browsingSHA'],pair,gates['show'],
+            reg['guardedRollback'],guarded_json(prior_raw)['binding']['plan'],
+            publication['inventory'](originals),metadata)
+        if (result['baseline']['consolePid']!=pid or runtime['incumbent_lease'](pid,metadata) is not True
+                or live['proc_identity'](pid)!=identity or publication['snapshot'](fd,0)!=originals
+                or gates['show']('console-mcp.service','MainPID')!=str(pid)):
+            raise RuntimeError('PAIR_RETAINED_OBSERVATION_DRIFT')
+        return result,publication['retained_record'](originals,result)
+    finally:os.close(fd)
+
+
+def verify_prepared_successor(reg,source,deploy,lock):
+    if lock is None:raise RuntimeError('SUCCESSOR_VALIDATE_LOCK_REQUIRED')
+    m=runpy.run_path(str(source/'browsing-pair-root-session.py'))
+    session=m['RootSession'](lock,reg,deploy)
+    try:
+        prior,hold=session.successor_checkpoint()
+        if session.read_member('transaction.json')!=prior:
+            raise RuntimeError('SUCCESSOR_VALIDATE_PREDECESSOR_DRIFT')
+        i=runpy.run_path(str(source/'browsing-pair-ingress-publication.py'))
+        p=runpy.run_path(str(source/'browsing-pair-publication.py'))
+        r=runpy.run_path(str(source/'browsing-pair-replay-publication.py'))
+        fd=i['open_production_parent']()
+        try:
+            if p['read_member'](fd,r['NAME'],0)!=hold or p['read_member'](fd,r['RESUME_NAME'],0) is not None:
+                raise RuntimeError('SUCCESSOR_VALIDATE_DENY_ONLY_REQUIRED')
+        finally:os.close(fd)
+        plan=reg['browsingRuntimePlan']
+        gates=runpy.run_path(str(source/'gates.py'),run_name='successor_validate_gates')
+        if plan['schemaVersion']==2:
+            actual,raw=observe_retained(reg,source,deploy,gates,prior)
+            if actual!=plan or raw!=(B/'checkpoints'/reg['checkpoint']/'retained-pair-files.json').read_bytes():
+                raise RuntimeError('PAIR_RETAINED_CHECKPOINT_DRIFT')
+        elif deploy['pair_runtime_plan'](deploy['release'](reg,'candidate'),reg['browsingPair'],gates['show'])!=plan:
+            raise RuntimeError('PAIR_RUNTIME_PLAN_DRIFT')
+        if session.successor_checkpoint()!=(prior,hold):
+            raise RuntimeError('SUCCESSOR_VALIDATE_ARCHIVE_DRIFT')
+    finally:session.close()
+
+
+def capture_successor_checkpoint(generation,pid,*,destination,reg,source,lock,deploy,gates):
     rr,jr,witness,hold=successor_evidence(reg,source,lock)
     dest=checkpoint(generation,pid,destination=destination)
     archive=dest/'deployment-controller'
     if (archive/'registry.json').read_bytes()!=rr or (archive/'transaction.json').read_bytes()!=jr:
         raise RuntimeError('SUCCESSOR_CHECKPOINT_PREDECESSOR_DRIFT')
     raw=(json.dumps(witness,sort_keys=True,separators=(',',':'),allow_nan=False)+'\n').encode()
-    for name,data in (('successor-predecessor-witness.json',raw),('successor-predecessor-hold',hold)):
+    records=[('successor-predecessor-witness.json',raw),('successor-predecessor-hold',hold)]
+    if reg['browsingRuntimePlan']['schemaVersion']==2:
+        plan,original=observe_retained(reg,source,deploy,gates,jr)
+        if plan!=reg['browsingRuntimePlan']:raise RuntimeError('PAIR_RETAINED_PLAN_DRIFT')
+        retained=dest/'dropins'/'91-paired-runtime.conf'
+        if digest(retained)!=plan['baseline']['retainedFiles'][str(SYSTEM/'console-mcp.service.d'/'91-paired-runtime.conf')]:
+            raise RuntimeError('PAIR_RETAINED_CHECKPOINT_CONSOLE_DRIFT')
+        retained.unlink()
+        records.append(('retained-pair-files.json',original))
+    for name,data in records:
         with os.fdopen(os.open(dest/name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600),'wb') as f:
             f.write(data);f.flush();os.fsync(f.fileno())
+    if reg['browsingRuntimePlan']['schemaVersion']==2 and observe_retained(reg,source,deploy,gates,jr)!=(plan,original):
+        raise RuntimeError('PAIR_RETAINED_CAPTURE_DRIFT')
     if successor_evidence(reg,source,lock)!=(rr,jr,witness,hold):
         raise RuntimeError('SUCCESSOR_CHECKPOINT_CAPTURE_DRIFT')
     return dest
@@ -405,7 +469,8 @@ def prepare(sha, source, deploy, gates, *, deployment_lock=None):
     if not isinstance(proof, dict) or proof.get('ok') is not True:
         detail = native_proof_diagnostic(proof, target)
         raise RuntimeError('NATIVE_PROOF_DENIED:' + json.dumps(detail, sort_keys=True, separators=(',', ':')))
-    runtime_plan = deploy['pair_runtime_plan'](candidate,pair,gates['show']) if pair is not None else None
+    retained = guarded is not None and guarded[1].get('guardedRollback',{}).get('schemaVersion')==2 and os.path.lexists('/run/console-mcp-browser-leases')
+    runtime_plan = deploy['pair_runtime_plan'](candidate,pair,gates['show']) if pair is not None and not retained else None
     if runtime_plan is not None and runtime_plan['baseline']['consolePid'] != pid:
         raise RuntimeError('PAIR_RUNTIME_PID_DRIFT')
     generation = guarded[1]['checkpoint'] if guarded is not None else time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + '-' + uuid.uuid4().hex
@@ -420,6 +485,9 @@ def prepare(sha, source, deploy, gates, *, deployment_lock=None):
         reg['browsingPair']=pair
         reg['browsingRuntimePlan']=runtime_plan
         reg,rollback_runtime=verify_guarded_inputs(reg,source,deploy,guarded[0],deployment_lock=deployment_lock)
+        if retained:
+            _,prior,_,_=successor_evidence(reg,source,deployment_lock)
+            reg['browsingRuntimePlan'],_=observe_retained(reg,source,deploy,gates,prior)
     if pair is None:
         saved_checkpoint=checkpoint(generation,pid)
     else:
@@ -428,7 +496,7 @@ def prepare(sha, source, deploy, gates, *, deployment_lock=None):
                     processIdentity=gates['process_identity'](pid),guardedIntentSha256=hashlib.sha256(guarded[0]).hexdigest())
         if reg['guardedRollback']['schemaVersion']==2:
             from functools import partial
-            capture=partial(capture_successor_checkpoint,reg=reg,source=source,lock=deployment_lock)
+            capture=partial(capture_successor_checkpoint,reg=reg,source=source,lock=deployment_lock,deploy=deploy,gates=gates)
             saved_checkpoint,pin,reused=publish_guarded_checkpoint(generation,pid,checkpoint_module,origin,capture=capture)
         else:
             saved_checkpoint,pin,reused=publish_guarded_checkpoint(generation,pid,checkpoint_module,origin)
@@ -440,8 +508,13 @@ def prepare(sha, source, deploy, gates, *, deployment_lock=None):
             service=runpy.run_path(str(source/'browsing-pair-host-service.py'),run_name='prepare_retirement_service')
             if fence['require_retired'](service['empty']) is not True:
                 raise RuntimeError('PREPARE_CHECKPOINT_REVIEW_REQUIRED')
-        checkpoint_module['verify_console_config'](saved_checkpoint,generation,reg['checkpointManifestSha256'],SYSTEM/'console-mcp.service',SYSTEM/'console-mcp.service.d',Path('/etc/console-mcp/console-mcp.env'))
+        checkpoint_module['verify_console_config'](saved_checkpoint,generation,reg['checkpointManifestSha256'],SYSTEM/'console-mcp.service',SYSTEM/'console-mcp.service.d',Path('/etc/console-mcp/console-mcp.env'),retained_plan=reg['browsingRuntimePlan'] if reg['browsingRuntimePlan']['schemaVersion']==2 else None)
         checked,selected=verify_guarded_inputs(reg,source,deploy,guarded[0],deployment_lock=deployment_lock)
+        if retained:
+            _,prior,_,_=successor_evidence(reg,source, deployment_lock)
+            actual,raw=observe_retained(reg,source,deploy,gates,prior)
+            if actual!=reg['browsingRuntimePlan'] or raw!=(saved_checkpoint/'retained-pair-files.json').read_bytes():
+                raise RuntimeError('PAIR_RETAINED_PREPARE_POST_DRIFT')
         if checked!=reg or selected!=rollback_runtime:raise RuntimeError('GUARDED_PREPARE_BINDING_DRIFT')
     for name in OPERATORS:
         deploy['atomic'](B / name, (source / name).read_bytes(), 0o644)
@@ -513,7 +586,7 @@ def retire_validation_check(unit, deploy, fence, service):
             raise RuntimeError('SANDBOX_RETIREMENT_REVIEW_REQUIRED') from error
 
 
-def validate(sha, deploy, gates, *, admission):
+def validate(sha, deploy, gates, *, admission, deployment_lock=None):
     admission.assert_empty()
     check_pending()
     reg = load(B / 'registry.json')
@@ -527,13 +600,13 @@ def validate(sha, deploy, gates, *, admission):
     incumbent=attest_incumbent(reg,deploy,gates)
     if pair is not None:
         checkpoint_module=runpy.run_path(str(B/'browsing-pair-checkpoint.py'),run_name='pair_checkpoint')
-        checkpoint_module['verify_console_config'](B/'checkpoints'/reg['checkpoint'],reg['checkpoint'],reg['checkpointManifestSha256'],SYSTEM/'console-mcp.service',SYSTEM/'console-mcp.service.d',Path('/etc/console-mcp/console-mcp.env'))
-    if pair is not None and deploy['pair_runtime_plan'](deploy['release'](reg,'candidate'),pair,gates['show'])!=reg.get('browsingRuntimePlan'):
+        checkpoint_module['verify_console_config'](B/'checkpoints'/reg['checkpoint'],reg['checkpoint'],reg['checkpointManifestSha256'],SYSTEM/'console-mcp.service',SYSTEM/'console-mcp.service.d',Path('/etc/console-mcp/console-mcp.env'),retained_plan=reg['browsingRuntimePlan'] if reg['browsingRuntimePlan']['schemaVersion']==2 else None)
+    if pair is not None and reg['guardedRollback']['schemaVersion']!=2 and deploy['pair_runtime_plan'](deploy['release'](reg,'candidate'),pair,gates['show'])!=reg.get('browsingRuntimePlan'):
         raise RuntimeError('PAIR_RUNTIME_PLAN_DRIFT')
     guarded=load_guarded_intent() if pair is not None else None
     selected_rollback=None
     if guarded is not None:
-        checked,selected_rollback=verify_guarded_inputs(reg,B,deploy,guarded[0])
+        checked,selected_rollback=verify_guarded_inputs(reg,B,deploy,guarded[0],deployment_lock=deployment_lock,prepared=True)
         if checked!=reg:raise RuntimeError('GUARDED_VALIDATE_BINDING_DRIFT')
     else:gates['queue']()
     gates['verify_browser_snapshot'](reg)
@@ -578,10 +651,10 @@ def validate(sha, deploy, gates, *, admission):
         finally:
             retire_validation_check(unit,deploy,fence,service)
     deploy['check_pair_generation'](deploy['release'](reg,'candidate'),reg)
-    if pair is not None and deploy['pair_runtime_plan'](deploy['release'](reg,'candidate'),pair,gates['show'])!=reg.get('browsingRuntimePlan'):
+    if pair is not None and reg['guardedRollback']['schemaVersion']!=2 and deploy['pair_runtime_plan'](deploy['release'](reg,'candidate'),pair,gates['show'])!=reg.get('browsingRuntimePlan'):
         raise RuntimeError('PAIR_RUNTIME_PLAN_DRIFT')
     if guarded is not None:
-        checked,selected=verify_guarded_inputs(reg,B,deploy,guarded[0])
+        checked,selected=verify_guarded_inputs(reg,B,deploy,guarded[0],deployment_lock=deployment_lock,prepared=True)
         if checked!=reg or selected!=selected_rollback:raise RuntimeError('GUARDED_VALIDATE_POST_DRIFT')
     if attest_incumbent(reg,deploy,gates)!=incumbent:
         raise RuntimeError('VALIDATE_INCUMBENT_POST_DRIFT')
@@ -595,7 +668,7 @@ def validate(sha, deploy, gates, *, admission):
     print(json.dumps(dict(validated=True, sourceSHA=sha, productionRestarted=False)))
 
 
-def validate_with_admission(sha,deploy,gates):
+def validate_with_admission(sha,deploy,gates,*,deployment_lock=None):
     """Existing administrative lock must already be held by main.
     Hold the exact shared/exclusive boundary from before validation's queue
     witness through durable proof publication; never create/repair the fence.
@@ -633,7 +706,7 @@ def validate_with_admission(sha,deploy,gates):
                 raise RuntimeError('VALIDATION_ADMISSION_REGISTRY_DRIFT')
             # validate checks every installed operator pin, candidate and
             # rollback, existing queue/guarded-intent and browser gates.
-            validate(sha,deploy,gates,admission=fence)
+            validate(sha,deploy,gates,admission=fence,**({} if deployment_lock is None else {'deployment_lock':deployment_lock}))
     finally:
         sys.modules.pop(module.__name__,None)
 
@@ -665,7 +738,7 @@ def main():
         if args.action == 'prepare':
             prepare(args.sha, source, deploy, gates, deployment_lock=lock)
         else:
-            validate_with_admission(args.sha, deploy, gates)
+            validate_with_admission(args.sha, deploy, gates,deployment_lock=lock)
 
 
 if __name__ == '__main__':

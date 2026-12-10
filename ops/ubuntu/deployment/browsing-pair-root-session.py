@@ -157,6 +157,12 @@ class RootSession:
         finally:os.close(fd)
         bridge=load_operator('browsing-pair-guarded-rollback.py',h)
         need(bridge['successor_binding'](self.reg,rr,jr,prior['validate'],witness)==b,'ROOT_SESSION_SUCCESSOR_BINDING')
+        plan=self.reg.get('browsingRuntimePlan') or {}
+        if plan.get('schemaVersion')==2:
+            runtime=load_operator('browsing-pair-runtime.py',h)
+            publication=load_operator('browsing-pair-publication.py',h)
+            baseline=runtime['validate_retained'](plan,b,publication['FILES'])
+            runtime['verify_predecessor_inventory'](decode(jr)['binding']['plan'],baseline['retainedFiles'])
         replay=load_operator('browsing-pair-replay-publication.py',h)
         need(hold==replay['expected'](predecessor['checkpoint'].rsplit('-',1)[-1],decode(jr))
              and digest(hold)==predecessor['replayHoldSha256'],'ROOT_SESSION_SUCCESSOR_HOLD')

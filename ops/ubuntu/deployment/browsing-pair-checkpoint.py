@@ -117,14 +117,22 @@ def verify(root,generation,pin,uid=0):
         need(file_bytes(fd,MANIFEST,uid,MAX_BYTES)==raw,'PAIR_CHECKPOINT_MANIFEST_DRIFT')
         return True
     finally:os.close(fd)
-def verify_console_config(root,generation,pin,unit,dropins,environment,uid=0,require_original_override=True):
+def verify_console_config(root,generation,pin,unit,dropins,environment,uid=0,require_original_override=True,retained_plan=None):
     # Only the existing versioned drop-in may differ after a forward switch.
     # Do not restore arbitrary system configuration or overwrite external changes.
     verify(root,generation,pin,uid)
     expected={p.name for p in (root/'dropins').glob('*.conf')}
     current={p.name for p in dropins.glob('*.conf')}
     # The paired runtime publication has its own exact six-file contract.
-    need(not require_original_override or '91-paired-runtime.conf' not in current,'PAIR_CHECKPOINT_PAIRED_DROPIN_REMAINS')
+    if retained_plan is not None:
+        import runpy
+        publication=runpy.run_path(str(Path(__file__).with_name('browsing-pair-publication.py')))
+        publication['retained_original']((root/'retained-pair-files.json').read_bytes(),retained_plan)
+        if require_original_override:
+            anchor=os.open('/',os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+            try:publication['verify_retained'](publication['snapshot'](anchor,uid),retained_plan['baseline']['retainedFiles'])
+            finally:os.close(anchor)
+    else:need(not require_original_override or '91-paired-runtime.conf' not in current,'PAIR_CHECKPOINT_PAIRED_DROPIN_REMAINS')
     current.discard('91-paired-runtime.conf')
     need(current==expected,'PAIR_CHECKPOINT_DROPIN_SET_DRIFT')
     need(live_bytes(unit,uid)==(root/'console-mcp.service').read_bytes() and live_bytes(environment,uid)==(root/'environment').read_bytes(),'PAIR_CHECKPOINT_CONFIG_DRIFT')

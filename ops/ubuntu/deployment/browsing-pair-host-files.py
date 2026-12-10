@@ -2,7 +2,8 @@
 No separate transaction, CLI, process or network controls. Requires existing lock.
 The host must independently establish exclusion and recovery identity.
 """
-import copy,hashlib,json,os,re,runpy,stat,subprocess,pwd,grp
+from contextlib import contextmanager
+import copy,fcntl,hashlib,json,os,re,runpy,stat,subprocess,pwd,grp
 from pathlib import Path
 BASE=Path('/opt/console-mcp-deploy')
 SYSTEM=Path('/etc/systemd/system')
@@ -32,6 +33,17 @@ class FileLifecycle:
         self.checkpoint=BASE/'checkpoints'/binding['checkpoint']
         self.rendered=self.m['runtime']['render'](self.console,self.browsing,self.b['pair'])
         self.m['publication']['check_plan'](self.rendered,self.b['plan'],self.g)
+        self.retained=self.b['plan'].get('schemaVersion')==2
+    def originals(self,b):
+        need(self.retained and self.checkpoint_verify(b) is True,'HOST_RETAINED_CHECKPOINT')
+        p=self.checkpoint/'retained-pair-files.json'
+        result=self.m['publication']['retained_original'](p.read_bytes(),b['plan'])
+        need(self.checkpoint_verify(b) is True,'HOST_RETAINED_CHECKPOINT_DRIFT')
+        return result
+    def publication_preflight(self,fd,b,g):
+        p=self.m['publication']
+        if self.retained:return p['retained_preflight'](fd,self.rendered,self.originals(b),g,0)
+        return p['preflight'](fd,self.rendered,g,0)
     def same(self,b,g):
         need(b==self.b and g==self.g,'HOST_FILES_BINDING')
     def state(self,b,g,intents):
@@ -45,7 +57,7 @@ class FileLifecycle:
         return self.m['checkpoint']['verify'](self.checkpoint,b['checkpoint'],b['checkpointManifestSha256'])
     def checkpoint_config(self,b,original):
         self.same(b,self.g)
-        return self.m['checkpoint']['verify_console_config'](self.checkpoint,b['checkpoint'],b['checkpointManifestSha256'],SYSTEM/'console-mcp.service',SYSTEM/'console-mcp.service.d',Path('/etc/console-mcp/console-mcp.env'),require_original_override=original)
+        return self.m['checkpoint']['verify_console_config'](self.checkpoint,b['checkpoint'],b['checkpointManifestSha256'],SYSTEM/'console-mcp.service',SYSTEM/'console-mcp.service.d',Path('/etc/console-mcp/console-mcp.env'),require_original_override=original,**({'retained_plan':b['plan']} if self.retained else {}))
     def marker_verify(self,b,g):
         self.same(b,g);m=self.m['ingress'];fd=m['open_production_parent']()
         try:return m['read'](fd,0)==g
@@ -80,16 +92,22 @@ class FileLifecycle:
         need(state['decision'] is None and self.host.assert_excluded(g,b) is True and self.checkpoint_verify(b) is True and self.journal()==state,'HOST_FILES_PUBLICATION_EXCLUSION')
         fd=os.open('/',D)
         try:
-            r=self.m['publication']['reconcile'](fd,self.rendered,b['plan'],g,0,install)
+            if self.retained:
+                r=self.m['publication']['reconcile_retained'](fd,self.rendered,self.originals(b),b['plan'],g,0,install)
+            else:r=self.m['publication']['reconcile'](fd,self.rendered,b['plan'],g,0,install)
             need(r['status']==('PAIR_PUBLICATION_INSTALLED' if install else 'PAIR_PUBLICATION_RESTORED'),'HOST_FILES_PUBLICATION_RESULT')
-            need(self.m['publication']['verify_all'](fd,self.rendered,0,install) is True,'HOST_FILES_PUBLICATION_DRIFT')
+            need(self.verify_publication(b,g,install) is True,'HOST_FILES_PUBLICATION_DRIFT')
         finally:os.close(fd)
         need(self.host.assert_excluded(g,b) is True and self.journal()==state and self.checkpoint_verify(b) is True,'HOST_FILES_PUBLICATION_POST')
         return True
     def verify_publication(self,b,g,installed):
         self.same(b,g);need(type(installed) is bool,'HOST_FILES_DIRECTION')
         fd=os.open('/',D)
-        try:return self.m['publication']['verify_all'](fd,self.rendered,0,installed)
+        try:
+            p=self.m['publication']
+            if self.retained and not installed:
+                return p['verify_retained'](p['snapshot'](fd,0),b['plan']['baseline']['retainedFiles'])
+            return p['verify_all'](fd,self.rendered,0,installed)
         finally:os.close(fd)
     def lease_member(self,fd,name):
         need(name==LEASE_NAME or name==LEASE_NAME+'.retired-'+self.g,'HOST_LEASE_SCOPE')
@@ -109,6 +127,22 @@ class FileLifecycle:
             need(stat.S_ISDIR(p.st_mode) and s.st_uid==self.host.session.uid and not s.st_mode&0o022 and (s.st_dev,s.st_ino)==(p.st_dev,p.st_ino),'HOST_LEASE_PARENT')
             return fd
         except BaseException:os.close(fd);raise
+    @contextmanager
+    def retained_lease_exclusion(self,b,g):
+        self.same(b,g)
+        if not self.retained:
+            yield
+            return
+        identity=b['plan']['baseline']['leaseRootIdentity']
+        fd=self.lease_parent()
+        try:
+            need(self.lease_member(fd,LEASE_NAME)==identity and self.lease_member(fd,LEASE_NAME+'.retired-'+g) is None,'HOST_RETAINED_LEASE_ROOT')
+            with _Directory(os.open(LEASE_NAME,D,dir_fd=fd)) as q:
+                need(self.m['runtime']['lease_metadata'](os.fstat(q))==identity,'HOST_RETAINED_LEASE_INODE')
+                with retained_lock_inventory(q):
+                    yield
+                    need(self.lease_member(fd,LEASE_NAME)==identity and self.lease_member(fd,LEASE_NAME+'.retired-'+g) is None,'HOST_RETAINED_LEASE_POST')
+        finally:os.close(fd)
     def lease_record(self,b,g,s,identity):
         return (json.dumps({'schemaVersion':1,'generation':g,'bindingSha256':s['bindingSha256'],'bootId':b['maintenanceBootstrap']['bootId'],'identity':identity},sort_keys=True,separators=(',',':'))+'\n').encode()
     def lease_create(self):
@@ -133,6 +167,13 @@ class FileLifecycle:
             old=session.read_member(name,optional=True)
             live=self.lease_member(fd,LEASE_NAME);archive=self.lease_member(fd,retired)
             need(not (live is not None and archive is not None),'HOST_LEASE_DUPLICATE')
+            if self.retained:
+                identity=b['plan']['baseline']['leaseRootIdentity']
+                need(live==identity and archive is None,'HOST_RETAINED_LEASE_ROOT')
+                expected=self.lease_record(b,g,state,identity)
+                if old is None:need(session.publish_lease_root(g,expected)==hashlib.sha256(expected).hexdigest(),'HOST_LEASE_PIN_PUBLICATION')
+                need(session.read_member(name)==expected and self.journal()==state and self.lease_member(fd,LEASE_NAME)==identity,'HOST_RETAINED_LEASE_POST')
+                return True
             if old is None:
                 need(archive is None,'HOST_LEASE_UNRECORDED_ARCHIVE')
                 if not install and live is None:return True
@@ -175,3 +216,32 @@ class FileLifecycle:
         return True
     # Deliberately no reopen method: reopening is multi-boundary and needs
     # a crash-safe durable exposure contract in the existing lifecycle.
+
+
+@contextmanager
+def retained_lock_inventory(q,uid=LEASE_UID):
+    """Never unlink or clear a lock/barrier; preserve the shared namespace."""
+    names=sorted(os.listdir(q));held={}
+    need(len(names)<=4096,'HOST_RETAINED_LEASE_MEMBER_LIMIT')
+    def verify():
+        need(sorted(os.listdir(q))==names,'HOST_RETAINED_LEASE_MEMBER_DRIFT')
+        for name,fd in held.items():
+            a=os.fstat(fd);b=os.stat(name,dir_fd=q,follow_symlinks=False)
+            need(stat.S_ISREG(a.st_mode) and a.st_uid==uid and a.st_nlink==1
+                 and stat.S_IMODE(a.st_mode)==0o600 and a.st_size==0
+                 and (a.st_dev,a.st_ino)==(b.st_dev,b.st_ino)
+                 and not any(x.startswith('system.posix_acl_') for x in os.listxattr(fd)),
+                 'HOST_RETAINED_LEASE_MEMBER')
+    try:
+        for name in names:
+            need(re.fullmatch(r'[a-f0-9]{64}\.(instance|target)\.lock',name),'HOST_RETAINED_LEASE_MEMBER_NAME')
+            fd=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=q)
+            held[name]=fd
+            need(stat.S_ISREG(os.fstat(fd).st_mode),'HOST_RETAINED_LEASE_MEMBER')
+            try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            except BlockingIOError as e:raise RuntimeError('HOST_RETAINED_LEASE_BUSY') from e
+        verify()
+        yield
+        verify()
+    finally:
+        for fd in held.values():os.close(fd)
