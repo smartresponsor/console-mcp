@@ -212,7 +212,7 @@ def observe_retained(reg,source,deploy,gates,prior_raw):
         pair=reg['browsingPair']
         result=runtime['retained_plan'](deploy['release'](reg,'candidate'),
             B/'browsing-releases'/pair['consoleSHA']/pair['browsingSHA'],pair,gates['show'],
-            reg['guardedRollback'],guarded_json(prior_raw)['binding']['plan'],
+            reg['guardedRollback'],guarded_json(prior_raw),
             publication['inventory'](originals),metadata)
         if (result['baseline']['consolePid']!=pid or runtime['incumbent_lease'](pid,metadata) is not True
                 or live['proc_identity'](pid)!=identity or publication['snapshot'](fd,0)!=originals
