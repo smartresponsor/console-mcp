@@ -28,8 +28,13 @@ class Retained(unittest.TestCase):
         t=tempfile.TemporaryDirectory()
         self.addCleanup(t.cleanup)
         self.root=Path(t.name)
+        # The shared temp parent can carry default ACLs on native Ubuntu.
+        # Normalize this fixture only; the production guard remains exact.
+        for name in os.listxattr(self.root):
+            if name.startswith('system.posix_acl_'):os.removexattr(self.root,name)
+        self.root.chmod(0o700)
         for name in ('opt','opt/console-mcp-deploy','etc','etc/systemd','etc/systemd/system'):
-            (self.root/name).mkdir(mode=0o700)
+            q=self.root/name;q.mkdir(mode=0o700);q.chmod(0o700)
         self.fd=os.open(self.root,os.O_RDONLY|os.O_DIRECTORY)
         self.addCleanup(os.close,self.fd)
         self.console=R['BASE']/'releases'/C
@@ -40,7 +45,7 @@ class Retained(unittest.TestCase):
         self.original[P['FILES'][-1]]=None
         for p,raw in self.original.items():
             if raw is not None:
-                q=self.path(p);q.parent.mkdir(exist_ok=True);q.write_bytes(raw);q.chmod(0o644)
+                q=self.path(p);q.parent.mkdir(exist_ok=True,mode=0o700);q.parent.chmod(0o700);q.write_bytes(raw);q.chmod(0o644)
         self.plan=self.build()
     def path(self,p):return self.root/str(p).lstrip('/')
     def show(self,u,key):
