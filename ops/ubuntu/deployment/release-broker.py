@@ -653,10 +653,11 @@ def deployment_binding(sha):
         binding['browsingPair']=pair
         plan=registry.get('browsingRuntimePlan')
         if (type(plan) is not dict or set(plan)!={'schemaVersion','pair','baseline','files','activationEligible'}
-                or type(plan['schemaVersion']) is not int or plan['schemaVersion']!=1 or plan['pair']!=pair
+                or type(plan['schemaVersion']) is not int or plan['schemaVersion'] not in (1,2) or plan['pair']!=pair
                 or plan['activationEligible'] is not False or type(plan['files']) is not dict or len(plan['files'])!=6
                 or any(not isinstance(k,str) or not k.startswith('/') or not isinstance(v,str) or re.fullmatch('[0-9a-f]{64}',v) is None for k,v in plan['files'].items())
-                or plan['baseline']!={'consolePid':registry['oldPid'],'workerState':'inactive','watchdogState':'inactive','leaseRootExisted':False}):
+                or (plan['schemaVersion']==1 and plan['baseline']!={'consolePid':registry['oldPid'],'workerState':'inactive','watchdogState':'inactive','leaseRootExisted':False})
+                or (plan['schemaVersion']==2 and registry.get('guardedRollback',{}).get('schemaVersion')!=2)):
             raise RuntimeError('RELEASE_PAIR_RUNTIME_PLAN_INVALID')
         binding['browsingRuntimePlan']=plan
     elif 'browsingRuntimePlan' in registry:
@@ -1181,10 +1182,23 @@ def _prepare_completion_observation(transaction):
     exec(compile(raw,str(BASE/name),'exec'),module)
     generation=binding['rollbackCheckpoint']
     pin=binding['pairedJournalBinding']['checkpointManifestSha256']
+    plan=binding['pairedJournalBinding'].get('plan',{})
+    config_args={'retained_plan':plan} if plan.get('schemaVersion')==2 else {}
     if module['verify_console_config'](BASE/'checkpoints'/generation,generation,pin,
             Path('/etc/systemd/system/console-mcp.service'),Path('/etc/systemd/system/console-mcp.service.d'),
-            Path('/etc/console-mcp/console-mcp.env')) is not True:
+            Path('/etc/console-mcp/console-mcp.env'),**config_args) is not True:
         raise RuntimeError('RELEASE_PREPARE_COMPLETION_CHECKPOINT')
+    if config_args:
+        lease_operator='browsing-pair-runtime.py'
+        member=BASE/lease_operator
+        content=stable_member(member)
+        if hashlib.sha256(content).hexdigest()!=binding['operatorHashes'].get(lease_operator):
+            raise RuntimeError('RELEASE_PREPARE_COMPLETION_LEASE_OPERATOR')
+        lease={'__name__':'broker_completion_lease','__file__':str(member)}
+        exec(compile(content,str(member),'exec'),lease)
+        if (lease['incumbent_lease'](binding['oldPid'],plan['baseline']['leaseRootIdentity']) is not True
+                or stable_member(member)!=content):
+            raise RuntimeError('RELEASE_PREPARE_COMPLETION_LEASE_DRIFT')
     retired=validation_retirement_witness()
     if retired!={'registrySha256':binding['registrySha256'],'unitsRetired':True} or premerge_production_snapshot()!=baseline or not transaction_generation_matches(transaction,sha):
         raise RuntimeError('RELEASE_PREPARE_COMPLETION_DRIFT')

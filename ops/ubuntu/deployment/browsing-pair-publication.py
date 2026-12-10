@@ -1,9 +1,11 @@
-"""Recoverable file publication for the first paired rollout.
+"""Recoverable file publication for paired rollout and exact retained baselines.
 
 No executable entrypoint, systemctl invocation or authorization. The caller
 must hold the existing deployment lock, establish quiescence independently,
 and record the install/restore intent in the existing durable journal.
 """
+import base64
+import json
 import ctypes
 import hashlib
 import os
@@ -162,3 +164,94 @@ def reconcile(anchor,rendered,plan,generation,uid,install):
     verify_all(anchor,rendered,uid,install)
     return {'status':'PAIR_PUBLICATION_INSTALLED' if install else 'PAIR_PUBLICATION_RESTORED',
             'changed':changed,'activationEligible':False}
+
+
+def snapshot(anchor,uid):
+    """Read the fixed six-member inventory without treating errors as absence."""
+    result={}
+    for p in FILES:
+        try:fd=open_parent(anchor,p,uid)
+        except RuntimeError as e:
+            if str(e)!='PAIR_PUBLICATION_PARENT_MISSING':raise
+            result[p]=None
+            continue
+        try:result[p]=read_member(fd,p.name,uid)
+        finally:os.close(fd)
+    return result
+
+def inventory(data):
+    require(type(data) is dict and set(data)==set(FILES),'PAIR_BASELINE_FILE_SET')
+    return {str(p):None if data[p] is None else digest(data[p]) for p in FILES}
+
+def verify_retained(data,expected):
+    require(inventory(data)==expected,'PAIR_RETAINED_BASELINE_DRIFT')
+    return True
+
+def retained_preflight(anchor,rendered,original,generation,uid):
+    live=snapshot(anchor,uid)
+    for p in FILES:
+        require(live[p] in (original[p],rendered[p]),'PAIR_RETAINED_PUBLICATION_DRIFT')
+        try:fd=open_parent(anchor,p,uid)
+        except RuntimeError as e:
+            if str(e)=='PAIR_PUBLICATION_PARENT_MISSING':continue
+            raise
+        try:
+            try:s=os.stat(temporary_name(p.name,generation),dir_fd=fd,follow_symlinks=False)
+            except FileNotFoundError:continue
+            require(stat.S_ISREG(s.st_mode) and s.st_uid==uid and s.st_nlink==1 and stat.S_IMODE(s.st_mode) in (0o600,0o644),'PAIR_PUBLICATION_TEMP_UNTRUSTED')
+        finally:os.close(fd)
+    return True
+
+def retained_write(fd,name,source,target,generation,uid):
+    current=read_member(fd,name,uid)
+    require(current==source or current==target,'PAIR_RETAINED_PUBLICATION_DRIFT')
+    temp=temporary_name(name,generation)
+    cleanup_temp(fd,temp,uid)
+    if current==target:return False
+    if target is None:
+        return restore_one(fd,name,source,generation,uid)
+    if source is None:
+        return publish_one(fd,name,target,generation,uid)
+    # Only under the existing exclusive deploy lock and fenced runtime.
+    # Fsync exact bytes first, then replace a known predecessor atomically.
+    handle=os.open(temp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=fd)
+    with os.fdopen(handle,'wb') as out:
+        out.write(target);out.flush();os.fchmod(out.fileno(),0o644);os.fsync(out.fileno())
+    require(read_member(fd,name,uid)==source,'PAIR_RETAINED_PUBLICATION_DRIFT')
+    os.replace(temp,name,src_dir_fd=fd,dst_dir_fd=fd);os.fsync(fd)
+    require(read_member(fd,name,uid)==target,'PAIR_RETAINED_PUBLICATION_POST')
+    return True
+
+def reconcile_retained(anchor,rendered,original,plan,generation,uid,install):
+    check_plan(rendered,plan,generation)
+    require(type(install) is bool,'PAIR_PUBLICATION_DIRECTION')
+    verify_retained(original,plan['baseline']['retainedFiles'])
+    retained_preflight(anchor,rendered,original,generation,uid)
+    source,target=(original,rendered) if install else (rendered,original)
+    changed=[]
+    for p in FILES if install else reversed(FILES):
+        try:fd=open_parent(anchor,p,uid,create=target[p] is not None)
+        except RuntimeError as e:
+            if target[p] is None and str(e)=='PAIR_PUBLICATION_PARENT_MISSING':continue
+            raise
+        try:
+            if retained_write(fd,p.name,source[p],target[p],generation,uid):changed.append(str(p))
+        finally:os.close(fd)
+    verify_retained(snapshot(anchor,uid),inventory(target))
+    return {'status':'PAIR_PUBLICATION_INSTALLED' if install else 'PAIR_PUBLICATION_RESTORED',
+            'changed':changed,'activationEligible':False}
+
+
+def retained_record(original,plan):
+    verify_retained(original,plan['baseline']['retainedFiles'])
+    return (json.dumps({str(p):None if original[p] is None else
+        base64.b64encode(original[p]).decode('ascii') for p in FILES},
+        sort_keys=True,separators=(',',':'))+'\n').encode()
+
+def retained_original(raw,plan):
+    data=json.loads(raw)
+    require(type(data) is dict and set(data)=={str(p) for p in FILES},'PAIR_RETAINED_ARCHIVE_SCHEMA')
+    out={p:None if data[str(p)] is None else base64.b64decode(data[str(p)],validate=True) for p in FILES}
+    require(all(v is None or 0<len(v)<=65536 for v in out.values()) and retained_record(out,plan)==raw,
+            'PAIR_RETAINED_ARCHIVE_BYTES')
+    return out

@@ -69,6 +69,8 @@ class RuntimeSwitch:
         need(read_root(DROP)==self.override(tree),'SWITCH_OVERRIDE_SELECTED')
         need(self.show(UNIT,'NeedDaemonReload')=='no' and self.show(UNIT,'Job')=='','SWITCH_UNIT_UNSTABLE')
         need(self.m['bridge']['verify_loaded'](pin,tree,manifest,pid,LIVE,live['proc_identity'],live['module_hash']) is True,'SWITCH_LOADED_GUARDS')
+        if direction=='rollback' and self.b['plan'].get('schemaVersion')==2:
+            need(self.m['runtime']['incumbent_lease'](pid,self.b['plan']['baseline']['leaseRootIdentity']) is True,'SWITCH_ROLLBACK_LEASE_CONTINUITY')
         need(live['listener_pid'](3334)==pid and live['unit_pid'](self.show,UNIT)==pid and live['proc_identity'](pid)==before,'SWITCH_CONSOLE_IDENTITY')
         return pid
     def start_console(self,direction):

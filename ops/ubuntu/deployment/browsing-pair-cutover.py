@@ -47,6 +47,10 @@ def binding(reg):
     if maintenance is not None:result['maintenanceBootstrap']=maintenance
     bridge=BRIDGE['binding'](reg)
     if bridge is not None:result['guardedRollback']=bridge
+    if plan.get('schemaVersion')==2:
+        runtime=runpy.run_path(str(Path(__file__).with_name('browsing-pair-runtime.py')))
+        publication=runpy.run_path(str(Path(__file__).with_name('browsing-pair-publication.py')))
+        runtime['validate_retained'](plan,bridge,publication['FILES'])
     return result
 
 def pin(b):

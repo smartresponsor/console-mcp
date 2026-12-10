@@ -22,7 +22,7 @@ class GuardedOperations:
         self.same(b,g)
         self.files.m['publication']['check_plan'](self.files.rendered,b['plan'],g)
         fd=os.open('/',os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
-        try:self.files.m['publication']['preflight'](fd,self.files.rendered,g,0)
+        try:self.files.publication_preflight(fd,b,g)
         finally:os.close(fd)
         return True
     def quiesce_guarded_producers(self,g,b):
