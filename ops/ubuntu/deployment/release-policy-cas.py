@@ -437,8 +437,12 @@ def owner_transition(expected_generation,owner,action,lease_seconds,desired,atte
         owner,lease_seconds,desired,now=None,trusted_uid=0,binding_check=attest,lifecycle=action)
 
 
+LEGACY_PREPARE_GENERATION='6cc30230fde53d48bb33e67368a3c54b68ad7e8d39391c6db791a9b0f794b430'
+LEGACY_PREPARE_OWNER='safed-owner-m8-fde1a65c'
+
+
 def _release_owner_with_witness(path,broker_lock,controller_lock,expected_generation,owner,
-                                expected_witness_sha256,witness,*,trusted_uid,now=None,legacy_transaction_id=None,terminal_transaction_id=None,abandon_prepare=False):
+                                expected_witness_sha256,witness,*,trusted_uid,now=None,legacy_transaction_id=None,terminal_transaction_id=None,abandon_prepare=False,legacy_prepare_migration=False):
     """Hold controller exclusion from witness collection through policy CAS.
     The CAS acquires broker.lock first; never reverse this lock order.
     """
@@ -451,6 +455,10 @@ def _release_owner_with_witness(path,broker_lock,controller_lock,expected_genera
     if terminal_transaction_id is not None and (legacy_transaction_id is not None or not isinstance(terminal_transaction_id,str)
             or not re.fullmatch('[a-f0-9]{32}',terminal_transaction_id)):
         raise ValueError('RELEASE_POLICY_TERMINAL_TRANSACTION_INVALID')
+    if legacy_prepare_migration and (not abandon_prepare
+            or expected_generation!=LEGACY_PREPARE_GENERATION
+            or owner!=LEGACY_PREPARE_OWNER):
+        raise PolicyConflict('RELEASE_POLICY_LEGACY_PREPARE_SCOPE')
     if abandon_prepare and (legacy_transaction_id is not None or terminal_transaction_id is not None):
         raise ValueError('RELEASE_POLICY_ABANDON_SCOPE')
     snapshot=_inspect(path,trusted_uid)
@@ -504,12 +512,15 @@ def _release_owner_with_witness(path,broker_lock,controller_lock,expected_genera
                     or record.get('activationAdmissionSha256')!=snapshot['policy'].get('activationAdmissionSha256')
                     or record.get('activationEligible') is not False or record.get('automaticRetryAllowed') is not False):
                 raise RuntimeError('RELEASE_POLICY_TERMINAL_WITNESS_INVALID')
-            if abandon_prepare and (record.get('kind')!='prepare-only-owner-abandonment'
+            if abandon_prepare and (record.get('kind')!=('legacy-prepare-only-owner-migration' if legacy_prepare_migration else 'prepare-only-owner-abandonment')
                     or record.get('sha')!=snapshot['policy'].get('authorizedSha')
                     or record.get('activationEligible') is not False or record.get('automaticRetryAllowed') is not False
                     or not isinstance(record.get('attempts'),dict) or not record['attempts']
                     or any(not re.fullmatch('[a-f0-9]{64}',str(record.get(key))) for key in
-                           ('historyApprovalFileSha256','acquisitionWitnessSha256','receiptInventorySha256'))):
+                           ('historyApprovalFileSha256','receiptInventorySha256',
+                            'missingAcquisitionCommitment' if legacy_prepare_migration else 'acquisitionWitnessSha256'))
+                    or (legacy_prepare_migration and (record.get('historicalWitnessRecovered') is not False
+                            or 'acquisitionWitnessSha256' in record))):
                 raise RuntimeError('RELEASE_POLICY_ABANDON_WITNESS_INVALID')
             pin=generation(json.dumps(record,sort_keys=True,separators=(',',':'),allow_nan=False).encode())
             if pin!=expected_witness_sha256:
@@ -535,13 +546,13 @@ def release_owner_with_witness(expected_generation,owner,expected_witness_sha256
 
 
 def _acquire_owner_with_witness(path,broker_lock,controller_lock,expected_generation,owner,
-                                lease_seconds,desired,expected_witness_sha256,witness,*,trusted_uid,now=None,terminal=False,after_abandonment=False):
+                                lease_seconds,desired,expected_witness_sha256,witness,*,trusted_uid,now=None,terminal=False,after_abandonment=False,after_legacy_migration=False):
     """Only an explicit released generation may acquire prepare-only authority."""
     if (not isinstance(expected_witness_sha256,str) or not re.fullmatch('[a-f0-9]{64}',expected_witness_sha256)
             or not callable(witness) or controller_lock.parent!=path.parent
             or controller_lock.name in (path.name,broker_lock.name)):
         raise ValueError('RELEASE_POLICY_ACQUIRE_WITNESS_INVALID')
-    if after_abandonment and not terminal:raise ValueError('RELEASE_POLICY_ABANDON_ACQUIRE_LOCK_REQUIRED')
+    if (after_abandonment and not terminal) or (after_legacy_migration and not after_abandonment):raise ValueError('RELEASE_POLICY_ABANDON_ACQUIRE_LOCK_REQUIRED')
     snapshot=_inspect(path,trusted_uid)
     old=snapshot['policy'];marker=old.get('ownerLifecycle')
     if (snapshot['generation']!=expected_generation or type(marker) is not dict
@@ -562,7 +573,7 @@ def _acquire_owner_with_witness(path,broker_lock,controller_lock,expected_genera
                 with os.fdopen(os.dup(fd),'rb') as held:
                     record=witness(expected_generation,owner,held)
             else:record=witness(expected_generation,owner)
-            if terminal and (type(record) is not dict or record.get('kind')!=('abandoned-successor-prepare-only' if after_abandonment else 'terminal-successor-prepare-only') or record.get('automaticRetryAllowed') is not False):
+            if terminal and (type(record) is not dict or record.get('kind')!=('migrated-legacy-successor-prepare-only' if after_legacy_migration else 'abandoned-successor-prepare-only' if after_abandonment else 'terminal-successor-prepare-only') or record.get('automaticRetryAllowed') is not False):
                 raise RuntimeError('RELEASE_POLICY_TERMINAL_ACQUIRE_WITNESS_INVALID')
             if (type(record) is not dict or record.get('schemaVersion')!=1 or record.get('owner')!=owner
                     or record.get('policyGeneration')!=expected_generation or record.get('releasedMarker')!=marker

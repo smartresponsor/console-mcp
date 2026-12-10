@@ -430,10 +430,11 @@ class ProvisionOperatorCustody(unittest.TestCase):
         releases=[n for n in ast.walk(main) if isinstance(n,ast.Call)
                   and isinstance(n.func,ast.Attribute) and n.func.attr=='_release_owner_with_witness']
         routes={'legacy_transaction_id':'witnessed_archive', 'terminal_transaction_id':'witnessed_archive',
-                'abandon_prepare':'attest_abandonment'}
+                'abandon_prepare':'attest_abandonment', 'legacy_prepare_migration':'migration_archive'}
         self.assertEqual(len(releases),len(routes))
         for route,name in routes.items():
-            release,=[n for n in releases if any(k.arg==route for k in n.keywords)]
+            release,=[n for n in releases if any(k.arg==route for k in n.keywords)
+                      and (route!='abandon_prepare' or all(k.arg!='legacy_prepare_migration' for k in n.keywords))]
             self.assertTrue(any(isinstance(x,ast.Name) and x.id==name for x in release.args))
         callbacks=[n for n in ast.walk(main) if isinstance(n,ast.FunctionDef) and n.name in routes.values()]
         self.assertEqual(len(callbacks),len(routes))
