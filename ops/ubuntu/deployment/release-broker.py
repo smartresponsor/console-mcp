@@ -936,6 +936,60 @@ def terminal_receipt_inventory():
             if item['state'] not in allowed:unresolved.append(key)
     return {'pins':inventory,'unresolved':unresolved}
 
+def abandoned_prepare_inventory(config, owner):
+    """Read-only evidence for exactly the expired acquired prepare generation."""
+    lease=config.get('authorizationLease')
+    marker=config.get('ownerLifecycle')
+    sha=config.get('authorizedSha')
+    source=config.get('sourcePath')
+    if (set(config)!={'schemaVersion','authorizedSha','sourcePath','enabledOperations',
+                      'authorizationLease','ownerLifecycle'}
+            or config.get('enabledOperations')!=['prepare']
+            or type(marker) is not dict or marker.get('state')!='held' or marker.get('action')!='acquire'
+            or marker.get('owner')!=owner or type(lease) is not dict or lease.get('owner')!=owner
+            or type(lease.get('expiresAt')) not in (int,float) or not math.isfinite(lease['expiresAt'])
+            or lease['expiresAt']>time.time() or not SHA.fullmatch(str(sha))
+            or not isinstance(source,str) or not re.fullmatch('[a-f0-9]{64}',config.generation)):
+        raise RuntimeError('RELEASE_ABANDON_PREPARE_SCOPE')
+    authority=dict(owner=owner,sourcePathSha256=hashlib.sha256(source.encode()).hexdigest(),
+                   sha=sha,operation='prepare',policyGeneration=config.generation,expiresAt=lease['expiresAt'])
+    identity={k:authority[k] for k in ('owner','sourcePathSha256','sha')}
+    inventory=terminal_receipt_inventory()
+    attempts={}
+    for key, expected in inventory['pins'].items():
+        folder, name=key.split('/')
+        raw=stable_member((RUNS if folder=='runs' else TRANSACTIONS)/name,limit=1024*1024)
+        if hashlib.sha256(raw).hexdigest()!=expected:
+            raise RuntimeError('RELEASE_ABANDON_RECEIPT_DRIFT')
+        item=exact_json(raw)
+        recorded=item.get('phaseAuthority',{})
+        if type(recorded) is not dict:raise RuntimeError('RELEASE_ABANDON_ATTEMPT_UNPROVEN')
+        if item['sha']!=sha and recorded.get('policyGeneration')!=config.generation:
+            continue
+        # Be conservative about all receipts for this SHA, including ones with
+        # missing/foreign authority. No matching prepare may have published.
+        evidence=item.get('evidence')
+        attempt=evidence.get('prepare') if type(evidence) is dict and set(evidence)=={'prepare'} else None
+        after=attempt.get('authorizationAfterDispatch') if type(attempt) is dict else None
+        if (folder!='transactions' or type(item.get('schemaVersion')) is not int or item['schemaVersion']!=1
+                or item.get('state')!='prepare_failed' or item.get('operation')!='prepare'
+                or any(k in item for k in ('deploymentBinding','prepareCompletion','failedValidationHandoff'))
+                or item.get('releaseOwner')!=identity or item.get('phaseAuthority')!=authority
+                or type(attempt) is not dict or attempt.get('ok') is not False
+                or attempt.get('status')!='RELEASE_CONTROLLER_FAILED'
+                or attempt.get('dispatchAttempted') is not True or attempt.get('automaticRetryAllowed') is not False
+                or attempt.get('authorizationReviewRequired') is not False
+                or attempt.get('phaseAuthority')!=authority or type(after) is not dict
+                or after.get('status')!='unchanged' or after.get('acceptedPolicyGeneration')!=config.generation
+                or after.get('observedPolicyGeneration')!=config.generation
+                or after.get('automaticRetryAllowed') is not False):
+            raise RuntimeError('RELEASE_ABANDON_ATTEMPT_UNPROVEN')
+        attempts[key]=expected
+    if not attempts or terminal_receipt_inventory()!=inventory:
+        raise RuntimeError('RELEASE_ABANDON_INVENTORY_UNPROVEN')
+    return inventory,attempts
+
+
 def terminal_owner_handoff_witness(expected_generation,owner,transaction_id,observer,lock):
     """Exact expired managed activation -> release-only witness.
     Installed owner caller pins observer bytes and holds broker/controller locks.
@@ -1683,7 +1737,24 @@ def handle_transaction(request):
         if authority is not None:
             transaction['releaseOwner']={k:authority[k] for k in ('owner','sourcePathSha256','sha')}
             transaction['phaseAuthority']=authority
-        write_transaction(transaction_id, transaction)
+        if operation=='prepare' and authority is not None:
+            protected(LOCK)
+            fd=os.open(LOCK,os.O_RDWR|os.O_NOFOLLOW|os.O_CLOEXEC)
+            with os.fdopen(fd,'rb') as acceptance_lock:
+                try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                except BlockingIOError:
+                    BUSY.release()
+                    return {'ok':False,'status':'RELEASE_OPERATION_BUSY'}
+                lock_stat=os.fstat(fd); current_lock=LOCK.lstat()
+                if (not stat.S_ISREG(lock_stat.st_mode) or lock_stat.st_uid!=0 or lock_stat.st_nlink!=1
+                        or lock_stat.st_mode&0o077 or (lock_stat.st_dev,lock_stat.st_ino)!=(current_lock.st_dev,current_lock.st_ino)):
+                    raise RuntimeError('RELEASE_BROKER_LOCK_DRIFT')
+                denied=dispatch_policy_failure(config,operation,sha)
+                if denied:
+                    BUSY.release()
+                    return {'ok':False,'status':denied}
+                write_transaction(transaction_id, transaction)
+        else:write_transaction(transaction_id, transaction)
         threading.Thread(target=transaction_worker, args=(transaction_id, operation, sha, config), daemon=True).start()
     except BaseException:
         BUSY.release()
