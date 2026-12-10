@@ -41,7 +41,8 @@ class Retained(unittest.TestCase):
         self.browsing=R['BASE']/'browsing-releases'/C/B
         self.rendered=R['render'](self.console,self.browsing,PAIR)
         self.original={p:('original:'+p.name).encode() for p in P['FILES']}
-        self.prior={'files':P['inventory'](self.original)}
+        self.prior=dict(phase='rolled_back',decision='rolled_back',direction='rollback',intent=None,
+                        binding={'plan':{'schemaVersion':1,'files':P['inventory'](self.original)}})
         self.original[P['FILES'][-1]]=None
         for p,raw in self.original.items():
             if raw is not None:
@@ -53,7 +54,7 @@ class Retained(unittest.TestCase):
                 (R['WORKER'],'LoadState'):'loaded',(R['WORKER'],'ActiveState'):'inactive',
                 (R['WORKER'],'MainPID'):'0',(R['WATCHDOG'],'ActiveState'):'inactive'}.get((u,key),'')
     def build(self,**kwargs):
-        x=dict(bridge=BRIDGE,prior_plan=self.prior,observed=P['inventory'](P['snapshot'](self.fd,U)),lease_identity=IDENTITY)
+        x=dict(bridge=BRIDGE,prior_state=self.prior,observed=P['inventory'](P['snapshot'](self.fd,U)),lease_identity=IDENTITY)
         return R['retained_plan'](self.console,self.browsing,PAIR,self.show,**(x|kwargs))
     def go(self,install):
         return P['reconcile_retained'](self.fd,self.rendered,self.original,self.plan,G,U,install)
@@ -96,6 +97,39 @@ class Retained(unittest.TestCase):
             P['retained_original'](raw+b' ',self.plan)
         with self.assertRaisesRegex(ValueError,'RETAINED_SCHEMA'):
             R['validate_retained'](self.plan,dict(schemaVersion=1),self.original)
+    def test_successive_retained_rollbacks_use_restored_baseline(self):
+        self.go(True)
+        self.go(False)
+        # A second successor observes the first successor's restored
+        # original bytes, not the candidate bytes in its publication plan.
+        prior=dict(self.prior,binding={'plan':self.plan})
+        self.assertEqual(self.build(prior_state=prior),self.plan)
+        self.assertTrue(R['verify_predecessor_inventory'](prior,self.plan['baseline']['retainedFiles']))
+        self.assertNotEqual(self.plan['files'],self.plan['baseline']['retainedFiles'])
+        # Drive another install/rollback using the accepted retained baseline.
+        second=self.build(prior_state=prior)
+        for install in (True,False):
+            P['reconcile_retained'](self.fd,self.rendered,self.original,second,G,U,install)
+        third=dict(prior,binding={'plan':second})
+        self.assertEqual(self.build(prior_state=third),second)
+        self.assertEqual(P['snapshot'](self.fd,U),self.original)
+        self.assertFalse(second['activationEligible'])
+    def test_successor_rejects_candidate_bytes_missing_and_foreign_members(self):
+        prior=dict(self.prior,binding={'plan':self.plan})
+        observed=self.plan['baseline']['retainedFiles']
+        cases=[self.plan['files'],dict(observed,**{str(P['FILES'][0]):None}),
+               dict(observed,**{str(P['FILES'][0]):'f'*64}),
+               {k:v for k,v in observed.items() if k!=str(P['FILES'][0])}]
+        for actual in cases:
+            with self.subTest(actual=actual),self.assertRaisesRegex(ValueError,'PREDECESSOR_BYTES'):
+                R['verify_predecessor_inventory'](prior,actual)
+        for phase in ('pending','committed'):
+            with self.subTest(phase=phase),self.assertRaisesRegex(ValueError,'PREDECESSOR_TERMINAL'):
+                R['verify_predecessor_inventory'](dict(prior,phase=phase,decision=phase),observed)
+        for schema in (None,True,3):
+            bad=dict(prior,binding={'plan':dict(self.plan,schemaVersion=schema)})
+            with self.subTest(schema=schema),self.assertRaisesRegex(ValueError,'PREDECESSOR_SCHEMA'):
+                R['verify_predecessor_inventory'](bad,observed)
     def test_foreign_bytes_stop_before_any_effect(self):
         first=self.path(P['FILES'][0]);last=self.path(P['FILES'][-2])
         last.write_bytes(b'foreign')

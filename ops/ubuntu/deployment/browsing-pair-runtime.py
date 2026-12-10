@@ -141,17 +141,37 @@ def validate_retained(plan,bridge,paths):
             and all(v is None or type(v) is str and PIN.fullmatch(v) for v in files.values()),'PAIR_RETAINED_INVENTORY')
     return base
 
-def verify_predecessor_inventory(prior_plan,observed):
+def verify_predecessor_inventory(prior_state,observed):
+    # Successor admission authenticates the predecessor journal before calling
+    # this helper. Its terminal rollback decision selects the restored bytes,
+    # not the candidate publication bytes of a failed retained rollout.
+    require(type(prior_state) is dict and prior_state.get('phase')==prior_state.get('decision')=='rolled_back'
+            and prior_state.get('direction')=='rollback' and 'intent' in prior_state
+            and prior_state['intent'] is None,'PAIR_RETAINED_PREDECESSOR_TERMINAL')
+    binding=prior_state.get('binding')
+    prior_plan=binding.get('plan') if type(binding) is dict else None
+    require(type(prior_plan) is dict and type(prior_plan.get('schemaVersion')) is int
+            and prior_plan['schemaVersion'] in (1,2),'PAIR_RETAINED_PREDECESSOR_SCHEMA')
     prior=prior_plan.get('files')
-    require(type(prior) is dict and set(prior)==set(observed)
-            and all(type(v) is str and PIN.fullmatch(v) for v in prior.values())
-            and all(v is None or v==prior[k] for k,v in observed.items()),'PAIR_RETAINED_PREDECESSOR_BYTES')
+    require(type(prior) is dict and type(observed) is dict and set(prior)==set(observed)
+            and all(type(v) is str and PIN.fullmatch(v) for v in prior.values()),'PAIR_RETAINED_PREDECESSOR_BYTES')
+    if prior_plan['schemaVersion']==2:
+        base=prior_plan.get('baseline')
+        expected=base.get('retainedFiles') if type(base) is dict else None
+        watchdog=str(Path('/etc/systemd/system')/(WATCHDOG+'.d')/DROP)
+        require(type(expected) is dict and set(expected)==set(prior)
+                and watchdog in expected and expected[watchdog] is None
+                and sum(v is None for v in expected.values())==1
+                and all(v is None or type(v) is str and PIN.fullmatch(v) for v in expected.values())
+                and observed==expected,'PAIR_RETAINED_PREDECESSOR_BYTES')
+    else:
+        require(all(v is None or v==prior[k] for k,v in observed.items()),'PAIR_RETAINED_PREDECESSOR_BYTES')
     return True
 
-def retained_plan(console,browsing,pair,show,bridge,prior_plan,observed,lease_identity):
+def retained_plan(console,browsing,pair,show,bridge,prior_state,observed,lease_identity):
     actual=unit_baseline(show)
     rendered=render(console,browsing,pair)
-    verify_predecessor_inventory(prior_plan,observed)
+    verify_predecessor_inventory(prior_state,observed)
     result=dict(schemaVersion=2,pair=pair,baseline=dict(actual,leaseRootExisted=True,
                 leaseRootIdentity=lease_identity,retainedFiles=observed,
                 predecessorJournalSha256=bridge['predecessor']['journalSha256']),
