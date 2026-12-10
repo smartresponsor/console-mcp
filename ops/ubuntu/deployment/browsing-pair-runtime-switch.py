@@ -2,13 +2,15 @@
 Runs inside the existing root deployment lock and durable intent only.
 No entrypoint, independent transaction, or admission grant.
 """
-import copy,hashlib,os,re,runpy,stat,subprocess
+import copy,hashlib,os,re,runpy,stat,subprocess,time
 from pathlib import Path
 UNIT='console-mcp.service';WORKER='browser-mcp-worker.service'
 LIVE=Path('/home/alex/smartresponse/mcp/console-mcp')
 BASE=Path('/opt/console-mcp-deploy')
 DROP=Path('/etc/systemd/system/console-mcp.service.d/90-versioned-runtime.conf')
 CGROUP=Path('/sys/fs/cgroup/system.slice')
+STARTUP_WAIT_SECONDS=60
+STARTUP_POLL_SECONDS=0.25
 def need(ok,msg):
     if not ok:raise RuntimeError(msg)
 def module(name):
@@ -73,6 +75,31 @@ class RuntimeSwitch:
             need(self.m['runtime']['incumbent_lease'](pid,self.b['plan']['baseline']['leaseRootIdentity']) is True,'SWITCH_ROLLBACK_LEASE_CONTINUITY')
         need(live['listener_pid'](3334)==pid and live['unit_pid'](self.show,UNIT)==pid and live['proc_identity'](pid)==before,'SWITCH_CONSOLE_IDENTITY')
         return pid
+    def wait_for_started_listener(self,unit,port,verify):
+        """Wait only for an absent listener, never for a failed witness."""
+        need((unit,port) in ((UNIT,3334),(WORKER,8791)),'SWITCH_STARTUP_SCOPE')
+        live=self.m['live']
+        deadline=time.monotonic()+STARTUP_WAIT_SECONDS
+        pid=live['unit_pid'](self.show,unit)
+        ticks=live['startup_ticks'](pid)
+
+        def same_process():
+            need(live['unit_pid'](self.show,unit)==pid and live['startup_ticks'](pid)==ticks,
+                 'SWITCH_STARTUP_PROCESS_DRIFT')
+
+        while True:
+            same_process()
+            need(time.monotonic()<deadline,'SWITCH_STARTUP_LISTENER_TIMEOUT')
+            listener=live['listener_pid'](port,allow_absent=True)
+            same_process()
+            need(time.monotonic()<deadline,'SWITCH_STARTUP_LISTENER_TIMEOUT')
+            if listener is not None:
+                need(listener==pid,'SWITCH_STARTUP_FOREIGN_LISTENER')
+                need(verify()==pid,'SWITCH_STARTUP_VERIFIED_PID')
+                same_process()
+                return pid
+            time.sleep(min(STARTUP_POLL_SECONDS,max(0,deadline-time.monotonic())))
+
     def start_console(self,direction):
         step='restart_console' if direction=='forward' else 'restart_legacy'
         s=self.guard(direction,step);tree,manifest=self.target(direction)
@@ -85,7 +112,7 @@ class RuntimeSwitch:
         need(current in allowed,'SWITCH_FOREIGN_OVERRIDE')
         if self.show(UNIT,'ActiveState')=='active':
             # Recovery after completed start: no restart, no republish.
-            need(current==wanted and self.verify_console(direction)>0 and self.guard(direction,step)==s,'SWITCH_ACTIVE_RUNTIME_DRIFT')
+            need(current==wanted and self.wait_for_started_listener(UNIT,3334,lambda:self.verify_console(direction))>0 and self.guard(direction,step)==s,'SWITCH_ACTIVE_RUNTIME_DRIFT')
             return True
         need(self.show(UNIT,'ActiveState')=='inactive' and self.show(UNIT,'MainPID')=='0' and self.show(UNIT,'Job')=='' and empty(UNIT),'SWITCH_CONSOLE_NOT_ABSENT')
         need(self.guard(direction,step)==s,'SWITCH_JOURNAL_DRIFT')
@@ -95,7 +122,7 @@ class RuntimeSwitch:
         need(self.show(UNIT,'NeedDaemonReload')=='no' and self.show(UNIT,'ActiveState')=='inactive' and self.show(UNIT,'Job')=='' and empty(UNIT),'SWITCH_PRESTART_DRIFT')
         need(self.guard(direction,step)==s,'SWITCH_JOURNAL_DRIFT')
         self.deploy['ctl']('start',UNIT)
-        need(self.verify_console(direction)>0 and self.guard(direction,step)==s,'SWITCH_START_POST')
+        need(self.wait_for_started_listener(UNIT,3334,lambda:self.verify_console(direction))>0 and self.guard(direction,step)==s,'SWITCH_START_POST')
         return True
     def verify_worker(self):
         live=self.m['live'];pid=live['unit_pid'](self.show,WORKER)
@@ -179,10 +206,10 @@ class RuntimeSwitch:
         s=self.guard('forward','start_worker')
         need(self.host.verify_worker_startup_exclusion(self.b) is True and self.host.verify_unix_startup_marker(self.b,self.g) is True,'SWITCH_WORKER_STARTUP')
         if self.show(WORKER,'ActiveState')=='active':
-            need(self.verify_worker()>0 and self.guard('forward','start_worker')==s,'SWITCH_WORKER_RECOVERY')
+            need(self.wait_for_started_listener(WORKER,8791,self.verify_worker)>0 and self.guard('forward','start_worker')==s,'SWITCH_WORKER_RECOVERY')
             return True
         need(self.show(WORKER,'ActiveState')=='inactive' and self.show(WORKER,'MainPID')=='0' and self.show(WORKER,'Job')=='' and self.show(WORKER,'NeedDaemonReload')=='no' and empty(WORKER),'SWITCH_WORKER_NOT_ABSENT')
         need(self.guard('forward','start_worker')==s,'SWITCH_JOURNAL_DRIFT')
         self.deploy['ctl']('start',WORKER)
-        need(self.verify_worker()>0 and self.guard('forward','start_worker')==s,'SWITCH_WORKER_START_POST')
+        need(self.wait_for_started_listener(WORKER,8791,self.verify_worker)>0 and self.guard('forward','start_worker')==s,'SWITCH_WORKER_START_POST')
         return True
