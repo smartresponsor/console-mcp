@@ -101,9 +101,9 @@ def main():
         need(not os.path.lexists(APPROVAL),'MIGRATION_EXISTING_APPROVAL_REVIEW_REQUIRED')
         print('REVIEW_COUNT',len(decisions),'QUALIFICATION',Q,flush=True)
         print('Only the Release Broker service will be refreshed. Release expired authority; no acquisition, activation, runtime restart or receipt rewriting.',flush=True)
-        with open('/dev/tty','r+',encoding='utf-8') as tty:
-            tty.write('Type YES to approve exact legacy migration and retention of all listed receipts: ');tty.flush()
-            need(tty.readline().strip()=='YES','MIGRATION_NOT_APPROVED')
+        with os.fdopen(os.open('/dev/tty',os.O_RDWR|os.O_NOCTTY),'r+b',buffering=0) as tty:
+            tty.write(b'Type YES to approve exact legacy migration and retention of all listed receipts: ')
+            need(tty.readline().strip()==b'YES','MIGRATION_NOT_APPROVED')
         history=dict(schemaVersion=1,purpose='abandon_prepare_without_replay',owner=OWNER,policyGeneration=G,
                      receiptInventorySha256=q['receiptInventorySha256'],attempts=q['attempts'],decisions=decisions,reviewer='alex',reviewedAt=time.time())
         prov.abandonment_history(history,inv,q['attempts'],broker.policy(),OWNER)
