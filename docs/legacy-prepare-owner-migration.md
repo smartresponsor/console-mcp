@@ -27,7 +27,9 @@ without an approval. Apply requires a distinct root-private
 `approve_one_time_legacy_prepare_abandonment_without_replay`, the exact
 qualification digest, complete #551 retention review (including both failed
 attempts), and the independently verified loaded broker and process pins.
-Inspecting does not constitute approval. CAS archives the new approval,
+Inspecting does not constitute approval. A second inspect, explicitly given
+the new approval digest, previews the exact migration witness digest for CAS.
+CAS archives the new approval,
 migration evidence and original held policy, then releases the exact generation
 with no enabled operations. An orphan archive alone is never authority.
 A second invocation cannot use the consumed generation.

@@ -742,7 +742,8 @@ def main():
     migration=args.action.endswith('legacy-prepare-migration')
     reacquire=acquire and args.abandonment_sha256 is not None
     if (args.legacy_migrated_acquire and not reacquire):raise ValueError('OWNER_LEGACY_MIGRATED_ACQUIRE_SCOPE')
-    if ((abandon or args.action=='apply-legacy-prepare-migration')!=(args.abandon_review_sha256 is not None)
+    if (((abandon or args.action=='apply-legacy-prepare-migration') and args.abandon_review_sha256 is None)
+            or (not abandon and not migration and args.abandon_review_sha256 is not None)
             or (args.abandon_review_sha256 is not None and not re.fullmatch('[a-f0-9]{64}',args.abandon_review_sha256))
             or (not acquire and args.abandonment_sha256 is not None)
             or ((abandon or reacquire or migration) and args.transaction is not None)
@@ -789,25 +790,33 @@ def main():
                     raise RuntimeError('OWNER_LEGACY_PREPARE_OBSERVATION_DRIFT')
                 inputs()
                 return q
+            def approval():
+                return pinned_private(cas,fd,'legacy-prepare-migration-approval.json',args.abandon_review_sha256)
+            def approved_record(generation,owner,held):
+                cfg=broker.policy()
+                q=qualify(generation,owner,None,held)
+                approved=approval()
+                doc=broker.exact_json(approved)
+                if doc.get('brokerSha256')!=args.broker_sha256:
+                    raise RuntimeError('OWNER_LEGACY_PREPARE_LOADED_BROKER_APPROVAL')
+                broker_process_witness(broker,doc)
+                record=legacy_migration_record(q,doc,args.abandon_review_sha256,broker.terminal_receipt_inventory(),cfg)
+                if approval()!=approved or qualify(generation,owner,None,held)!=q:
+                    raise RuntimeError('OWNER_LEGACY_PREPARE_APPROVAL_DRIFT')
+                return record,approved
             if args.action.startswith('inspect-'):
-                result=inspect_witness(cas,qualify,args.generation,args.owner,None,terminal=True)
+                def preview(generation,owner,_unused,held):
+                    if args.abandon_review_sha256 is None:
+                        return qualify(generation,owner,None,held)
+                    return approved_record(generation,owner,held)[0]
+                result=inspect_witness(cas,preview,args.generation,args.owner,None,terminal=True)
             else:
-                def approval():
-                    return pinned_private(cas,fd,'legacy-prepare-migration-approval.json',args.abandon_review_sha256)
                 def migration_archive(generation,owner,held):
-                    cfg=broker.policy()
-                    q=qualify(generation,owner,None,held)
-                    approved=approval()
-                    doc=broker.exact_json(approved)
-                    if doc.get('brokerSha256')!=args.broker_sha256:
-                        raise RuntimeError('OWNER_LEGACY_PREPARE_LOADED_BROKER_APPROVAL')
-                    broker_process_witness(broker,doc)
-                    record=legacy_migration_record(q,doc,args.abandon_review_sha256,broker.terminal_receipt_inventory(),cfg)
+                    record,approved=approved_record(generation,owner,held)
                     policy_raw=cas._read_regular_at(fd,'broker-policy.json',0)
                     archive_retirement(cas,fd,record,args.witness_sha256,policy_raw,approved)
-                    if qualify(generation,owner,None,held)!=q or approval()!=approved:
+                    if approved_record(generation,owner,held)!=(record,approved):
                         raise RuntimeError('OWNER_LEGACY_PREPARE_ARCHIVE_DRIFT')
-                    broker_process_witness(broker,doc)
                     return record
                 receipt=cas._release_owner_with_witness(BASE/'broker-policy.json',BASE/'broker.lock',BASE/'lock',
                     args.generation,args.owner,args.witness_sha256,migration_archive,trusted_uid=0,
