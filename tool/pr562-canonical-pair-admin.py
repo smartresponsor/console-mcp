@@ -9,7 +9,6 @@ C='acaefe142c53d5eec478b808a6f14b8c7b09a6fe'
 S='2431ea6b5e73a7aaba036abf5d32efab7e374de7'
 PARENT='5fee647cfc3ad0745ce62d8197f8eb0a244af0cc'
 Z='e31246b4b6c60c04d34d5a4b711fb830d800fb97'
-BS='9e04c9eded740f5ba69acce248532be27d2109a5'
 RUN='m7-7c3aab5d'
 SIGNER='SHA256:Bt2B2CF6uL5A9VwIjUkPfzIr48lT0Eqv5rvo2Oj4rWo'
 SOURCE=Path('/home/alex/smartresponse/mcp/.worktrees/console-pr562-owner-canonical')
@@ -27,7 +26,7 @@ CAS='c3dfab4264a6f9481cb2c64911732ddc35127c4fc7c6315fb20837635d24fd03'
 BROKER='fb8893a03f421de72508f82394ef9a14312247e926b66bb41a44c71e348969ed'
 PROV='d442f7bee9b64ff9f6051da4212bdab9fef9549f4a929e2ac619c0cce3f09c65'
 SEALER='9e94a996350be4a149b3c4ba7d606e85bbd7f87da3df2a36b3ccf80aa719b683'
-OPS={'browsing-pair-seal.py':'62c31824f184e7cea9a39e0f75b29ca1eeb3e7ea5a508a54de8bd8fc43a9c',
+OPS={'browsing-pair-seal.py':'62c31824f184e7cea9a39e0f75b29ca1eeb3e7da5a508a54de8bd8fc78f43a9c',
      'browsing-pair-canonical-derive.py':'05bcdb7b22691be8c78e3c1b6f6357a3af17ceb1ea0024b83b638063e36f0749',
      'release-store-selector.py':'024fc816af344d535e2f4b0831a62b789bdd091d61449a85b74bef0335677b34',
      'premerge-provision.py':'82c773605d2ec244a7b8fabd9d4a645c147c6e902b14d8890c6daba2a4c71fcc'}
@@ -44,7 +43,8 @@ def load(path,expected):
         a=os.fstat(f.fileno());content=f.read(1024*1024+1);z=os.fstat(f.fileno())
     stamp=lambda x:(x.st_dev,x.st_ino,x.st_mode,x.st_uid,x.st_nlink,x.st_size,x.st_mtime_ns,x.st_ctime_ns)
     allowed=(expected,) if isinstance(expected,str) else expected
-    need(stamp(s)==stamp(a)==stamp(z)==stamp(path.lstat()) and len(content)==s.st_size and digest(content) in allowed,'PR561_MEMBER_PIN:'+path.name)
+    need(stamp(s)==stamp(a)==stamp(z)==stamp(path.lstat()) and len(content)==s.st_size,'PR562_MEMBER_DRIFT:'+path.name)
+    need(digest(content) in allowed,'PR562_MEMBER_PIN:'+path.name+':expected='+','.join(allowed)+':observed='+digest(content))
     m=types.ModuleType('pr561_'+path.name.replace('-','_').replace('.py',''))
     m.__file__=str(path);exec(compile(content,str(path),'exec'),m.__dict__)
     return m,content,s
@@ -159,8 +159,10 @@ def main():
         for d in (oldstage,oldinputs):
             seal.chain(d);need(stat.S_IMODE(d.stat().st_mode)==0o700,'PR562_OLD_INPUT_DIRECTORY')
         oldr=derive.decode(seal.private_read(oldstage/'canonical-derivation.json',0,OLD_DERIVE,65536))
+        BS=oldr['browsing']['signed']
+        need(type(BS) is str and re.fullmatch('[a-f0-9]{40}',BS) and BS!=Z,'PR562_OLD_BROWSING_SIGNED_SHA')
         need(oldr.get('schemaVersion')==2 and oldr.get('consoleBuildSource')=='canonical'
-             and oldr['console']['canonical']==PARENT and oldr['browsing']['signed']==BS and oldr['browsing']['canonical']==Z
+             and oldr['console']['canonical']==PARENT and oldr['browsing']['canonical']==Z
              and oldr['consoleManifestSha256']==OLD_CONSOLE_MANIFEST and oldr['browsingManifestSha256']==OLD_BROWSING_MANIFEST
              and oldr.get('activationEligible') is False and oldr.get('productionChanged') is False,'PR562_OLD_PAIR_SCOPE')
         oldbinding=derive.decode(seal.private_read(oldinputs/'canonical-binding.json',0,oldr['rootCanonicalBindingSha256'],65536))

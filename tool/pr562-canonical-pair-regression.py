@@ -14,6 +14,14 @@ class Scope(unittest.TestCase):
         self.pp='c'*64;self.ip='d'*64
         self.members={n:hashlib.sha256(n.encode()).hexdigest() for n in ('journal','attempt','run-receipt','cleanup','capsule','cache-manifest')}
         self.intent=dict(archiveMembers=self.members,runId=A['RUN'],policySha256=self.pp,cacheManifestSha256=self.members['cache-manifest'],sourceBundleSha256='e'*64)
+    def test_operator_pins_match_qualified_source_bytes(self):
+        root=P.parents[1]/'ops/ubuntu'
+        for n,h in A['OPS'].items():
+            with self.subTest(operator=n):
+                self.assertEqual(hashlib.sha256((root/'deployment'/n).read_bytes()).hexdigest(),h)
+        for n,key in [('release-policy-cas.py','CAS'),('release-broker.py','BROKER')]:
+            self.assertEqual(hashlib.sha256((root/'deployment'/n).read_bytes()).hexdigest(),A[key])
+        self.assertEqual(hashlib.sha256((root/'script/prepare-console-release.py').read_bytes()).hexdigest(),A['SEALER'])
     def test_exact_merge_tree_and_parents(self):
         v=A['canonical_binding'](D,self.s,self.c,self.sr,self.cr,562,self.parent)
         self.assertEqual(D.verify_binding(v,self.sr,self.cr)['canonical'],self.c)
