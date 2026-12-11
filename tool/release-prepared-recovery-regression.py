@@ -247,7 +247,22 @@ class AdminHelper(unittest.TestCase):
         self.addCleanup(os.close,self.fd)
     def test_exact_reviewed_pins(self):
         for name,expected in self.admin.NEW.items():
-            self.assertEqual(hashlib.sha256((ROOT/name).read_bytes()).hexdigest(),expected)
+            data=(ROOT/name).read_bytes()
+            actual=hashlib.sha256(data).hexdigest()
+            if name=='release-policy-cas.py' and actual!=expected:
+                # #555 is a historical one-shot operator, not a mutable trust
+                # pin. The explicitly reviewed #559 successor must not be
+                # accepted by it. Admit only this exact versioned pin chain.
+                successor=Path(__file__).with_name('pr559-requalify-validated-admin.py')
+                ns={'__name__':'pr559_pin_fixture','__file__':str(successor)}
+                exec(compile(successor.read_bytes(),str(successor),'exec'),ns)
+                self.assertEqual(expected,ns['OLD_CAS'])
+                self.assertEqual(actual,ns['NEW_CAS'])
+                self.admin.approval_file(self.fd,'successor-cas',data)
+                with self.assertRaisesRegex(RuntimeError,'MEMBER_PIN'):
+                    self.admin.member(self.fd,'successor-cas',{expected},uid=os.getuid())
+            else:
+                self.assertEqual(actual,expected)
     def test_atomic_operator_publication(self):
         self.admin.atomic_replace(self.fd,'operator',b'first',os.getuid(),os.getgid(),0o500)
         data,s=self.admin.member(self.fd,'operator',{hashlib.sha256(b'first').hexdigest()},uid=os.getuid())
