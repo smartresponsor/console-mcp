@@ -230,7 +230,7 @@ def _write_atomic_at(directory_fd: int, target_name: str, encoded: bytes) -> Non
 
 def _replace_if_generation(path: Path, lock_path: Path, expected_generation: str,
                             owner: str, lease_seconds: int, new_policy: dict,
-                            now: float | None, trusted_uid: int, *, binding_check=None, lifecycle=None, legacy_release=False, existing_lock_required=False) -> dict:
+                            now: float | None, trusted_uid: int, *, binding_check=None, lifecycle=None, legacy_release=False, existing_lock_required=False, recovery_deadline=None) -> dict:
     """Update a root-owned policy atomically under a dirfd-anchored CAS lock."""
     if legacy_release is not False and (legacy_release is not True or lifecycle!='release'):
         raise ValueError('RELEASE_POLICY_LEGACY_RELEASE_SCOPE')
@@ -241,6 +241,8 @@ def _replace_if_generation(path: Path, lock_path: Path, expected_generation: str
     if (not isinstance(expected_generation, str)
             or re.fullmatch(r"[0-9a-f]{64}", expected_generation) is None):
         raise ValueError("RELEASE_POLICY_GENERATION_INVALID")
+    if (lifecycle=='recover_validate')!=(recovery_deadline is not None) or (recovery_deadline is not None and (type(recovery_deadline) not in (int,float) or not math.isfinite(recovery_deadline))):
+        raise ValueError('RELEASE_POLICY_RECOVERY_DEADLINE_INVALID')
     _validate_policy(new_policy)
     if (not path.is_absolute() or not lock_path.is_absolute()
             or Path(os.path.normpath(str(path.parent))) != Path(os.path.normpath(str(lock_path.parent)))):
@@ -323,6 +325,8 @@ def _replace_if_generation(path: Path, lock_path: Path, expected_generation: str
                 now=after
             if lifecycle is not None:
                 _check_owner_transition(old,new_policy,owner,lifecycle,now,legacy_release=legacy_release)
+            if recovery_deadline is not None and now>=recovery_deadline:
+                raise PolicyConflict('RELEASE_POLICY_RECOVERY_APPROVAL_EXPIRED')
             updated = dict(new_policy)
             expiry=now+lease_seconds
             if lifecycle=='release':
@@ -341,7 +345,9 @@ def _replace_if_generation(path: Path, lock_path: Path, expected_generation: str
                 updated["authorizationLease"]={"owner":owner,"expiresAt":expiry}
             if lifecycle is not None:
                 updated['ownerLifecycle']={'schemaVersion':1,'state':'released' if lifecycle=='release' else 'held',
-                    'action':lifecycle,'owner':owner,'previousGeneration':expected_generation,
+                    # The existing broker understands the validate phase marker.
+                    # Its attestation binds a distinct archived recovery witness.
+                    'action':'advance_validate' if lifecycle=='recover_validate' else lifecycle,'owner':owner,'previousGeneration':expected_generation,
                     'transitionId':secrets.token_hex(16),'attestationSha256':binding_pin}
             encoded = (json.dumps(updated, indent=2, sort_keys=True, allow_nan=False) + "\n").encode()
             _require_no_acl(directory_fd)
@@ -359,7 +365,7 @@ def _replace_if_generation(path: Path, lock_path: Path, expected_generation: str
 
 
 def _check_owner_transition(old,desired,owner,action,now,*,legacy_release=False):
-    if action not in ('acquire','renew','release','advance_validate','advance_activate') or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,128}',owner):
+    if action not in ('acquire','renew','release','advance_validate','advance_activate','recover_validate') or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,128}',owner):
         raise ValueError('RELEASE_POLICY_OWNER_ACTION_INVALID')
     if 'premergeAuthorization' in old or 'premergeAuthorization' in desired:
         raise PolicyConflict('RELEASE_POLICY_PREMERGE_REVIEW_REQUIRED')
@@ -397,7 +403,10 @@ def _check_owner_transition(old,desired,owner,action,now,*,legacy_release=False)
     else:
         if marker is None or marker['state']!='held' or not isinstance(lease,dict) or lease['owner']!=owner:
             raise PolicyConflict('RELEASE_POLICY_OWNER_MISMATCH')
-        if action=='advance_validate':
+        if action in ('advance_validate','recover_validate'):
+            if action=='recover_validate' and (marker['action']!='acquire' or lease['expiresAt']>now
+                    or set(old)!={'schemaVersion','authorizedSha','sourcePath','enabledOperations','authorizationLease','ownerLifecycle'}):
+                raise PolicyConflict('RELEASE_POLICY_EXPIRED_PREPARED_SCOPE')
             tx=desired.get('authorizedTransactionId')
             if (old.get('enabledOperations')!=['prepare'] or 'authorizedTransactionId' in old
                     or not isinstance(tx,str) or not re.fullmatch('[a-f0-9]{32}',tx)
@@ -623,6 +632,55 @@ def _advance_owner_validate(path,broker_lock,controller_lock,expected_generation
             return pin
         return _replace_if_generation(path,broker_lock,expected_generation,owner,3600,desired,now,trusted_uid,
             binding_check=attest,lifecycle='advance_validate')
+    finally:
+        if fd is not None:os.close(fd)
+        os.close(directory_fd)
+
+
+def _recover_owner_validate(path,broker_lock,controller_lock,expected_generation,owner,transaction_id,
+                            expected_witness_sha256,approval_sha256,approval_expires_at,lease_seconds,witness,*,trusted_uid,now=None):
+    """New authorization for an exact expired prepared receipt, not a lease renewal.
+
+    Only the separately admitted installed owner operator supplies the witness.
+    Original phase authority is retained; both old and new authority are auditable.
+    """
+    if (not re.fullmatch('[a-f0-9]{32}',str(transaction_id))
+            or any(not re.fullmatch('[a-f0-9]{64}',str(v)) for v in (expected_witness_sha256,approval_sha256))
+            or type(approval_expires_at) not in (int,float) or not math.isfinite(approval_expires_at)
+            or type(lease_seconds) is not int or not 1<=lease_seconds<=3600 or not callable(witness)):
+        raise ValueError('RELEASE_POLICY_RECOVERY_REQUEST_INVALID')
+    if controller_lock.parent!=path.parent or controller_lock.name in (path.name,broker_lock.name):
+        raise ValueError('RELEASE_POLICY_HANDOFF_LOCK_SCOPE')
+    snapshot=_inspect(path,trusted_uid)
+    if snapshot['generation']!=expected_generation:raise PolicyConflict('RELEASE_POLICY_GENERATION_CONFLICT')
+    old=snapshot['policy'];desired=dict(old,enabledOperations=['validate'],authorizedTransactionId=transaction_id)
+    directory_fd,lock_name=_open_parent(controller_lock,trusted_uid)
+    fd=None
+    try:
+        def attest():
+            nonlocal fd
+            fd=_open_controller_lock_at(directory_fd,lock_name,trusted_uid)
+            try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            except BlockingIOError as error:raise PolicyConflict('RELEASE_POLICY_CONTROLLER_BUSY') from error
+            _check_controller_lock_at(directory_fd,lock_name,fd,trusted_uid)
+            with os.fdopen(os.dup(fd),'rb') as held:
+                record=witness(expected_generation,owner,transaction_id,held)
+            base=record.get('witness') if type(record) is dict else None
+            if (type(base) is not dict or record.get('schemaVersion')!=1 or record.get('kind')!='expired-prepared-validate-recovery'
+                    or record.get('approvalSha256')!=approval_sha256 or record.get('approvalExpiresAt')!=approval_expires_at
+                    or record.get('leaseSeconds')!=lease_seconds or record.get('activationAuthorized') is not False
+                    or record.get('continuousAuthorizationVerified') is not False
+                    or base.get('schemaVersion')!=1 or base.get('kind')!='expired-prepared-validate-witness'
+                    or base.get('owner')!=owner or base.get('policyGeneration')!=expected_generation
+                    or base.get('transactionId')!=transaction_id or base.get('sha')!=old['authorizedSha']
+                    or base.get('phase')!='prepared' or base.get('expiredAt')!=old['authorizationLease']['expiresAt']
+                    or generation(json.dumps(base,sort_keys=True,separators=(',',':'),allow_nan=False).encode())!=expected_witness_sha256):
+                raise PolicyConflict('RELEASE_POLICY_RECOVERY_WITNESS_DRIFT')
+            _check_controller_lock_at(directory_fd,lock_name,fd,trusted_uid)
+            return generation(json.dumps(record,sort_keys=True,separators=(',',':'),allow_nan=False).encode())
+        receipt=_replace_if_generation(path,broker_lock,expected_generation,owner,lease_seconds,desired,now,trusted_uid,
+            binding_check=attest,lifecycle='recover_validate',existing_lock_required=True,recovery_deadline=approval_expires_at)
+        return dict(receipt,recoveredExpiredLease=True,continuousAuthorizationVerified=False)
     finally:
         if fd is not None:os.close(fd)
         os.close(directory_fd)
