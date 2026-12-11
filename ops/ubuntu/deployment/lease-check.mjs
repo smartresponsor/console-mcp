@@ -57,17 +57,29 @@ export async function probeInteractionLease({enforce,targetId,log=reportDefault,
         return structuredClone(INERT);
     });
     const invoke=async()=>decode(await handlers.get(TOOL)({browserSession:'visible',targetId}));
-    const first=invoke();
-    let timer,initial;
+    let first,timer,initial,initialAttempt=0;
     try{
-        // A denied first admission must be diagnosed immediately, not masked
-        // by a generic handler-never-admitted timeout.
-        const result=await Promise.race([
-            inside.then(()=>({entered:true})),
-            first.then(body=>({body})),
-            new Promise(r=>{timer=setTimeout(()=>r({timeout:true}),15000);})
-        ]);
-        if(!result.entered)fail('initial-admission',result.body??{ok:false,reason:'LEASE_PROBE_HANDLER_TIMEOUT'},entries,1,log);
+        // One bounded initial admission window. Resample only a completed
+        // structured external flock denial with zero actual handler entries.
+        // Never resample an in-flight request or an ambiguous timeout.
+        const admissionEnd=clock()+15000;
+        for(initialAttempt=1;initialAttempt<=3;initialAttempt++){
+            const remaining=admissionEnd-clock();
+            if(remaining<=0)fail('initial-admission',{ok:false,reason:'LEASE_PROBE_HANDLER_TIMEOUT'},entries,initialAttempt,log);
+            first=invoke();
+            const result=await Promise.race([
+                inside.then(()=>({entered:true})),
+                first.then(body=>({body})),
+                new Promise(r=>{timer=setTimeout(()=>r({timeout:true}),remaining);})
+            ]);
+            clearTimeout(timer);
+            if(result.entered&&clock()<admissionEnd)break;
+            const body=result.body??{ok:false,reason:'LEASE_PROBE_HANDLER_TIMEOUT'};
+            if(!isExternalContention(body,entries,0)||initialAttempt===3||clock()>=admissionEnd)
+                fail('initial-admission',body,entries,initialAttempt,log);
+            log(summarize('initial-external-contention',body,entries,initialAttempt));
+            await wait(Math.min(500,Math.max(0,admissionEnd-clock())));
+        }
         const denied=await invoke();
         if(denied.ok!==false||denied.reason!=='VISIBLE_SESSION_BUSY'||
            denied.mutation_attempted!==false||denied.outcome_unknown!==false||entries!==1)
@@ -78,10 +90,10 @@ export async function probeInteractionLease({enforce,targetId,log=reportDefault,
         // Always settle the originally entered inert handler and await the
         // wrapper's release path, even when the concurrency assertion fails.
         release();
-        initial=await first;
+        if(first)initial=await first;
     }
-    assertSuccess('initial-completion',initial,entries,1,1,log);
-    log(summarize('initial-completion',initial,entries));
+    assertSuccess('initial-completion',initial,entries,1,initialAttempt,log);
+    log(summarize('initial-completion',initial,entries,initialAttempt));
     const end=clock()+5000;
     for(let attempt=1;attempt<=3;attempt++){
         const before=entries;
@@ -89,7 +101,7 @@ export async function probeInteractionLease({enforce,targetId,log=reportDefault,
         if(again.ok===true){
             assertSuccess('reacquisition',again,entries,2,attempt,log);
             log({gate:'interaction-lease',ok:true,acquired:true,concurrentDenied:true,
-                released:true,handler:'inert-no-browser-mutation',reacquisitionAttempts:attempt});
+                released:true,handler:'inert-no-browser-mutation',initialAdmissionAttempts:initialAttempt,reacquisitionAttempts:attempt});
             return;
         }
         if(!isExternalContention(again,entries,before)||attempt===3||clock()>=end)

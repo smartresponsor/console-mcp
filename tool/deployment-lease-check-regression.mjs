@@ -4,13 +4,15 @@ import {probeInteractionLease,summarize,isExternalContention} from '../ops/ubunt
 const targetId='a'.repeat(32);
 const response=body=>({content:[{type:'text',text:JSON.stringify(body)}]});
 const denial=(reason,extra={})=>({ok:false,reason,mutation_attempted:false,outcome_unknown:false,automatic_retry_allowed:false,...extra});
-function fixture({initial,concurrent=denial('VISIBLE_SESSION_BUSY'),again=[],badConcurrent=false,postInitial}={}){
+function fixture({initial,initialDenials=[],concurrent=denial('VISIBLE_SESSION_BUSY'),again=[],badConcurrent=false,postInitial}={}){
     const logs=[],waits=[];
     let calls=0,entered=0,released=false,tick=0;
     const enforce=server=>({registerTool(n,c,handler){
         server.registerTool(n,c,async input=>{
             assert.equal(input.targetId,targetId);
-            const call=++calls;
+            calls++;
+            if(calls<=initialDenials.length)return response(initialDenials[calls-1]);
+            const call=calls-initialDenials.length;
             if(call===1){
                 if(initial)return response(initial);
                 entered++;
@@ -73,6 +75,25 @@ test('initial denial retains its reason',async()=>{
     const f=fixture({initial:denial('CROSS_PROCESS_LEASE_RECOVERY_REQUIRED')});
     await assert.rejects(f.run(),/initial-admission:CROSS_PROCESS_LEASE_RECOVERY_REQUIRED/);
     assert.equal(f.calls,1);assert.equal(f.entered,0);
+});
+test('initial external contention permits bounded fresh inert admission',async()=>{
+    const f=fixture({initialDenials:[denial('CROSS_PROCESS_LEASE_BUSY')]});await f.run();
+    assert.equal(f.calls,4);assert.equal(f.entered,2);assert.equal(f.waits.length,1);
+    assert.equal(f.logs.at(-1).initialAdmissionAttempts,2);
+    assert.equal(f.logs.find(x=>x.stage==='initial-external-contention').handlerEntries,0);
+});
+test('initial contention exhaustion never admits handler',async()=>{
+    const f=fixture({initialDenials:Array(3).fill(denial('CROSS_PROCESS_LEASE_BUSY'))});
+    await assert.rejects(f.run(),/initial-admission:CROSS_PROCESS_LEASE_BUSY/);
+    assert.equal(f.calls,3);assert.equal(f.entered,0);assert.equal(f.waits.length,2);
+});
+test('initial ambiguous external denial fails without resampling',async()=>{
+    for(const body of [denial('CROSS_PROCESS_LEASE_BUSY',{outcome_unknown:true}),
+        denial('CROSS_PROCESS_LEASE_BUSY',{mutation_attempted:true}),{ok:false,reason:'CROSS_PROCESS_LEASE_BUSY'},
+        denial('VISIBLE_SESSION_BUSY'),denial('CROSS_PROCESS_LEASE_UNAVAILABLE'),denial('CROSS_PROCESS_LEASE_RECOVERY_REQUIRED')]){
+        const f=fixture({initial:body});await assert.rejects(f.run(),/initial-admission/);
+        assert.equal(f.calls,1);assert.equal(f.entered,0);assert.equal(f.waits.length,0);
+    }
 });
 test('bad concurrency denial still releases original handler',async()=>{
     const f=fixture({concurrent:denial('CROSS_PROCESS_LEASE_BUSY')});
