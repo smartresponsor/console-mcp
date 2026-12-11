@@ -138,7 +138,18 @@ class Receipt(unittest.TestCase):
     def test_recovery_already_present_denied(self):
         self.tx['validationRequalification']={}
         with self.assertRaisesRegex(RuntimeError,'RECEIPT_SCOPE'):self.build()
-    def test_exact_new_cas_pin(self):self.assertEqual(A.digest((ROOT/'release-policy-cas.py').read_bytes()),A.NEW_CAS)
+    def test_exact_new_cas_pin(self):
+        # Historical incident helper must never silently accept new bytes.
+        import ast
+        actual=A.digest((ROOT/'release-policy-cas.py').read_bytes())
+        if actual==A.NEW_CAS:return
+        tree=ast.parse(P.with_name('failed-validation-owner-retirement-regression.py').read_text())
+        versions={n.targets[0].id:ast.literal_eval(n.value) for n in tree.body
+                  if isinstance(n,ast.Assign) and len(n.targets)==1 and isinstance(n.targets[0],ast.Name)
+                  and n.targets[0].id in ('PREVIOUS_CAS','CURRENT_CAS')}
+        self.assertEqual(A.NEW_CAS,versions['PREVIOUS_CAS'])
+        self.assertEqual(actual,versions['CURRENT_CAS'])
+        self.assertNotEqual(actual,A.NEW_CAS)
 class Resume(unittest.TestCase):
     def test_watchdog_natural_completion_full_observation(self):
         from unittest.mock import Mock

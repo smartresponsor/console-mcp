@@ -257,7 +257,15 @@ class AdminHelper(unittest.TestCase):
                 ns={'__name__':'pr559_pin_fixture','__file__':str(successor)}
                 exec(compile(successor.read_bytes(),str(successor),'exec'),ns)
                 self.assertEqual(expected,ns['OLD_CAS'])
-                self.assertEqual(actual,ns['NEW_CAS'])
+                if actual!=ns['NEW_CAS']:
+                    # The next version has a separately reviewed fixture pin.
+                    import ast
+                    tree=ast.parse(Path(__file__).with_name('failed-validation-owner-retirement-regression.py').read_text())
+                    versions={n.targets[0].id:ast.literal_eval(n.value) for n in tree.body
+                              if isinstance(n,ast.Assign) and len(n.targets)==1 and isinstance(n.targets[0],ast.Name)
+                              and n.targets[0].id in ('PREVIOUS_CAS','CURRENT_CAS')}
+                    self.assertEqual(ns['NEW_CAS'],versions['PREVIOUS_CAS'])
+                    self.assertEqual(actual,versions['CURRENT_CAS'])
                 self.admin.approval_file(self.fd,'successor-cas',data)
                 with self.assertRaisesRegex(RuntimeError,'MEMBER_PIN'):
                     self.admin.member(self.fd,'successor-cas',{expected},uid=os.getuid())
