@@ -35,7 +35,8 @@ def load(path,expected):
     with os.fdopen(os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb') as f:
         a=os.fstat(f.fileno());content=f.read(1024*1024+1);z=os.fstat(f.fileno())
     stamp=lambda x:(x.st_dev,x.st_ino,x.st_mode,x.st_uid,x.st_nlink,x.st_size,x.st_mtime_ns,x.st_ctime_ns)
-    need(stamp(s)==stamp(a)==stamp(z)==stamp(path.lstat()) and len(content)==s.st_size and digest(content)==expected,'PR559_MEMBER_PIN:'+path.name)
+    allowed=(expected,) if isinstance(expected,str) else expected
+    need(stamp(s)==stamp(a)==stamp(z)==stamp(path.lstat()) and len(content)==s.st_size and digest(content) in allowed,'PR559_MEMBER_PIN:'+path.name)
     m=types.ModuleType('pr559_'+path.name.replace('-','_').replace('.py',''))
     m.__file__=str(path);exec(compile(content,str(path),'exec'),m.__dict__)
     return m,content,s
@@ -60,6 +61,32 @@ def install(prov,fd,name,content,previous,metadata):
         os.close(f)
         try:os.unlink(tmp,dir_fd=fd)
         except FileNotFoundError:pass
+def wait_prepared_successor(check,*,deadline,clock=time.monotonic,sleep=time.sleep):
+    # Only this specific read-only watchdog transient may be resampled.
+    # Each attempt executes the original full pinned controller witness.
+    # No unit start/stop/disable, no synthetic inactive state or bypass.
+    while True:
+        if clock()>=deadline:raise RuntimeError('PR559_WATCHDOG_OBSERVATION_TIMEOUT')
+        try:
+            result=check()
+            if clock()>=deadline:raise RuntimeError('PR559_WATCHDOG_OBSERVATION_TIMEOUT')
+            return result
+        except ValueError as e:
+            if str(e)!='PAIR_WATCHDOG_IN_FLIGHT':raise
+            remaining=deadline-clock()
+            if remaining<=0:raise RuntimeError('PR559_WATCHDOG_OBSERVATION_TIMEOUT') from e
+            sleep(min(0.5,remaining))
+
+def prior_cas_bytes(cas,fd,installed_raw,new_raw,receipt_pin,receipt_raw,policy_raw):
+    installed_pin=digest(installed_raw)
+    if installed_pin==OLD_CAS:return installed_raw
+    need(installed_pin==NEW_CAS and installed_raw==new_raw,'PR559_CAS_INSTALL_DRIFT')
+    predecessor=cas._read_regular_at(fd,'pr559-prior-cas-'+OLD_CAS+'.bin',0)
+    need(digest(predecessor)==OLD_CAS,'PR559_PRIOR_CAS_ARCHIVE_DRIFT')
+    need(cas._read_regular_at(fd,'pr559-original-validated-'+receipt_pin+'.json',0)==receipt_raw
+         and cas._read_regular_at(fd,'pr559-expired-policy-'+GEN+'.json',0)==policy_raw,'PR559_PRIOR_RECOVERY_ARCHIVE_DRIFT')
+    return predecessor
+
 def original_authority(cfg):
     return dict(owner=OWNER,sourcePathSha256=digest(cfg['sourcePath'].encode()),sha=SHA,
                 operation='validate',policyGeneration=GEN,expiresAt=cfg['authorizationLease']['expiresAt'])
@@ -102,7 +129,8 @@ def main():
     need(os.geteuid()==0,'PR559_ROOT_REQUIRED')
     s=Path(__file__).lstat()
     need(stat.S_ISREG(s.st_mode) and s.st_uid==0 and s.st_nlink==1 and not s.st_mode&0o077,'PR559_SCRIPT_CUSTODY')
-    old,old_raw,old_stat=load(B/'release-policy-cas.py',OLD_CAS)
+    old,installed_raw,old_stat=load(B/'release-policy-cas.py',(OLD_CAS,NEW_CAS))
+    installed_pin=digest(installed_raw)
     # New CAS is copied into the same root-only directory as this operator.
     new,new_raw,_=load(Path(__file__).with_name('release-policy-cas.py'),NEW_CAS)
     broker,_,_=load(B/'release-broker.py',BROKER)
@@ -149,7 +177,10 @@ def main():
             for n,h in (('release-broker.py',BROKER),('release-owner-provision.py',PROV),('release-policy-cas.py',cas_pin)):
                 prov.read_pinned(fd,n,h)
             for n,h in pins.items():need(digest(broker.stable_member(B/n))==h,'PR559_CONTROLLER_PIN:'+n)
-        check_members(OLD_CAS)
+        check_members(installed_pin)
+        old_raw=prior_cas_bytes(old,fd,installed_raw,new_raw,receipt_pin,receipt_raw,policy_raw)
+        if installed_pin==NEW_CAS:
+            report('PR559_CAS_ALREADY_INSTALLED',casSha256=NEW_CAS,policyGeneration=GEN)
         broker.sealed_candidate(SHA)
         prep=runpy.run_path(str(B/'prepare.py'),run_name='pr559_prepare')
         deploy=runpy.run_path(str(B/'deploy.py'),run_name='pr559_deploy')
@@ -164,7 +195,8 @@ def main():
                  and broker._prepare_completion_observation(tx)==tx['prepareCompletion']
                  and broker.stable_member(B/'registry.json')==rr
                  and digest(broker.stable_member(B/'transaction.json'))==JOURNAL,'PR559_VALIDATED_CONTINUITY')
-            prep['verify_prepared_successor'](reg,B,deploy,held)
+            wait_prepared_successor(lambda:prep['verify_prepared_successor'](reg,B,deploy,held),
+                                    deadline=time.monotonic()+120)
             # Warm full scans; no partial read, digest substitution or skipped records.
             samples=[]
             for _ in range(4):
@@ -180,6 +212,13 @@ def main():
                 samples=[rows]
             else:raise RuntimeError('PR559_QUEUE_WITNESS')
             need(w['digest'](w['protected']())==reg['maintenanceBootstrap']['browserIdentitySha256'],'PR559_BROWSER_DRIFT')
+            check_members(cas_pin)
+            need(broker.policy().generation==GEN and old._read_regular_at(fd,'broker-policy.json',0)==policy_raw
+                 and broker.read_transaction(TX).get('transaction')==tx
+                 and broker.terminal_receipt_inventory()==inventory
+                 and broker._prepare_completion_observation(tx)==tx['prepareCompletion']
+                 and broker.stable_member(B/'registry.json')==rr
+                 and digest(broker.stable_member(B/'transaction.json'))==JOURNAL,'PR559_POST_OBSERVATION_DRIFT')
             return dict(schemaVersion=1,kind='expired-validated-requalification-witness',owner=OWNER,
                 policyGeneration=GEN,transactionId=TX,sha=SHA,phase='validated',
                 expiredAt=cfg['authorizationLease']['expiresAt'],originalReceiptSha256=receipt_pin,
@@ -187,7 +226,7 @@ def main():
                 retirementReceiptSha256=RETIRE,failedRefreshReceiptSha256=REFRESH,queueSha256=QUEUE,
                 queueRecords=len(rows),activationAuthorized=False,automaticRetryAllowed=False,
                 continuousAuthorizationVerified=False,controllerInventorySha256=pin(pins),newCasSha256=NEW_CAS)
-        with os.fdopen(os.dup(locks[1]),'rb') as held:witness=observe(held,OLD_CAS)
+        with os.fdopen(os.dup(locks[1]),'rb') as held:witness=observe(held,installed_pin)
         wp=pin(witness)
         report('PR559_REQUALIFICATION_REVIEW',transactionId=TX,originalReceiptSha256=receipt_pin,
                witnessSha256=wp,leaseSeconds=LEASE,queueRecords=witness['queueRecords'],
@@ -200,7 +239,8 @@ def main():
                       originalReceiptSha256=receipt_pin,leaseSeconds=LEASE,expiresAt=time.time()+600,
                       activationAuthorized=False,automaticRetryAllowed=False)
         ap=pin(approval)
-        with os.fdopen(os.dup(locks[1]),'rb') as held:need(observe(held,OLD_CAS)==witness,'PR559_REVIEW_DRIFT')
+        with os.fdopen(os.dup(locks[1]),'rb') as held:need(observe(held,installed_pin)==witness,'PR559_REVIEW_DRIFT')
+        need(time.time()<approval['expiresAt'],'PR559_APPROVAL_EXPIRED')
         archive(old,fd,'pr559-original-validated-'+receipt_pin+'.json',receipt_raw)
         archive(old,fd,'pr559-expired-policy-'+GEN+'.json',policy_raw)
         archive(old,fd,'pr559-requalification-witness-'+wp+'.json',raw(witness))
@@ -208,7 +248,8 @@ def main():
         archive(old,fd,'pr559-prior-cas-'+OLD_CAS+'.bin',old_raw)
         # The CAS source is not a registry-pinned release controller. Install
         # only the independently hash-verified administrative operator.
-        install(prov,fd,'release-policy-cas.py',new_raw,old_raw,old_stat)
+        if installed_pin==OLD_CAS:
+            install(prov,fd,'release-policy-cas.py',new_raw,old_raw,old_stat)
         prov.read_pinned(fd,'release-policy-cas.py',NEW_CAS)
         release()
         def attest(generation,owner,transaction,held):
@@ -236,7 +277,12 @@ def main():
              and broker.terminal_receipt_inventory()==inventory
              and broker._prepare_completion_observation(tx)==tx['prepareCompletion']
              and broker.stable_member(B/'registry.json')==rr,'PR559_POST_CAS_REVIEW_REQUIRED')
-        with os.fdopen(os.dup(locks[1]),'rb') as held:prep['verify_prepared_successor'](reg,B,deploy,held)
+        with os.fdopen(os.dup(locks[1]),'rb') as held:
+            wait_prepared_successor(lambda:prep['verify_prepared_successor'](reg,B,deploy,held),
+                                    deadline=time.monotonic()+max(0,min(120,approval['expiresAt']-time.time())))
+        need(time.time()<approval['expiresAt'] and broker.policy().generation==receipt['generation']
+             and receipt['expiresAt']-time.time()>300 and broker.read_transaction(TX).get('transaction')==tx
+             and broker._prepare_completion_observation(tx)==tx['prepareCompletion'], 'PR559_POST_CAS_REVIEW_REQUIRED')
         result=build_requalification(tx,cfg,receipt_pin,wp,ap,receipt['generation'],time.time())
         broker.write_transaction(TX,result)
         need(broker.read_transaction(TX).get('transaction')==result

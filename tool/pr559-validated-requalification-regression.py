@@ -139,4 +139,48 @@ class Receipt(unittest.TestCase):
         self.tx['validationRequalification']={}
         with self.assertRaisesRegex(RuntimeError,'RECEIPT_SCOPE'):self.build()
     def test_exact_new_cas_pin(self):self.assertEqual(A.digest((ROOT/'release-policy-cas.py').read_bytes()),A.NEW_CAS)
+class Resume(unittest.TestCase):
+    def test_watchdog_natural_completion_full_observation(self):
+        from unittest.mock import Mock
+        fn=Mock(side_effect=[ValueError('PAIR_WATCHDOG_IN_FLIGHT'),ValueError('PAIR_WATCHDOG_IN_FLIGHT'),'full-pass'])
+        ticks=[0.0]
+        sleeps=[]
+        def sleep(n):sleeps.append(n);ticks[0]+=n
+        self.assertEqual(A.wait_prepared_successor(fn,deadline=3,clock=lambda:ticks[0],sleep=sleep),'full-pass')
+        self.assertEqual(fn.call_count,3)
+        self.assertEqual(sleeps,[0.5,0.5])
+    def test_watchdog_timeout_never_grants(self):
+        ticks=[0.0]
+        def check():raise ValueError('PAIR_WATCHDOG_IN_FLIGHT')
+        def sleep(n):ticks[0]+=n
+        with self.assertRaisesRegex(RuntimeError,'WATCHDOG_OBSERVATION_TIMEOUT'):
+            A.wait_prepared_successor(check,deadline=1,clock=lambda:ticks[0],sleep=sleep)
+    def test_other_errors_not_resampled(self):
+        from unittest.mock import Mock
+        for err in (ValueError('PAIR_RUNTIME_PLAN_DRIFT'),RuntimeError('SUCCESSOR_VALIDATE_ARCHIVE_DRIFT'),ValueError('PAIR_WATCHDOG_IN_FLIGHT_EXTRA')):
+            fn=Mock(side_effect=err);sleep=Mock()
+            with self.assertRaises(type(err)):A.wait_prepared_successor(fn,deadline=1,clock=lambda:0,sleep=sleep)
+            self.assertEqual(fn.call_count,1);sleep.assert_not_called()
+    def test_late_success_denied(self):
+        ticks=[0.]
+        def check():ticks[0]=2;return True
+        with self.assertRaisesRegex(RuntimeError,'WATCHDOG_OBSERVATION_TIMEOUT'):
+            A.wait_prepared_successor(check,deadline=1,clock=lambda:ticks[0])
+    def test_exact_installed_successor_resume(self):
+        from types import SimpleNamespace
+        prior=b'fixture old';new=b'fixture new';receipt=b'original validated';policy=b'expired policy';rp=A.digest(receipt)
+        with patch.object(A,'OLD_CAS',A.digest(prior)),patch.object(A,'NEW_CAS',A.digest(new)):
+            members={'pr559-prior-cas-'+A.OLD_CAS+'.bin':prior,
+                     'pr559-original-validated-'+rp+'.json':receipt,
+                     'pr559-expired-policy-'+A.GEN+'.json':policy}
+            cas=SimpleNamespace(_read_regular_at=lambda fd,n,uid:members[n])
+            self.assertEqual(A.prior_cas_bytes(cas,0,new,new,rp,receipt,policy),prior)
+            self.assertEqual(A.prior_cas_bytes(cas,0,prior,new,rp,receipt,policy),prior)
+            for n in list(members):
+                old=members[n];members[n]=b'corrupt'
+                with self.subTest(n=n),self.assertRaisesRegex(RuntimeError,'ARCHIVE_DRIFT'):
+                    A.prior_cas_bytes(cas,0,new,new,rp,receipt,policy)
+                members[n]=old
+            with self.assertRaisesRegex(RuntimeError,'CAS_INSTALL_DRIFT'):
+                A.prior_cas_bytes(cas,0,b'foreign',new,rp,receipt,policy)
 if __name__=='__main__':unittest.main(verbosity=2)
