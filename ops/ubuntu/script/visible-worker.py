@@ -6,6 +6,17 @@ import signal
 import subprocess
 import time
 import urllib.request
+# The service environment may select the reviewed standalone layout. Keep
+# the historical default until deployment switches the service and its access.
+worker_layout = os.environ.get('BROWSER_MCP_VISIBLE_WORKER_LAYOUT', 'legacy')
+worker_entries = {
+    'legacy': '/home/alex/smartresponse/mcp/looping/browsing/playwright-worker/src/worker.js',
+    'standalone': '/home/alex/smartresponse/mcp/browsing-mcp/playwright-worker/src/worker.js',
+}
+if worker_layout not in worker_entries:
+    raise RuntimeError('VISIBLE_WORKER_LAYOUT_INVALID')
+worker_entry = worker_entries[worker_layout]
+
 running = True
 signal.signal(signal.SIGTERM, lambda *_: globals().update(running=False))
 child = None
@@ -31,7 +42,7 @@ try:
                    'BROWSER_MCP_EXTERNAL_VISIBLE_BROWSER': 'true', 'BROWSER_MCP_REMOTE_DEBUGGING_PORT': '9224',
                    'BROWSER_MCP_USER_DATA_DIR': '/home/alex/.config/console-mcp-edge-visible',
                    'PORT': '8793'}
-            child = subprocess.Popen(['/usr/bin/node', '/home/alex/smartresponse/mcp/looping/browsing/playwright-worker/src/worker.js'], env=env)
+            child = subprocess.Popen(['/usr/bin/node', worker_entry], env=env)
         time.sleep(2)
 finally:
     if child and child.poll() is None:
