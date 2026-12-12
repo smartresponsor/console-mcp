@@ -1,9 +1,11 @@
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import path from "node:path";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
+const infrastructureRoot = path.resolve(process.env.MCP_INFRASTRUCTURE_ROOT || path.join(root, "..", "infrastructure"));
 const suites = [
-  ["catalog", "Console registry", "static", "Unique canonical declarations and known admission projection", ["tool/validate-console-tool-catalog.mjs"]],
+  ["catalog", "Infrastructure", "static", "Unique canonical declarations and runtime registration parity", [path.join(infrastructureRoot, "admission", "validate-console-tool-catalog.mjs"), root]],
   ["repo", "Repo Facade", "in-memory SDK", "Exact 8/39/41 profiles, review exclusions and schema parity", ["tool/repo-facade-projection-regression.mjs"]],
   ["git", "Repo", "disposable Git repository", "Ignored untracked-file preference does not hide local work", ["tool/git-peer-untracked-regression.mjs"]],
   ["windows", "Infrastructure", "synthetic Windows records", "Windows observation normalization; not Windows provider acceptance", ["tool/infrastructure-windows-supplements-regression.mjs"]],
