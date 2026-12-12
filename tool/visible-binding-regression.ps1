@@ -1,13 +1,20 @@
-param([switch]$Full, [switch]$Smoke, [switch]$Admission, [switch]$Remainder)
+param([switch]$Full, [switch]$Smoke, [switch]$Admission, [switch]$Remainder, [string]$InfrastructureRoot)
 $ErrorActionPreference = 'Stop'
 if ($Smoke) { & npm run smoke; exit $LASTEXITCODE }
 if ($Full) { & npm test; exit $LASTEXITCODE }
 if ($Admission) {
-    & npm run admission:check
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-    & node (Join-Path $PSScriptRoot 'validate-capability-admission.mjs')
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-    & node (Join-Path $PSScriptRoot 'validate-capability-admission-diff.mjs')
+    # Administrative validation is owned by Infrastructure. This explicit
+    # compatibility mode is independent of the normal browser regression path.
+    $consoleRoot = Split-Path -Parent $PSScriptRoot
+    if ([string]::IsNullOrWhiteSpace($InfrastructureRoot)) {
+        $InfrastructureRoot = Join-Path (Split-Path -Parent $consoleRoot) 'infrastructure'
+    }
+    $InfrastructureRoot = [System.IO.Path]::GetFullPath($InfrastructureRoot)
+    $entrypoint = Join-Path $InfrastructureRoot 'admission/qualify-console-admission.mjs'
+    if (-not (Test-Path -LiteralPath $entrypoint -PathType Leaf)) {
+        throw "Infrastructure admission entrypoint not found: $entrypoint"
+    }
+    & node $entrypoint $consoleRoot '--git'
     exit $LASTEXITCODE
 }
 if ($Remainder) {
