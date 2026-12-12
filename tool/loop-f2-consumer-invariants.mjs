@@ -7,11 +7,12 @@ const registry = CanonicalToolRegistry.build((sink) => {
 });
 const before = registry.forAllConsumers();
 const engine = registry.forSecondToken("chatgpt", "engine");
-assert.equal(engine.toolCount, 26);
+assert.equal(engine.toolCount, LOOPING_OWNED_TOOL_NAMES.length);
+assert.equal(engine.toolCount, 27, "Current published Looping contract");
 const network = registry.forSecondToken("chatgpt", "network");
 const main = registry.forConsumerExcluding("chatgpt", network.toolNames);
 const afterMain = excludeLoopingFromMainChatGpt(registry, main, engine);
-assert.equal(afterMain.toolCount, main.toolCount - 26);
+assert.equal(afterMain.toolCount, main.toolCount - engine.toolCount);
 for (const name of engine.toolNames) assert.equal(afterMain.toolNames.has(name), false);
 for (const name of network.toolNames) assert.equal(afterMain.toolNames.has(name), false);
 assert.deepEqual(registry.forConsumer("codex"), before.codex, "Codex projection changed");
