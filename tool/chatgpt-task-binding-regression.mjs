@@ -60,3 +60,6 @@ process.stdout.write(`${JSON.stringify({
   missing_status: missing.status,
   ambiguous_status: ambiguous.status,
 })}\n`);
+
+// The watch/loop diagnostics are part of the existing task-binding regression.
+await import("./chatgpt-watch-binding-diagnostic-regression.mjs");
