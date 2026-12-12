@@ -15,6 +15,7 @@ import { resolveRepositoryScopeWithBinding } from "../service/repository-binding
 import { startRepositoryWorkerCommand } from "../Infrastructure/Process/RepositoryWorkerHost.js";
 import { buildCodeMemoryGraphSearchPlan, buildWorkspaceUmbrellaWarning, isWorkspaceUmbrellaRoot, resolveCompactCodeMemoryScope } from "../Application/CodeMemory/CodeMemoryScope.js";
 import { buildConsoleMutationToolRegistration, buildConsoleToolRegistration, textResult } from "./common.js";
+import { discoverSymfonyConsole, hasSymfonyEnvironmentArgument } from "./symfony-console-discovery.js";
 
 const deniedComposerScriptFragments = [
   "deploy", "publish", "push", "upload", "migrate", "migration:execute",
@@ -936,12 +937,12 @@ async function startSymfonyConsole(policy: ConsolePolicy, input: SymfonyConsoleI
   if (!commandPolicy.allowed) {
     throw new Error(`COMMAND_NOT_ALLOWED: Symfony command '${input.command}' is blocked by policy (${commandPolicy.reason}).`);
   }
-  const discovered = await discoverSymfonyCommands(cwd, input.env);
-  if (!discovered.has(input.command)) throw new Error(`COMMAND_NOT_FOUND: Symfony command is not registered in this workspace: ${input.command}`);
+  const discovered = await discoverSymfonyCommands(cwd, input, commandPolicy.riskClass === "maintenance");
+  if (!discovered.commands.has(input.command)) throw new Error(`COMMAND_NOT_FOUND: Symfony command is not registered in this workspace: ${input.command}`);
 
   const suppliedArgs = input.arguments ?? [];
   const args = ["bin/console", input.command, ...suppliedArgs];
-  if (!suppliedArgs.some((argument) => argument === "--env" || argument.startsWith("--env="))) args.push(`--env=${input.env}`);
+  if (discovered.supportsEnvironment && !suppliedArgs.some((argument) => argument === "--env" || argument.startsWith("--env="))) args.push(`--env=${input.env}`);
   if (input.noInteraction && !suppliedArgs.includes("--no-interaction")) args.push("--no-interaction");
 
   return {
@@ -966,11 +967,11 @@ async function runSymfonyConsole(policy: ConsolePolicy, input: SymfonyConsoleInp
   if (!commandPolicy.allowed) {
     throw new Error(`COMMAND_NOT_ALLOWED: Symfony command '${input.command}' is blocked by policy (${commandPolicy.reason}).`);
   }
-  const discovered = await discoverSymfonyCommands(cwd, input.env);
-  if (!discovered.has(input.command)) throw new Error(`COMMAND_NOT_FOUND: Symfony command is not registered in this workspace: ${input.command}`);
+  const discovered = await discoverSymfonyCommands(cwd, input, commandPolicy.riskClass === "maintenance");
+  if (!discovered.commands.has(input.command)) throw new Error(`COMMAND_NOT_FOUND: Symfony command is not registered in this workspace: ${input.command}`);
   const suppliedArgs = input.arguments ?? [];
   const args = ["bin/console", input.command, ...suppliedArgs];
-  if (!suppliedArgs.some((argument) => argument === "--env" || argument.startsWith("--env="))) args.push(`--env=${input.env}`);
+  if (discovered.supportsEnvironment && !suppliedArgs.some((argument) => argument === "--env" || argument.startsWith("--env="))) args.push(`--env=${input.env}`);
   if (input.noInteraction && !suppliedArgs.includes("--no-interaction")) args.push("--no-interaction");
   return {
     ...(await runAllowedScript(policy, input.workspacePath, "php", args, input.timeoutMs ?? 120000)),
@@ -979,10 +980,14 @@ async function runSymfonyConsole(policy: ConsolePolicy, input: SymfonyConsoleInp
   };
 }
 
-async function discoverSymfonyCommands(cwd: string, env: "dev" | "test" | "prod"): Promise<Set<string>> {
-  const result = await runSupervisedCommand(cwd, "php", ["bin/console", "list", "--raw", "--no-ansi", `--env=${env}`], 60000, 2 * 1024 * 1024);
-  if (!result.ok) throw new Error(`COMMAND_DISCOVERY_FAILED: unable to list Symfony commands (exit ${result.exitCode}).`);
-  return new Set(result.stdout.split(/\r?\n/).map((line) => line.trim().split(/\s+/, 1)[0]).filter(Boolean));
+async function discoverSymfonyCommands(cwd: string, input: SymfonyConsoleInput, maintenance: boolean) {
+  const allowStandalone = maintenance && !/(^|:)fixtures?:load(?:$|:)/i.test(input.command) &&
+    !hasSymfonyEnvironmentArgument(input.arguments ?? []);
+  return discoverSymfonyConsole(
+    args => runSupervisedCommand(cwd, "php", args, 60000, 2 * 1024 * 1024),
+    input.env,
+    allowStandalone,
+  );
 }
 
 function classifySymfonyCommand(command: string, env: "dev" | "test" | "prod", args: string[]): { allowed: boolean; riskClass: "maintenance" | "controlled-mutation" | "blocked"; reason: string } {
