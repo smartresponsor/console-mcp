@@ -1,4 +1,4 @@
-import { assertDeploymentProducerSupported } from "../Infrastructure/Process/DeploymentAdmission.js";
+import { assertDeploymentProducerSupported } from "../Infrastructure/Process/DeploymentCommissioning.js";
 /**
  * Canonical Console MCP SSH adapter. No user-supplied host, credentials or CLI.
  * Python Scrapli worker is separate protocol engine, not another MCP runtime.
