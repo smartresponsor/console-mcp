@@ -1,3 +1,4 @@
-$ErrorActionPreference='Stop'
-& node (Join-Path $PSScriptRoot 'console-tool-admission-projection-cli.mjs') --write
-if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
+param([string]$InfrastructureRoot)
+$ErrorActionPreference = 'Stop'
+& (Join-Path $PSScriptRoot 'console-tool-admission-projection.ps1') -Mode write -InfrastructureRoot $InfrastructureRoot
+exit $LASTEXITCODE
