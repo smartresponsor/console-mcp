@@ -7,16 +7,8 @@ const HELPER="/opt/console-mcp-deploy/admission-lock.py";
 const HELPER_SHA256="5a7f473529e5dd15cda8fb95efbf2ce0aa56b22e066e9e778efd7348e8e92570";
 type Frame={ok:true,status:"ADMISSION_LOCKED"|"ADMISSION_RELEASED",mode:"shared",nonce:string};
 type SessionResult<T>={value:T,disposition:"release_confirmed"|"retain_recovery"};
-export function deploymentAdmissionRequired():boolean{
- const setting=process.env.CONSOLE_MCP_DEPLOYMENT_ADMISSION;
- if(setting===undefined||setting==="disabled")return false;
- if(setting!=="required"||process.platform!=="linux")throw new Error("DEPLOYMENT_ADMISSION_CONFIGURATION_INVALID");
- return true;
-}
-/** Do not silently opt out of the fence on a producer lacking durable custody. */
-export function assertDeploymentProducerSupported(producer:string):void{
- if(deploymentAdmissionRequired())throw new Error("DEPLOYMENT_PRODUCER_NOT_ADMITTED:"+producer);
-}
+import {deploymentAdmissionRequired} from "./DeploymentCommissioning.js";
+export {deploymentAdmissionRequired,assertDeploymentProducerSupported} from "./DeploymentCommissioning.js";
 function verifiedHelper():void{
  for(const name of ["/","/opt","/opt/console-mcp-deploy"]){
   const st=lstatSync(name);
