@@ -4,6 +4,13 @@ set -euo pipefail
 [[ $EUID == 0 ]] || { echo 'Interactive root authorization required' >&2; exit 77; }
 root=/home/alex/smartresponse/mcp/console-mcp
 candidate="${1:-$root/tmp/visible-runtime-20261015}"
+# Keep the installer and visible-worker.py on the same explicit layout.
+worker_layout="${2:-legacy}"
+case "$worker_layout" in
+  legacy) worker_root=/home/alex/smartresponse/mcp/looping/browsing/playwright-worker ;;
+  standalone) worker_root=/home/alex/smartresponse/mcp/browsing-mcp/playwright-worker ;;
+  *) echo 'VISIBLE_WORKER_LAYOUT_INVALID' >&2; exit 2 ;;
+esac
 case "$candidate" in "$root"/tmp/visible-runtime-*) ;; *) echo "Unexpected staging path" >&2; exit 1 ;; esac
 cd "$candidate"
 sha256sum --check --quiet reviewed.sha256
@@ -13,15 +20,15 @@ id console-mcp-visible >/dev/null 2>&1 || useradd --system --user-group --home-d
 install -d -m 0755 /etc/systemd/system/console-mcp.service.d
 printf '[Service]\nSupplementaryGroups=console-mcp-desktop\n' > /etc/systemd/system/console-mcp.service.d/60-desktop-ipc.conf
 # Worker receives only its shared worker credential, never Console's bearer/OAuth secrets.
-python3 - <<'CONFIG'
+python3 - "$worker_layout" <<'CONFIG'
 from pathlib import Path
-import os, pwd, grp
+import os, pwd, grp, sys
 entries = dict(line.split('=', 1) for line in Path('/etc/console-mcp/browsing.env').read_text().splitlines() if line and not line.startswith('#') and '=' in line)
 token = entries.get('BROWSER_MCP_BROWSER_WORKER_TOKEN', '').strip()
 if not token or '\n' in token:
     raise SystemExit('Worker credential missing')
 p = Path('/etc/console-mcp/visible-worker.env')
-p.write_text('BROWSER_MCP_BROWSER_WORKER_TOKEN=' + token + '\n')
+p.write_text('BROWSER_MCP_BROWSER_WORKER_TOKEN=' + token + '\n' + 'BROWSER_MCP_VISIBLE_WORKER_LAYOUT=' + sys.argv[1] + '\n')
 os.chown(p, 0, grp.getgrnam('console-mcp-visible').gr_gid)
 os.chmod(p, 0o640)
 CONFIG
@@ -42,7 +49,7 @@ if libc.renameat2(-100, os.fsencode(sys.argv[1]), -100, os.fsencode(sys.argv[2])
     raise OSError(ctypes.get_errno(), 'Atomic dist exchange failed')
 PY
 setfacl -m u:console-mcp-visible:r-- "$root/ops/ubuntu/script/visible-worker.py" "$root/ops/ubuntu/script/desktop-agent-client.py"
-setfacl -R -m u:console-mcp-visible:r-X /home/alex/smartresponse/mcp/looping/browsing/playwright-worker/src /home/alex/smartresponse/mcp/looping/browsing/playwright-worker/node_modules
+setfacl -R -m u:console-mcp-visible:r-X "$worker_root/src" "$worker_root/node_modules"
 install -d -m 0755 /etc/systemd/system/console-mcp-browser.service.d
 python3 - <<'INDEPENDENCE'
 from pathlib import Path
