@@ -1,4 +1,4 @@
-import { assertDeploymentProducerSupported } from "./DeploymentAdmission.js";
+import { assertDeploymentProducerSupported } from "./DeploymentCommissioning.js";
 import path from "node:path";
 import { realpathSync } from "node:fs";
 import { isOwnerManagedGitPath } from "./GitOwnershipContract.js";
