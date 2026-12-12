@@ -1,4 +1,4 @@
-param([switch]$TrustWorktree, [ValidateSet('fixtures', 'test', 'admission')][string]$Check = 'fixtures')
+param([switch]$TrustWorktree, [ValidateSet('fixtures', 'test', 'admission')][string]$Check = 'fixtures', [string]$InfrastructureRoot)
 $ErrorActionPreference = 'Stop'
 if ($TrustWorktree) {
   @'
@@ -13,9 +13,21 @@ if (result.isError) process.exit(1);
   if ($LASTEXITCODE) { exit $LASTEXITCODE }
 }
 $failures = 0
+if ($Check -eq 'admission') {
+  $consoleRoot = Split-Path -Parent $PSScriptRoot
+  if ([string]::IsNullOrWhiteSpace($InfrastructureRoot)) {
+      $InfrastructureRoot = Join-Path (Split-Path -Parent $consoleRoot) 'infrastructure'
+  }
+  $InfrastructureRoot = [System.IO.Path]::GetFullPath($InfrastructureRoot)
+  # Check external authority and the Console runtime copy together.
+  & node (Join-Path $InfrastructureRoot 'admission/validate-runtime-admission-copy.mjs') $consoleRoot $InfrastructureRoot
+  if ($LASTEXITCODE -ne 0) { $failures++ }
+  if ($IsWindows) { & npm.cmd run smoke:admission } else { & npm run smoke:admission }
+  if ($LASTEXITCODE -ne 0) { $failures++ }
+  exit $failures
+}
 $commands = switch ($Check) {
   'test' { ,@(@('test')) }
-  'admission' { ,@(@('run','admission:check'), @('run','smoke:admission')) }
   default { ,@(@('tool/visible-browser-session-regression.mjs'), @('tool/web-domain-bridge-regression.mjs')) }
 }
 foreach ($command in $commands) {
