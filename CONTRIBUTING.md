@@ -25,14 +25,14 @@ setup for source checks, not a browser or platform-integration setup.
 ## Clean-room source checks
 
 In a disposable checkout, an operator can check the documentation and admission
-manifest with only Node and npm, before installing any npm packages:
+manifest with Node and npm and a compatible sibling Infrastructure checkout (or `MCP_INFRASTRUCTURE_ROOT`), before installing any npm packages:
 
 ```sh
 node tool/public-doc-drift-check.mjs
 npm run admission:check
 ```
 
-These two checks do not need a Browsing checkout, a configured connector,
+The admission check uses Infrastructure's authoritative projection; the documentation check does not require Infrastructure. These two checks do not need a Browsing checkout, a configured connector,
 operator credentials, or a listening service. After the locked install above,
 the source build and synthetic regression below can be checked separately.
 Record the checked-out commit, OS, Node version, and which commands passed,
