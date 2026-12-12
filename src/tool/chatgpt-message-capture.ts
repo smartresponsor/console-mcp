@@ -768,9 +768,17 @@ async function findChatGptTarget(input: z.infer<typeof messageCaptureInputSchema
     }
   }
   const exactTargetMatches = input.expectedTargetId ? candidates.filter((candidate) => candidate.id === input.expectedTargetId) : [];
-  if (exactTargetMatches.length > 0) {
-    const target = exactTargetMatches.find((candidate) => candidate.chat_id !== null) ?? exactTargetMatches[0] ?? null;
-    return { ok: target !== null, status: target === null ? "NEED_BINDING" : "BOUND", target, candidates, scans };
+  if (exactTargetMatches.length > 1) {
+    return { ok: false, status: "TARGET_BINDING_AMBIGUOUS", target: null, candidates, scans };
+  }
+  if (exactTargetMatches.length === 1) {
+    const target = exactTargetMatches[0];
+    // A browser target can navigate to a different conversation while retaining
+    // its ID. Both explicit identities must agree before any DOM operation.
+    if (input.preferredChatId && target.chat_id !== input.preferredChatId) {
+      return { ok: false, status: "CHAT_TARGET_BINDING_MISMATCH", target: null, candidates, scans };
+    }
+    return { ok: true, status: "BOUND", target, candidates, scans };
   }
 
   const chatMatches = input.preferredChatId ? candidates.filter((candidate) => candidate.chat_id === input.preferredChatId) : [];

@@ -70,6 +70,11 @@ try {
   assertUnbound(await watch({ preferredChatId: "missing-chat" }), "NEED_EXACT_BINDING");
   inventory = [fixtureTarget("exact"), fixtureTarget("duplicate")];
   assertUnbound(await watch({ preferredChatId: chatId }), "CHAT_BINDING_AMBIGUOUS");
+  inventory = [fixtureTarget("exact"), fixtureTarget("other", otherChatId)];
+  assertUnbound(await watch({ preferredChatId: otherChatId, expectedTargetId: "exact" }), "CHAT_TARGET_BINDING_MISMATCH");
+  assertUnbound(await watch({ preferredChatId: "missing-chat", expectedTargetId: "exact" }), "CHAT_TARGET_BINDING_MISMATCH");
+  inventory = [fixtureTarget("exact"), fixtureTarget("exact", otherChatId)];
+  assertUnbound(await watch({ preferredChatId: chatId, expectedTargetId: "exact" }), "TARGET_BINDING_AMBIGUOUS");
   assert.equal(evaluations, 0, "unbound requests must not evaluate any page");
 
   inventory = [];
@@ -90,14 +95,19 @@ try {
   assert.equal(exact.selected.id, "exact");
   assert.equal(evaluations, 1);
 
+  const rebound = await watch({ preferredChatId: chatId, expectedTargetId: "closed-target" });
+  assert.equal(rebound.ok, true);
+  assert.equal(rebound.selected.id, "exact");
+  assert.equal(evaluations, 2);
+
   failEvaluate = true;
   const broken = await watch({ preferredChatId: chatId, expectedTargetId: "exact" });
   assert.equal(broken.ok, false);
   assert.equal(broken.status, "TRANSPORT_UNHEALTHY");
   assert.equal(broken.decision.evidence.devtools_ok, false);
   assert.equal(broken.decision.evidence.chat_binding_ok, true);
-  assert.equal(evaluations, 2);
-  console.log(JSON.stringify({ ok: true, cases: 7, exactBindingPreserved: true }));
+  assert.equal(evaluations, 3);
+  console.log(JSON.stringify({ ok: true, cases: 11, exactBindingPreserved: true }));
 } finally {
   globalThis.WebSocket = originalWebSocket;
   await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
