@@ -17,6 +17,12 @@ export function resolveMcpSiblingRepository(name: "browsing" | "looping", reposi
   };
   const hasDefinitions = (directory: string) => name !== "browsing"
     || existsSync(resolve(directory, "mcp-server", "src", "web-domain-tool-definitions.cjs"));
+  // Standalone MCP checkout names take precedence over legacy directory names.
+  // Keep the historical lookup when the standalone component is absent.
+  const standalone = resolve(parent, `${name}-mcp`);
+  const namedStandalone = find(parent, `${name}-mcp`);
+  if (existsSync(standalone) && hasDefinitions(standalone)) return standalone;
+  if (namedStandalone && hasDefinitions(namedStandalone)) return namedStandalone;
   const sibling = find(parent, name);
   if (sibling && hasDefinitions(sibling)) return sibling;
   if (existsSync(preferred) && hasDefinitions(preferred)) return preferred;
