@@ -249,12 +249,19 @@ async function clickLatestAssistantMessageControl(input: z.infer<typeof messageC
 async function probeChatGptWatch(input: z.infer<typeof watchProbeInputSchema>): Promise<Record<string, unknown>> {
   const tabResult = await findChatGptTarget(input);
   if (!tabResult.ok || tabResult.target === null) {
+    // A successful inventory establishes CDP reachability, not a unique chat
+    // binding. Do not diagnose a healthy transport as down or recommend a
+    // refresh when the caller actually needs to supply an exact binding.
+    const devtoolsOk = tabResult.scans.some(scan =>
+      typeof scan === "object" && scan !== null && "ok" in scan && scan.ok === true);
+    const status = devtoolsOk ? "CHAT_BINDING_LOST" : "TRANSPORT_UNHEALTHY";
     return {
       ...tabResult,
       ok: false,
-      status: "TRANSPORT_UNHEALTHY",
+      status,
+      binding_status: tabResult.status,
       probe: null,
-      decision: planChatGptWatchNext({ ...input, devtoolsOk: false, chatBindingOk: false, currentStatus: "TRANSPORT_UNHEALTHY" }),
+      decision: planChatGptWatchNext({ ...input, devtoolsOk, chatBindingOk: false, currentStatus: status }),
       policy: buildWatchPolicy(),
     };
   }
