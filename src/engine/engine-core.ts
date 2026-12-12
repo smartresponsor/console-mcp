@@ -1,4 +1,4 @@
-import { assertDeploymentProducerSupported, deploymentAdmissionRequired, withDeploymentSharedAdmission } from "../Infrastructure/Process/DeploymentAdmission.js";
+import { assertDeploymentProducerSupported, deploymentAdmissionRequired } from "../Infrastructure/Process/DeploymentCommissioning.js";
 import { assertEngineOwnedDirectory, durableEngineWrite, durableEngineAppend, readEngineRevision, acquireDurableEngineLock, releaseDurableEngineLock, syncEngineDirectory } from "./EngineDurablePublication.js";
 import { maintenanceReplayHeld, maintenanceReplayDenied, maintenanceReplayNewTaskSuffix } from "./maintenance-replay-hold.js";
 import { mkdir, open, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
@@ -642,6 +642,7 @@ export async function workerTick(paths: EnginePaths, taskId?: string): Promise<R
       await assertEngineOwnedDirectory(paths.sessionDir)!==path.join(run,"session") ||
       await realpath(path.dirname(paths.eventLog))!==await assertEngineOwnedDirectory(paths.logDir) ||
       path.basename(paths.eventLog)!=="event.jsonl") throw new Error("DEPLOYMENT_PRODUCER_NOT_ADMITTED:engine_tick_paths");
+  const { withDeploymentSharedAdmission } = await import("../Infrastructure/Process/DeploymentAdmission.js");
   return withDeploymentSharedAdmission(async()=>{
     const result=await workerTickInternal(paths,taskId,true,true);
     return {value:result,disposition:"release_confirmed"};
