@@ -21,6 +21,11 @@ export type ExternalWatchdogHost = {
 };
 
 export async function startExternalWatchdogHost(workspaceRoot: string): Promise<ExternalWatchdogHost> {
+  // This controls only legacy in-process extensions, not the independent
+  // system watchdog, service manager, or deployment/authorization fences.
+  if (process.env.CONSOLE_MCP_EXTERNAL_WATCHDOG_HOST === "disabled") {
+    return { loaded: [], stop: async () => {} };
+  }
   const loaded: LoadedWatchdog[] = [];
   for (const manifestPath of discoverManifests(workspaceRoot)) {
     try {
