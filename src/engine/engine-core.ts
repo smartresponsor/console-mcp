@@ -1887,7 +1887,15 @@ async function ensureWriteRuntime(paths: EnginePaths): Promise<void> {
 }
 
 async function ensureReadRuntime(paths: EnginePaths): Promise<void> {
-  await Promise.all([mkdir(paths.taskDir, { recursive: true }), mkdir(paths.logDir, { recursive: true })]);
+  // Observation must not provision runtime directories. Missing state is empty;
+  // malformed or inaccessible state remains an error, not a healthy empty view.
+  await Promise.all([paths.taskDir, paths.logDir].map(async (directory) => {
+    try {
+      if (!(await stat(directory)).isDirectory()) throw new Error("ENGINE_READ_RUNTIME_NOT_DIRECTORY");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+  }));
 }
 
 async function writeExecutorRequest(paths: EnginePaths, task: EngineTask, phaseBefore: string): Promise<Record<string, unknown>> {
