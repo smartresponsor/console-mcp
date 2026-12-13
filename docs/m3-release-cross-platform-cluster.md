@@ -23,7 +23,7 @@ references, not credentials, browser data, or raw process arguments.
 | After a canary | Same transaction and generation; observed candidate SHA, manifest and runtime identity; authenticated check of each selected profile and required browser/session continuity. A selected candidate, open port, or healthy watchdog alone does not prove cutover. |
 | After a rollback drill | The restored SHA **and** manifest/entrypoint hash match the recorded rollback target. Verify the observed process belongs to that payload and repeat the same authenticated and continuity checks. A rollback may create a new PID; verify process identity, not PID equality. |
 
-On **Ubuntu Gold**, use the [release broker transaction receipt](../ops/ubuntu/deployment/RELEASE-BROKER.md)
+On **Ubuntu Gold**, use the [release broker transaction receipt](https://github.com/smartresponsor/infrastructure/blob/5c682c244ae85588fe5462142d513147863b4a27/documentation/deployment/RELEASE-BROKER.md)
 and verify deployed identity independently of the registry;
 [reconciliation status](../ops/ubuntu/deployment/RELEASE-RECONCILIATION.md)
 alone is not live mount or process evidence. On **Windows Silver**, use the
