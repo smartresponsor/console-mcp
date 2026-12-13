@@ -1,4 +1,4 @@
-import { chromium } from '/home/alex/smartresponse/mcp/looping/browsing/playwright-worker/node_modules/playwright-core/index.mjs';
+import { chromium } from '/home/alex/smartresponse/mcp/browser-mcp/playwright-worker/node_modules/playwright-core/index.mjs';
 import { mkdir, stat, readdir } from 'node:fs/promises';
 import { resolve, basename, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
