@@ -40,7 +40,7 @@ import { registerGitRepoPeerTools } from "./tool/git-repo-peer.js";
 import { registerGitWorktreeTools } from "./tool/git-worktree.js";
 import { registerJsonTransportTool } from "./tool/json-transport.js";
 import { transportFacadeToolNames } from "./engine/transport-facade-tools.js";
-import { repoFacadeToolNames, ownerRepoFacadeToolNames, excludeOwnerRepositoryTools } from "./engine/repo-facade-tools.js";
+import { GIT_FACADE_IDENTITY, gitFacadeToolNames, gitFacadeOwnerToolNames, excludeGitFacadeOwnerTools } from "./engine/repo-facade-tools.js";
 import { SMARTRESPONSE_ROOT } from "./Infrastructure/Process/GitOwnershipContract.js";
 import { releaseTransactionFacadeToolNames, releaseExtendedFacadeToolNames, RELEASE_TRANSACTION_FACADE_TOOL_NAMES, RELEASE_LIFECYCLE_CANDIDATE_NAMES } from "./engine/release-transaction-facade-tools.js";
 import { registerReleaseBrokerTools } from "./tool/release-broker.js";
@@ -306,7 +306,7 @@ const releaseFacadeProjection: ConsumerToolProjection = {
   toolCount: releaseFacadeToolNames.size,
 };
 // Legacy eight remain exclusive even when the optional facade is disabled.
-const repoOwnedNames = repoFacadeToolNames(
+const repoOwnedNames = gitFacadeToolNames(
   new Set(canonicalRegistry.descriptors.map((descriptor) => descriptor.name)),
   canonicalRegistry.forConsumer("chatgpt").toolNames,
 );
@@ -315,17 +315,17 @@ const repoExcluded = new Set([...canonicalRegistry.forConsumer("chatgpt").toolNa
 for (const name of repoOwnedNames) repoExcluded.add(name);
 consumerProjections.chatgpt = canonicalRegistry.forConsumerExcluding("chatgpt", repoExcluded);
 const repoFacadeNames = repoFacadeEnabled
-  ? (repoOwnerRouting ? ownerRepoFacadeToolNames(
+  ? (repoOwnerRouting ? gitFacadeOwnerToolNames(
       new Set(canonicalRegistry.descriptors.map((descriptor) => descriptor.name)),
       canonicalRegistry.forConsumer("chatgpt").toolNames) : repoOwnedNames)
   : new Set<string>();
 const repoFacadeProjection = canonicalRegistry.forConsumerIncluding("chatgpt", repoFacadeNames);
 if (repoOwnerRouting) {
   for (const consumer of ["chatgpt", "codex", "runner"] as const) {
-    consumerProjections[consumer] = excludeOwnerRepositoryTools(canonicalRegistry, consumerProjections[consumer]);
+    consumerProjections[consumer] = excludeGitFacadeOwnerTools(canonicalRegistry, consumerProjections[consumer]);
   }
   for (const [route, projection] of chatGptFacadeProjections) {
-    chatGptFacadeProjections.set(route, excludeOwnerRepositoryTools(canonicalRegistry, projection));
+    chatGptFacadeProjections.set(route, excludeGitFacadeOwnerTools(canonicalRegistry, projection));
   }
 }
 
@@ -589,7 +589,8 @@ function createProfileServer(profile: RuntimeProfile) {
       const registrationStarted = Date.now();
       mcpServer = buildServer(policySnapshot, projectRoot, authConfig, consumer,
         facadeProjection ?? (transportFacadeRequest ? transportFacadeProjection :
-          releaseFacadeRequest ? releaseFacadeProjection : repoFacadeRequest ? repoFacadeProjection : undefined));
+          releaseFacadeRequest ? releaseFacadeProjection : repoFacadeRequest ? repoFacadeProjection : undefined),
+        repoFacadeRequest || (chatGptFacadeRequest && url.pathname === `${policy.endpoint.replace(/\/$/, "")}/repo`) ? GIT_FACADE_IDENTITY : undefined);
       mcpTrace.timings.tool_registration_ms = Date.now() - registrationStarted;
       await mcpServer.connect(transport);
       mcpTrace.timings.server_setup_ms = Date.now() - serverSetupStarted;
@@ -969,9 +970,10 @@ function extractOrigin(value: string | null): string | null {
   }
 }
 
-function buildServer(policySnapshot: typeof policy, baseDir: string, authConfig: ConsoleAuthConfig, consumer: ConsumerName, projectionOverride?: ConsumerToolProjection): McpServer {
+function buildServer(policySnapshot: typeof policy, baseDir: string, authConfig: ConsoleAuthConfig, consumer: ConsumerName, projectionOverride?: ConsumerToolProjection, identity?: { name: string; title: string }): McpServer {
   const mcpServer = new McpServer({
-    name: policySnapshot.serverName,
+    name: identity?.name ?? policySnapshot.serverName,
+    ...(identity ? { title: identity.title } : {}),
     version: policySnapshot.version,
   });
 

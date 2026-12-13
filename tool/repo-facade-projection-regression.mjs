@@ -17,39 +17,40 @@ import { registerReplaceInFileTool } from "../dist/tool/replace-in-file.js";
 import { registerApplyPatchTool } from "../dist/tool/apply-patch.js";
 import { registerDocumentatingSiteTools } from "../dist/tool/documentating-site.js";
 import {
-  REPO_FACADE_TOOL_NAMES, OWNER_REPO_FACADE_TOOL_NAMES,
-  repoFacadeToolNames, ownerRepoFacadeToolNames, excludeOwnerRepositoryTools,
+  GIT_FACADE_IDENTITY, GIT_FACADE_TOOL_NAMES, GIT_FACADE_OWNER_TOOL_NAMES,
+  gitFacadeToolNames, gitFacadeOwnerToolNames, excludeGitFacadeOwnerTools,
 } from "../dist/engine/repo-facade-tools.js";
 
+assert.deepEqual(GIT_FACADE_IDENTITY, {name: "git-facade", title: "Git Facade"});
 const unrelated = "read_.system.console.describe";
 const reviewOnly = [
   "write.repo.documentating.site.build",
   "write.repo.documentating.site.publish",
 ];
-assert.equal(REPO_FACADE_TOOL_NAMES.length, 8);
-assert.equal(new Set(REPO_FACADE_TOOL_NAMES).size, 8);
-assert.equal(OWNER_REPO_FACADE_TOOL_NAMES.length, 41);
-assert.equal(new Set(OWNER_REPO_FACADE_TOOL_NAMES).size, 41);
+assert.equal(GIT_FACADE_TOOL_NAMES.length, 8);
+assert.equal(new Set(GIT_FACADE_TOOL_NAMES).size, 8);
+assert.equal(GIT_FACADE_OWNER_TOOL_NAMES.length, 39);
+assert.equal(new Set(GIT_FACADE_OWNER_TOOL_NAMES).size, 39);
 
-const canonical = new Set([...OWNER_REPO_FACADE_TOOL_NAMES, unrelated]);
+const canonical = new Set([...GIT_FACADE_OWNER_TOOL_NAMES, unrelated]);
 const admitted = new Set(canonical);
-const legacy = repoFacadeToolNames(canonical, admitted);
-const owner = ownerRepoFacadeToolNames(canonical, admitted);
-const review = ownerRepoFacadeToolNames(canonical, admitted, true);
+const legacy = gitFacadeToolNames(canonical, admitted);
+const owner = gitFacadeOwnerToolNames(canonical, admitted);
+const review = gitFacadeOwnerToolNames(canonical, admitted, true);
 
 assert.equal(legacy.size, 8);
-assert.equal(owner.size, 39);
-assert.equal(review.size, 41);
-assert.deepEqual([...legacy], [...REPO_FACADE_TOOL_NAMES]);
-assert.deepEqual([...review], [...OWNER_REPO_FACADE_TOOL_NAMES]);
+assert.equal(owner.size, 37);
+assert.equal(review.size, 39);
+assert.deepEqual([...legacy], [...GIT_FACADE_TOOL_NAMES]);
+assert.deepEqual([...review], [...GIT_FACADE_OWNER_TOOL_NAMES]);
 assert.deepEqual([...review].filter(name => !owner.has(name)).sort(), reviewOnly);
 for (const name of legacy) assert.ok(owner.has(name), name);
 for (const names of [legacy, owner, review]) assert.equal(names.has(unrelated), false);
 
 const profiles = [
-  [legacy, repoFacadeToolNames],
-  [owner, ownerRepoFacadeToolNames],
-  [review, (registered, allowed) => ownerRepoFacadeToolNames(registered, allowed, true)],
+  [legacy, gitFacadeToolNames],
+  [owner, gitFacadeOwnerToolNames],
+  [review, (registered, allowed) => gitFacadeOwnerToolNames(registered, allowed, true)],
 ];
 const without = (names, missing) => new Set([...names].filter(name => name !== missing));
 for (const [names, project] of profiles) {
@@ -61,8 +62,8 @@ for (const [names, project] of profiles) {
   }
 }
 const baseWithoutReview = new Set([...canonical].filter(name => !reviewOnly.includes(name)));
-assert.deepEqual(ownerRepoFacadeToolNames(baseWithoutReview, baseWithoutReview), owner);
-assert.deepEqual(repoFacadeToolNames(baseWithoutReview, baseWithoutReview), legacy);
+assert.deepEqual(gitFacadeOwnerToolNames(baseWithoutReview, baseWithoutReview), owner);
+assert.deepEqual(gitFacadeToolNames(baseWithoutReview, baseWithoutReview), legacy);
 
 // Model the published policy using the real projection engine, without
 // importing Console's listener or executing any real tool handlers.
@@ -70,47 +71,45 @@ const admissionManifest = JSON.parse(readFileSync(
   new URL("../policy/console-tool-admission.json", import.meta.url), "utf8",
 ));
 const declarations = admissionManifest.declarations;
+assert.equal(declarations.filter(({ name }) => name === "write.git.fetch").length, 1);
+assert.equal(declarations.filter(({ name }) => name === "write.git.push.current.branch").length, 1);
+assert.ok(declarations.every(({ name }) => !/^(read_|write)\.(repo\.git|git\.repo)\./.test(name) && name !== "write.git.push.current"));
 const manifestRegistry = CanonicalToolRegistry.build(sink => {
   for (const { name } of declarations) sink.registerTool(name, {});
 });
 const registeredNames = new Set(manifestRegistry.descriptors.map(tool => tool.name));
 const admittedChatGpt = manifestRegistry.forConsumer("chatgpt").toolNames;
-const expectedOwnerUniverse = new Set(OWNER_REPO_FACADE_TOOL_NAMES);
-assert.deepEqual(repoFacadeToolNames(registeredNames, admittedChatGpt), legacy);
-assert.deepEqual(ownerRepoFacadeToolNames(registeredNames, admittedChatGpt), owner);
-assert.deepEqual(ownerRepoFacadeToolNames(registeredNames, admittedChatGpt, true), review);
+const expectedOwnerUniverse = new Set(GIT_FACADE_OWNER_TOOL_NAMES);
+assert.deepEqual(gitFacadeToolNames(registeredNames, admittedChatGpt), legacy);
+assert.deepEqual(gitFacadeOwnerToolNames(registeredNames, admittedChatGpt), owner);
+assert.deepEqual(gitFacadeOwnerToolNames(registeredNames, admittedChatGpt, true), review);
 
 const namesFromPolicy = (consumer) => declarations
   .filter(entry => entry.lifecycle !== "retired" && entry.consumers.includes(consumer))
   .map(entry => entry.name);
-const grouped = manifestRegistry.forSecondToken("chatgpt", "repo");
-const expectedGrouped = namesFromPolicy("chatgpt").filter(name => /^(?:read_|write)\.repo\./.test(name)).sort();
-assert.equal(grouped.toolCount, 69);
+const grouped = manifestRegistry.forConsumerIncluding("chatgpt", new Set([...manifestRegistry.forSecondToken("chatgpt", "repo").toolNames, ...manifestRegistry.forSecondToken("chatgpt", "git").toolNames]));
+const expectedGrouped = namesFromPolicy("chatgpt").filter(name => /^(?:read_|write)\.(?:repo|git)\./.test(name)).sort();
+assert.equal(grouped.toolCount, 71);
 assert.deepEqual([...grouped.toolNames].sort(), expectedGrouped);
-assert.deepEqual([...expectedOwnerUniverse].filter(name => !grouped.toolNames.has(name)).sort(), [
-  "read_.git.repo.compare",
-  "read_.git.repo.inspect",
-  "write.git.repo.fast_forward",
-  "write.git.repo.fetch",
-], "the four git-domain capabilities belong to the owner universe, not the repo group");
+assert.ok([...expectedOwnerUniverse].every(name => grouped.toolNames.has(name)));
 
-const isolatedGroup = excludeOwnerRepositoryTools(manifestRegistry, grouped);
+const isolatedGroup = excludeGitFacadeOwnerTools(manifestRegistry, grouped);
 assert.equal(isolatedGroup.toolCount, 32);
 assert.deepEqual([...isolatedGroup.toolNames].sort(), expectedGrouped.filter(name => !expectedOwnerUniverse.has(name)));
 assert.ok(reviewOnly.every(name => grouped.toolNames.has(name) && !isolatedGroup.toolNames.has(name)),
   "owner routing must exclude review-only tools without publishing them on the owner route");
 for (const consumer of ["chatgpt", "codex", "runner"]) {
   const ordinary = manifestRegistry.forConsumer(consumer);
-  const isolated = excludeOwnerRepositoryTools(manifestRegistry, ordinary);
+  const isolated = excludeGitFacadeOwnerTools(manifestRegistry, ordinary);
   const expected = namesFromPolicy(consumer).sort();
   assert.deepEqual([...isolated.toolNames].sort(), expected.filter(name => !expectedOwnerUniverse.has(name)));
   assert.deepEqual([...manifestRegistry.forConsumer(consumer).toolNames].sort(), expected,
     "exclusion must not mutate canonical admission");
 }
-console.log("REPO_POLICY_MATRIX_PASS legacy=8 owner=39 review=41 grouped=69 groupedAfterOwnerExclusion=32");
-assert.ok(owner.has("write.repo.git.push.current.set.upstream"));
-assert.equal(legacy.has("write.repo.git.push.current.set.upstream"), false);
-assert.ok(legacy.has("write.repo.git.push.current.branch"));
+console.log("REPO_POLICY_MATRIX_PASS legacy=8 owner=37 review=39 grouped=71 groupedAfterOwnerExclusion=32");
+assert.ok(owner.has("write.git.push.current.set.upstream"));
+assert.equal(legacy.has("write.git.push.current.set.upstream"), false);
+assert.ok(legacy.has("write.git.push.current.branch"));
 console.log("ENG16_M5_ROUTE_PROJECTION_DELTA_PASS");
 
 /* Compare real SDK tools/list schemas without binding a socket or executing a tool. */
@@ -181,7 +180,7 @@ const ownerOnlyRegistry = CanonicalToolRegistry.build(registerOwnerTools);
 function projectRepo(registry, reviewEnabled) {
   const registered = new Set(registry.descriptors.map(({ name }) => name));
   const admitted = registry.forConsumer("chatgpt").toolNames;
-  return registry.forConsumerIncluding("chatgpt", ownerRepoFacadeToolNames(registered, admitted, reviewEnabled));
+  return registry.forConsumerIncluding("chatgpt", gitFacadeOwnerToolNames(registered, admitted, reviewEnabled));
 }
 const actualOwnerProjection = projectRepo(canonicalRepoRegistry, false);
 const actualReviewProjection = projectRepo(canonicalRepoRegistry, true);

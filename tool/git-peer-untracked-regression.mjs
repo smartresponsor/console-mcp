@@ -25,11 +25,11 @@ try {
   const call = async (name, extra = {}) => JSON.parse((await handlers.get(name)({
     workspacePath: repo, ...extra,
   })).content[0].text);
-  const inventory = await call("read_.git.repo.inspect");
+  const inventory = await call("read_.git.inspect");
   assert.equal(inventory.ok, true);
   assert.equal(inventory.clean, false);
   assert.equal(inventory.dirtyCount, 1);
-  const comparison = await call("read_.git.repo.compare", { remote: "origin", branch: "master" });
+  const comparison = await call("read_.git.compare", { remote: "origin", branch: "master" });
   assert.equal(comparison.relation, "equal");
   assert.equal(comparison.clean, false);
   console.log("GIT_PEER_UNTRACKED_REGRESSION_PASS");

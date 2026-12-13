@@ -3,12 +3,12 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { authorizeRequest, type ConsoleAuthConfig } from "../Security/Auth/ConsoleAuth.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { createConsumerFilteredServer, type ConsumerToolProjection } from "./canonical-tool-registry.js";
-import { REPO_FACADE_TOOL_NAMES } from "./repo-facade-tools.js";
+import { GIT_FACADE_IDENTITY, GIT_FACADE_TOOL_NAMES } from "./repo-facade-tools.js";
 
 /** Inject the existing canonical registrar, never duplicate Git handlers. */
 export function createRepoMcpHandler(projection: ConsumerToolProjection, register: (server: McpServer) => void, auth: ConsoleAuthConfig, transcriptDir: string) {
   if (!auth || !transcriptDir || (auth.mode === "bearer" && !auth.bearerTokens.some(token => token.length >= 16))) throw new Error("Repo MCP requires explicit valid authentication configuration");
-  if (projection.consumer !== "chatgpt" || projection.toolNames.size !== REPO_FACADE_TOOL_NAMES.length || projection.toolCount !== REPO_FACADE_TOOL_NAMES.length || REPO_FACADE_TOOL_NAMES.some(name => !projection.toolNames.has(name))) {
+  if (projection.consumer !== "chatgpt" || projection.toolNames.size !== GIT_FACADE_TOOL_NAMES.length || projection.toolCount !== GIT_FACADE_TOOL_NAMES.length || GIT_FACADE_TOOL_NAMES.some(name => !projection.toolNames.has(name))) {
     throw new Error("Repo MCP projection must be exactly eight ChatGPT tools");
   }
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
@@ -19,7 +19,7 @@ export function createRepoMcpHandler(projection: ConsumerToolProjection, registe
       return;
     }
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
-    const server = new McpServer({ name: "console-repo-facade", version: "0.1.0" });
+    const server = new McpServer({ ...GIT_FACADE_IDENTITY, version: "0.1.0" });
     let closed = false;
     const cleanup = () => {
       if (closed) return;

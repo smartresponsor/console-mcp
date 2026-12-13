@@ -69,13 +69,13 @@ try {
 const registry=fs.readFileSync(new URL("../src/tool/git-inspection.ts",import.meta.url),"utf8");
 const catalog=JSON.parse(fs.readFileSync(new URL("../policy/console-tool-catalog-write-repo.json",import.meta.url),"utf8"));
 assert.ok(registry.includes("registerGitRemoteAddDraft(server, policy, authConfig)"));
-const entry=catalog.tools.find(x=>x.canonicalName==="write.repo.git.remote.add");
+const entry=catalog.tools.find(x=>x.canonicalName==="write.git.remote.add");
 assert.equal(entry?.risk,"write");
 assert.equal(entry?.requiresBranchGuard,true);
 assert.equal(entry?.requiresEvidence,true);
 const admission=JSON.parse(fs.readFileSync(new URL("../policy/console-tool-admission.json",import.meta.url),"utf8"));
-const row=admission.declarations.find(x=>x.name==="write.repo.git.remote.add");
+const row=admission.declarations.find(x=>x.name==="write.git.remote.add");
 assert.equal(row?.lifecycle,"admitted");
 assert.equal(row?.source,"policy/console-tool-catalog-write-repo.json");
-assert.equal(admission.declarations.filter(x=>x.name==="write.repo.git.remote.add").length,1);
+assert.equal(admission.declarations.filter(x=>x.name==="write.git.remote.add").length,1);
 console.log("RC git remote scope catalog and admission contract: PASS");

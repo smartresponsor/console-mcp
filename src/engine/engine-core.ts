@@ -1854,7 +1854,7 @@ export async function getEngineTaskHandoff(paths: EnginePaths, taskId: string): 
     handoff: context,
     recommended_reads: [
       "read_.repo.context.capture",
-      "read_.repo.git.diff.stat",
+      "read_.git.diff.stat",
       "read_.engine.event.tail",
     ],
     recommended_writes: [

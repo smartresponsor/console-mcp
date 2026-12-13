@@ -9,7 +9,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { isOwnerManagedGitPath } from "../dist/Infrastructure/Process/GitOwnershipContract.js";
 import { loadConsolePolicy } from "../dist/Policy/ConsolePolicy.js";
-import { REPO_FACADE_TOOL_NAMES } from "../dist/engine/repo-facade-tools.js";
+import { GIT_FACADE_TOOL_NAMES } from "../dist/engine/repo-facade-tools.js";
 import { createRepoCanonicalRegistrar } from "../dist/engine/repo-canonical-registrar.js";
 import {
   CanonicalToolRegistry, createConsumerFilteredServer,
@@ -17,7 +17,7 @@ import {
 import { registerGitInspectionTools } from "../dist/tool/git-inspection.js";
 import { registerGitWorktreeTools } from "../dist/tool/git-worktree.js";
 
-const gitList = "read_.repo.git.worktree.list";
+const gitList = "read_.git.worktree.list";
 const fixtureAuth = { mode: "bearer", bearerTokens: ["repo-policy-fixture-only-credential"] };
 const defaults = await loadConsolePolicy(fileURLToPath(new URL("../", import.meta.url)));
 // The generic fixture must not be mistaken for a managed Gold repository.
@@ -40,14 +40,14 @@ const git = (root, ...args) => execFileSync("git", args, { cwd: root, encoding: 
 function fixtureCalls(head, source) {
   const checkpoint = "checkpoint/archive-fixture";
   return {
-    "read_.repo.git.worktree.list": [{}, "GIT_WORKTREES_LISTED"],
-    "write.repo.git.merge.reviewed": [{ action: "start", sourceBranch: "fixture-source", expectedHeadSha: head, expectedSourceSha: source }, "CONFIRM_GIT_REVIEWED_MERGE_REQUIRED"],
-    "write.repo.git.archive.ref.push": [{ checkpoint, expectedSha: head }, "CONFIRM_ARCHIVE_REF_PUSH_REQUIRED"],
-    "write.repo.git.push.current.branch": [{}, "CONFIRM_GIT_PUSH_REQUIRED"],
-    "write.repo.git.branch.push": [{ branchName: "fixture-source", expectedSha: source }, "CONFIRM_GIT_BRANCH_PUSH_REQUIRED"],
-    "write.repo.git.safe.directory.add": [{}, "CONFIRM_GIT_SAFE_DIRECTORY_ADD_REQUIRED"],
-    "write.repo.git.worktree.create": [{ worktreePath: ".worktrees/planned", branchName: "fixture-new", startPoint: head }, "CONFIRM_GIT_WORKTREE_CREATE_REQUIRED"],
-    "write.repo.git.worktree.remove": [{ worktreePath: ".worktrees/existing" }, "CONFIRM_GIT_WORKTREE_REMOVE_REQUIRED"],
+    "read_.git.worktree.list": [{}, "GIT_WORKTREES_LISTED"],
+    "write.git.merge.reviewed": [{ action: "start", sourceBranch: "fixture-source", expectedHeadSha: head, expectedSourceSha: source }, "CONFIRM_GIT_REVIEWED_MERGE_REQUIRED"],
+    "write.git.archive.ref.push": [{ checkpoint, expectedSha: head }, "CONFIRM_ARCHIVE_REF_PUSH_REQUIRED"],
+    "write.git.push.current.branch": [{}, "CONFIRM_GIT_PUSH_REQUIRED"],
+    "write.git.branch.push": [{ branchName: "fixture-source", expectedSha: source }, "CONFIRM_GIT_BRANCH_PUSH_REQUIRED"],
+    "write.git.safe.directory.add": [{}, "CONFIRM_GIT_SAFE_DIRECTORY_ADD_REQUIRED"],
+    "write.git.worktree.create": [{ worktreePath: ".worktrees/planned", branchName: "fixture-new", startPoint: head }, "CONFIRM_GIT_WORKTREE_CREATE_REQUIRED"],
+    "write.git.worktree.remove": [{ worktreePath: ".worktrees/existing" }, "CONFIRM_GIT_WORKTREE_REMOVE_REQUIRED"],
   };
 }
 
@@ -111,7 +111,7 @@ try {
   // An alias under an admitted worktree directory must not grant access to an excluded root.
   for (const [index, alias] of outsideAliases.entries()) await symlink(roots[1-index], alias, "junction");
 
-  assert.deepEqual(Object.keys(fixtureCalls("", "")).sort(), [...REPO_FACADE_TOOL_NAMES].sort());
+  assert.deepEqual(Object.keys(fixtureCalls("", "")).sort(), [...GIT_FACADE_TOOL_NAMES].sort());
   for (const [index, allowed] of roots.entries()) {
     const bare = origins[index];
     git(allowed, "worktree", "add", "--quiet", "-b", "fixture-existing", path.join(worktrees, "existing"));
@@ -123,7 +123,7 @@ try {
       registerGitWorktreeTools(server, policy, fixtureAuth);
     };
     const consoleProjection = CanonicalToolRegistry.build(registerConsole)
-      .forConsumerIncluding("chatgpt", new Set(REPO_FACADE_TOOL_NAMES));
+      .forConsumerIncluding("chatgpt", new Set(GIT_FACADE_TOOL_NAMES));
     const facade = createRepoCanonicalRegistrar(policy, fixtureAuth);
     const denied = [roots[1-index], outsideAliases[index]];
     const consoleResults = await exercise(registerConsole, consoleProjection, fixture, denied);

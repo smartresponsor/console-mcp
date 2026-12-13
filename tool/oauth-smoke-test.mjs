@@ -184,7 +184,7 @@ try {
     const response=await request("/mcp/"+group,{jsonrpc:"2.0",id:9300+i,method:"tools/list",params:{}});
     assert(response.status===200,"facade listing "+group);const result=await decode(response);
     const names=result.result.tools.map(t=>t.name).sort();
-    const expected=admission.declarations.filter(d=>d.consumers.includes("chatgpt")&&d.lifecycle!=="retired"&&d.name.split(".")[1]===group).map(d=>d.name).sort();
+    const expected=admission.declarations.filter(d=>d.consumers.includes("chatgpt")&&d.lifecycle!=="retired"&&(d.name.split(".")[1]===group||group==="repo"&&d.name.split(".")[1]==="git")).map(d=>d.name).sort();
     assert(JSON.stringify(names)===JSON.stringify(expected),"exact projection "+group);return names;
   }));
   assert(lists[0].length>0&&lists[1].length>0&&!lists[0].some(x=>lists[1].includes(x)),"facade disjointness");

@@ -1,0 +1,45 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtemp, mkdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { registerGitRepoPeerTools } from "../dist/tool/git-repo-peer.js";
+import { registerGitInspectionTools } from "../dist/tool/git-inspection.js";
+
+const root = await mkdtemp(path.join(tmpdir(), "cmcp-git-first-fetch-"));
+const repo = path.join(root, "local");
+const remote = path.join(root, "remote");
+const git = (cwd, ...args) => execFileSync("git", ["-C",cwd,"-c","user.name=Fixture","-c","user.email=fixture@example.invalid","-c","commit.gpgsign=false",...args], { encoding:"utf8" }).trim();
+try {
+  await mkdir(repo); await mkdir(remote);
+  git(remote,"init","--bare","-b","master");
+  git(repo,"init","-b","master");
+  git(repo,"commit","--allow-empty","-m","fixture");
+  git(repo,"remote","add","origin",remote);
+  git(repo,"remote","add","peer",remote);
+  git(repo,"push","origin","HEAD:refs/heads/master");
+  const head=git(repo,"rev-parse","HEAD");
+  git(repo,"update-ref","refs/remotes/origin/stale",head);
+  git(repo,"config","fetch.prune","true");
+  const handlers=new Map();
+  const sink={ registerTool(name,_schema,handler) { assert.ok(!handlers.has(name),name); handlers.set(name,handler); } };
+  const policy={workspaceRoot:path.join(root,"unrelated"),allowedRoots:[root]};
+  registerGitInspectionTools(sink,policy,{mode:"bearer"});
+  registerGitRepoPeerTools(sink,policy,{mode:"bearer"});
+  assert.equal([...handlers.keys()].filter(n=>n.endsWith(".fetch")).length,1);
+  assert.ok(handlers.has("write.git.fetch"));
+  const call=async (remote,prune,confirmFetch)=>JSON.parse((await handlers.get("write.git.fetch")({workspacePath:repo,remote,prune,confirmFetch})).content[0].text);
+  const planned=await call("origin",false,false);
+  assert.equal(planned.status,"CONFIRM_GIT_REPO_FETCH_REQUIRED");
+  assert.match(planned.command,/--no-prune/);
+  assert.equal((await call("peer",true,true)).status,"GIT_FETCH_PRUNE_ORIGIN_ONLY");
+  const fetched=await call("origin",false,true);
+  assert.equal(fetched.ok,true,JSON.stringify(fetched));
+  assert.equal(git(repo,"rev-parse","refs/remotes/origin/stale"),head);
+  assert.equal((await call("peer",false,true)).ok,true);
+  assert.equal((await call("origin",true,true)).ok,true);
+  assert.equal(git(repo,"for-each-ref","--format=%(refname)","refs/remotes/origin/stale"),"");
+  assert.equal(git(repo,"rev-parse","HEAD"),head);
+  assert.equal(git(repo,"status","--porcelain"),"");
+  console.log("GIT_FIRST_FETCH_REGRESSION_PASS");
+} finally { await rm(root,{recursive:true,force:true}); }

@@ -1,8 +1,11 @@
 {
   "schemaVersion": 1,
   "rootNamespace": "none",
-  "canonicalPattern": "<read_|write>.<domain>.<technology>.<subject>.<action>",
-  "riskTokens": ["read_", "write"],
+  "canonicalPattern": "<read_|write>.<domain>.<technology>.<subject>.<action> | <read_|write>.git.<operation>[.<operation>]",
+  "riskTokens": [
+    "read_",
+    "write"
+  ],
   "migrationPhase": "canonical_only",
   "notes": [
     "Public tool names are canonical-only; backwards-compatible names are not preserved.",
@@ -85,10 +88,10 @@
       "mixedRisk": false
     },
     {
-      "canonicalName": "read_.repo.git.diff",
+      "canonicalName": "read_.git.diff",
       "risk": "read_",
-      "domain": "repo",
-      "technology": "git",
+      "domain": "git",
+      "technology": "diff",
       "mixedRisk": false
     },
     {

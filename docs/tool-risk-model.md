@@ -18,7 +18,7 @@ Use `read_` for tools that inspect state without changing repository files, runt
 Examples:
 
 ```text
-read_.repo.git.diff
+read_.git.diff
 read_.repo.file.read
 read_.database.sql.postgres.query
 read_.browser.edge.session.status
@@ -33,9 +33,9 @@ Examples:
 
 ```text
 write.repo.patch.apply
-write.repo.git.commit.signed
-write.repo.git.push.current
-write.repo.git.push.current.set.upstream
+write.git.commit.signed
+write.git.push.current.branch
+write.git.push.current.set.upstream
 write.package.composer.install
 write.package.composer.update
 write.package.npm.build

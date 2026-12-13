@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { mkdtemp, mkdir, chmod, lstat, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { REPO_FACADE_TOOL_NAMES } from "../dist/engine/repo-facade-tools.js";
+import { GIT_FACADE_IDENTITY, GIT_FACADE_TOOL_NAMES } from "../dist/engine/repo-facade-tools.js";
 
 function post(socketPath, route, method = "tools/list", id = 1) {
   return new Promise((resolve, reject) => {
@@ -61,14 +61,17 @@ try {
   for (const route of ["/mcp", "/mcp/network", "/mcp/looping", "/.well-known/oauth-protected-resource"]) {
     assert.equal((await post(socketPath, route)).status, 404, route);
   }
-  assert.equal((await post(socketPath, "/mcp/repo", "initialize", 2)).status, 200);
+  const initialized = await post(socketPath, "/mcp/repo", "initialize", 2);
+  assert.equal(initialized.status, 200);
+  assert.equal(initialized.body.result.serverInfo.name, GIT_FACADE_IDENTITY.name);
+  assert.equal(initialized.body.result.serverInfo.title, GIT_FACADE_IDENTITY.title);
   const listed = await post(socketPath, "/mcp/repo", "tools/list", 3);
   assert.equal(listed.status, 200);
   const names = listed.body.result.tools.map((tool) => tool.name);
-  assert.equal(names.length, 69, "canonical Repo projection must expose exactly 69 tools");
-  assert.equal(new Set(names).size, 69, "canonical Repo projection must not contain duplicates");
-  assert.ok(names.every((name) => /^(?:read_|write)\.repo\./.test(name)), "Repo projection contains a foreign tool");
-  for (const name of REPO_FACADE_TOOL_NAMES) {
+  assert.equal(names.length, 71, "canonical Repo projection must expose exactly 71 tools");
+  assert.equal(new Set(names).size, 71, "canonical Repo projection must not contain duplicates");
+  assert.ok(names.every((name) => /^(?:read_|write)\.(?:repo|git)\./.test(name)), "Repo projection contains a foreign tool");
+  for (const name of GIT_FACADE_TOOL_NAMES) {
     assert.ok(names.includes(name), `missing legacy Repo capability: ${name}`);
   }
   const tcp = await fetch(`http://127.0.0.1:${listenPort}/mcp/repo`, { method: "POST",

@@ -40,7 +40,7 @@ This repository is the implementation of the local `console-mcp` connector. Trea
 
 ## Validation loop
 
-- After a patch, check `read_.repo.git.diff.stat` when available.
+- After a patch, check `read_.git.diff.stat` when available.
 - For this project, prefer these checks when policy exposes them:
   - `console_typecheck`
   - `console_build`

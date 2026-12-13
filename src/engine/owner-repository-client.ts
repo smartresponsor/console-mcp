@@ -4,7 +4,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolRequestSchema, ListToolsRequestSchema, type Tool } from "@modelcontextprotocol/sdk/types.js";
-import { OWNER_REPO_FACADE_TOOL_NAMES } from "./repo-facade-tools.js";
+import { GIT_FACADE_OWNER_TOOL_NAMES } from "./repo-facade-tools.js";
 import { getToolAdmissionDeclaration, declarationVisibleToConsumer } from "./tool-admission.js";
 
 type OwnerConsumer = "codex" | "runner";
@@ -20,7 +20,7 @@ export async function connectOwnerRepositoryClient(consumer: OwnerConsumer, endp
   const u = validateOwnerEndpoint(endpoint);
   if (!accessToken || accessToken.length > 16384 || /\s/.test(accessToken)) throw new Error("OWNER_OAUTH_TOKEN_REQUIRED");
   // Match the default owner facade publication contract; held documentating tools stay excluded.
-  const published = new Set<string>(OWNER_REPO_FACADE_TOOL_NAMES.filter(n => !n.startsWith("write.repo.documentating.site.")));
+  const published = new Set<string>(GIT_FACADE_OWNER_TOOL_NAMES.filter(n => !n.startsWith("write.repo.documentating.site.")));
   const names = new Set<string>([...published].filter(n => declarationVisibleToConsumer(getToolAdmissionDeclaration(n), consumer)));
   // Operator supplied endpoint/token only; no discovery, automatic login, bearer forwarding or redirects.
   const transport = new StreamableHTTPClientTransport(u, {

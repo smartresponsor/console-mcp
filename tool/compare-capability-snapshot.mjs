@@ -45,7 +45,7 @@ function compareSnapshot(observation, references) {
 }
 
 function selfTest() {
-  const references = { repo: ["read_.repo.git.worktree.list"], looping: ["read_.engine.task.list"],
+  const references = { repo: ["read_.git.worktree.list"], looping: ["read_.engine.task.list"],
     windows: ["read_.network.host.routes", "read_.window.inventory"] };
   const valid = { observedAt: "2026-12-09T02:26:49Z", repo: null, looping: ["read_.engine.task.list"],
     windows: ["read_.window.inventory", "read_.web.page.capture"] };
@@ -106,14 +106,14 @@ try {
     // Windows PowerShell may prefix otherwise valid UTF-8 exports with a BOM.
     try { observation = JSON.parse(readFileSync(input, "utf8").replace(/^\uFEFF/u, "")); }
     catch { throw new Error("Snapshot must be a readable JSON file"); }
-    const { REPO_FACADE_TOOL_NAMES } = await import("../dist/engine/repo-facade-tools.js");
+    const { GIT_FACADE_TOOL_NAMES } = await import("../dist/engine/repo-facade-tools.js");
     const { LOOPING_OWNED_TOOL_NAMES } = await import("../dist/engine/mcp-facades.js");
     const admission = JSON.parse(readFileSync(new URL("../policy/console-tool-admission.json", import.meta.url), "utf8"));
     const windows = admission.declarations.filter(entry =>
       entry.lifecycle !== "retired" && entry.consumers.includes("chatgpt") && inScope(entry.name))
       .map(entry => entry.name);
     console.log(JSON.stringify(compareSnapshot(observation, {
-      repo: REPO_FACADE_TOOL_NAMES, looping: LOOPING_OWNED_TOOL_NAMES, windows,
+      repo: GIT_FACADE_TOOL_NAMES, looping: LOOPING_OWNED_TOOL_NAMES, windows,
     }), null, 2));
   }
 } catch (error) {

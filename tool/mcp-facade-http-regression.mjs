@@ -7,12 +7,12 @@ import os from "node:os";
 import path from "node:path";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
-import { REPO_FACADE_TOOL_NAMES } from "../dist/engine/repo-facade-tools.js";
+import { GIT_FACADE_TOOL_NAMES } from "../dist/engine/repo-facade-tools.js";
 import { RELEASE_TRANSACTION_FACADE_TOOL_NAMES } from "../dist/engine/release-transaction-facade-tools.js";
 import { TRANSPORT_FACADE_TOOL_NAMES } from "../dist/engine/transport-facade-tools.js";
 
 const cases = {
-  repo: { count: 69, call: "read_.repo.git.worktree.list", args: { workspacePath: process.env.CONSOLE_MCP_TEST_REPO_WORKSPACE } },
+  repo: { count: 71, call: "read_.git.worktree.list", args: { workspacePath: process.env.CONSOLE_MCP_TEST_REPO_WORKSPACE } },
   runtime: { count: 15, call: "read_.runtime.watchdog.status", args: { workspacePath: process.cwd() } },
   browser: { count: 51, call: "read_.browser.edge.session.status", args: {} },
   network: { count: 7, call: "read_.network.http.probe", args: { url: "http://127.0.0.1", method: "HEAD" } },
@@ -78,7 +78,7 @@ if (group === "--check-main-contract") {
   for (const drift of [[first], [first, second, { ...second, name: "read_.fixture.extra" }],
     [first, { ...second, description: "changed" }], [first, { ...second, inputSchema: { type: "array" } }]]) {
     // These have no legacy Repo names and passed the old absence-only check.
-    assert.ok(drift.every(tool => !REPO_FACADE_TOOL_NAMES.includes(tool.name)));
+    assert.ok(drift.every(tool => !GIT_FACADE_TOOL_NAMES.includes(tool.name)));
     assert.throws(() => assertSameMainToolContract(enabled, response(drift)), /changed the main tool contract/);
   }
   console.log("FACADE_MAIN_CONTRACT_CHECK_PASS");
@@ -118,7 +118,7 @@ const expected = cases[group];
 assert.ok(publication || expected, `unknown facade regression group: ${group}`);
 const admission = JSON.parse(await readFile(new URL("../policy/console-tool-admission.json", import.meta.url), "utf8"));
 const admittedNames = (token) => admission.declarations
-  .filter((entry) => entry.consumers.includes("chatgpt") && entry.lifecycle !== "retired" && entry.name.split(".")[1] === token)
+  .filter((entry) => entry.consumers.includes("chatgpt") && entry.lifecycle !== "retired" && (entry.name.split(".")[1] === token || token === "repo" && entry.name.split(".")[1] === "git"))
   .map((entry) => entry.name).sort();
 const expectedNames = publication ? [] : admittedNames(group === "looping" ? "engine" : group);
 if (!publication) assert.equal(expectedNames.length, expected.count, `unexpected admitted ${group} inventory`);
@@ -249,10 +249,10 @@ async function verifyFacade() {
   // NET282 ownership is independent of the optional in-process Repo endpoint.
   // All eight tools remain admitted in canonical registry but never callable via main /mcp.
   const mainNames = new Set(baseline.body.result.tools.map((tool) => tool.name));
-  for (const name of REPO_FACADE_TOOL_NAMES) {
+  for (const name of GIT_FACADE_TOOL_NAMES) {
     assert.equal(mainNames.has(name), false, "Repo tool leaked into primary tools/list: " + name);
     const denied = await mcp(oauthPort, "/mcp", {
-      method: "tools/call", id: 100 + REPO_FACADE_TOOL_NAMES.indexOf(name),
+      method: "tools/call", id: 100 + GIT_FACADE_TOOL_NAMES.indexOf(name),
       params: { name, arguments: {} },
     }, headers);
     assertNotAdmitted(denied, "Repo tool must not execute on primary /mcp: " + name);
@@ -260,7 +260,7 @@ async function verifyFacade() {
   if (group === "repo") {
     const repoOwn = await mcp(oauthPort, "/repo/mcp", { method: "tools/list", id: 120 }, headers);
     assert.equal(repoOwn.status, 200, JSON.stringify(repoOwn.body));
-    assert.deepEqual(repoOwn.body.result.tools.map((tool) => tool.name).sort(), [...REPO_FACADE_TOOL_NAMES].sort());
+    assert.deepEqual(repoOwn.body.result.tools.map((tool) => tool.name).sort(), [...GIT_FACADE_TOOL_NAMES].sort());
     // A grouped Repo tool may come from either exclusive publication.
     const repoNames = new Set(expectedNames);
     const repoFromPrimary = baseline.body.result.tools.filter(({ name }) => repoNames.has(name));
@@ -269,7 +269,7 @@ async function verifyFacade() {
       body: { result: { tools: [...repoFromPrimary, ...repoOwn.body.result.tools] } },
     }, listed, "grouped Repo differs from the primary/dedicated catalog union");
     const healthy = await mcp(oauthPort, "/repo/mcp", { method: "tools/call", id: 121,
-      params: { name: "read_.repo.git.worktree.list", arguments: expected.args },
+      params: { name: "read_.git.worktree.list", arguments: expected.args },
     }, headers);
     assertSuccessfulToolCall(healthy, "dedicated Repo worktree list");
 
@@ -292,7 +292,7 @@ async function verifyFacade() {
     assert.equal(mainOff.status, 200);
     assertSameMainToolContract(baseline, mainOff);
     const mainOffNames = new Set(mainOff.body.result.tools.map(({ name }) => name));
-    for (const name of REPO_FACADE_TOOL_NAMES) {
+    for (const name of GIT_FACADE_TOOL_NAMES) {
       assert.ok(!mainOffNames.has(name), `dedicated Repo disable must not expose ${name} on main`);
     }
     const groupedOff = await mcp(disabledPort, "/mcp/repo", { method: "tools/list", id: 124 }, disabledHeaders);
@@ -303,7 +303,7 @@ async function verifyFacade() {
       params: { name: expected.call, arguments: expected.args },
     }, disabledHeaders);
     assertSuccessfulToolCall(read, "grouped Repo worktree list");
-    console.log(`REPO_DEDICATED_DISABLED_PASS legacy=${REPO_FACADE_TOOL_NAMES.length} main=${mainOffNames.size}`);
+    console.log(`REPO_DEDICATED_DISABLED_PASS legacy=${GIT_FACADE_TOOL_NAMES.length} main=${mainOffNames.size}`);
   }
   // Connected Transaction and Transport facades must exclusively own their six
   // capabilities, even when their optional in-process routes are switched off.

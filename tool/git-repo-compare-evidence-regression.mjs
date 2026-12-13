@@ -27,7 +27,7 @@ try {
   const { registerGitRepoPeerTools } = await import("../dist/tool/git-repo-peer.js");
   registerGitRepoPeerTools({ registerTool(name, _schema, handler) { handlers.set(name, handler); } },
     { workspaceRoot: path.join(root, "unrelated"), allowedRoots: [root] }, { mode: "bearer" });
-  const inspect = async () => JSON.parse((await handlers.get("read_.git.repo.compare")({
+  const inspect = async () => JSON.parse((await handlers.get("read_.git.compare")({
     workspacePath: root, remote: "origin", branch: "master",
   })).content[0].text);
   for (count of [{ ok: false, stdout: "0 3" }, { ok: true, stdout: "unparsed" }, { ok: true, stdout: "0 0" }]) {

@@ -17,7 +17,7 @@ const branchSchema = z.string().min(1).max(200).regex(/^[A-Za-z0-9][A-Za-z0-9._/
 
 export function registerGitWorktreeTools(server: McpServer, policy: ConsolePolicy, authConfig: ConsoleAuthConfig): void {
   server.registerTool(
-    "write.repo.git.worktree.create",
+    "write.git.worktree.create",
     {
       description: "Create an isolated Git worktree at a repository-relative path and a new feature branch from an exact existing commit or ref. The source worktree is never switched, staged, committed, reset, or cleaned.",
       inputSchema: z.object({
@@ -32,7 +32,7 @@ export function registerGitWorktreeTools(server: McpServer, policy: ConsolePolic
     async ({ workspacePath, worktreePath, branchName, startPoint, confirmCreate }) => textResult(await createGitWorktree(policy, { workspacePath, worktreePath, branchName, startPoint, confirmCreate })),
   );
   server.registerTool(
-    "read_.repo.git.worktree.list",
+    "read_.git.worktree.list",
     {
       description: "List registered Git worktrees for a source repository without mutation.",
       inputSchema: z.object({ workspacePath: z.string().min(1) }).strict(),
@@ -41,7 +41,7 @@ export function registerGitWorktreeTools(server: McpServer, policy: ConsolePolic
     async ({ workspacePath }) => textResult(await listGitWorktrees(policy, workspacePath)),
   );
   server.registerTool(
-    "write.repo.git.worktree.remove",
+    "write.git.worktree.remove",
     {
       description: "Remove only a registered, completely clean feature worktree from the dedicated .worktrees directory, without force or branch deletion.",
       inputSchema: z.object({

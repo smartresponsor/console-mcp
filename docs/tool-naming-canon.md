@@ -37,6 +37,10 @@ write
 
 `read_` uses underscore padding so both risk tokens are five characters wide. Do not use `read`, `read-`, `reado`, `ro`, `rw`, or other variants.
 
+## Git Domain
+
+Git capabilities use `<risk>.git.<operation>[.<operation>...]`. The Git domain already identifies the technology: do not repeat the repository token before or after git. One operation has one registered name and handler. Keep non-Git file and workspace operations separate. The existing facade is named Git Facade (protocol name `git-facade`). It retains existing repository support operations with their non-Git names, routes and authorization. Owner execution is an authorization profile, not another facade. Existing transport paths and service identifiers are compatibility infrastructure, not public capability namespaces.
+
 ## Web And Browser Domains
 
 Public capability domains describe semantics, not provider provenance.
@@ -68,25 +72,25 @@ read_.repo.workspace.status
 read_.repo.context.capture
 read_.repo.file.read
 read_.repo.text.search
-read_.repo.git.diff
-read_.repo.git.diff.stat
-read_.repo.git.branch.status
-read_.repo.git.remote.summary
-read_.repo.git.sync.plan
-read_.repo.git.grep
-read_.repo.git.file.log
-read_.repo.git.file.show
-read_.repo.git.reflog.search
+read_.git.diff
+read_.git.diff.stat
+read_.git.branch.status
+read_.git.remote.summary
+read_.git.sync.plan
+read_.git.grep
+read_.git.file.log
+read_.git.file.show
+read_.git.reflog.search
 write.repo.file.replace.text
 write.repo.patch.apply
-write.repo.git.commit.signed
-write.repo.git.fetch
-write.repo.git.pull.ff.only
-write.repo.git.branch.create
-write.repo.git.branch.switch
-write.repo.git.push.current
-write.repo.git.push.current.set.upstream
-write.repo.git.safe.directory.add
+write.git.commit.signed
+write.git.fetch
+write.git.pull.ff.only
+write.git.branch.create
+write.git.branch.switch
+write.git.push.current.branch
+write.git.push.current.set.upstream
+write.git.safe.directory.add
 
 read_.package.composer.validate
 read_.package.composer.show
