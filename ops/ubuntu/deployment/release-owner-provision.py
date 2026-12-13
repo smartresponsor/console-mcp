@@ -588,108 +588,7 @@ def prepare_abandonment_record(cas,broker,fd,config,baseline,observation,owner,r
                 acquisitionWitnessSha256=acquisition_pin,activationEligible=False,automaticRetryAllowed=False)
 
 
-# Issue #392: deliberately not a reusable missing-witness exception.
-LEGACY_PREPARE = dict(
-    generation='6cc30230fde53d48bb33e67368a3c54b68ad7e8d39391c6db791a9b0f794b430',
-    owner='safed-owner-m8-fde1a65c',
-    acquisition='6fa12cd5af3490348b2e4c7ca4c017a06f14c82c980112d001752fb86da87e24',
-    released='e4ac2c1fc6adffdbe7945cf53d796d4617468242e5a451ab8e71202d97d3a16b',
-    retired='5258ae61987927bd2dd4c8333fd3cb2bd40f606c9f704d4abd5e2e26e324f463',
-    retirement='4fc7e72beb84ec3fc2d22c8e26adc6ad946a9a0c1359073ef5a4139a5ff7afe0',
-    terminal='1e1b31ec6d2f452ba120766d45197dbe',
-    sha='fde1a65cd6ec66ed9327b7f9bc72ca951acaaabd',
-    attempts=('dacbf43774894aad930aa74d79697266','7c77aba36a8244edb902eeac048adb14'))
-
-
-def qualify_legacy_prepare(cas,broker,observer,fd,config,baseline,observation):
-    """Independently attest the surviving evidence, not the missing preimage."""
-    legacy=LEGACY_PREPARE
-    marker=config.get('ownerLifecycle',{})
-    if (config.generation!=legacy['generation'] or config.get('authorizedSha')!=legacy['sha']
-            or marker.get('attestationSha256')!=legacy['acquisition']
-            or marker.get('previousGeneration')!=legacy['released']):
-        raise RuntimeError('OWNER_LEGACY_PREPARE_EXACT_GENERATION_REQUIRED')
-    try:
-        cas._read_regular_at(fd,'owner-acquisition-witness-'+legacy['acquisition']+'.json',0)
-    except FileNotFoundError:
-        pass
-    else:
-        raise RuntimeError('OWNER_LEGACY_PREPARE_USE_ORIGINAL_WITNESS')
-    proof=observation.get('terminalGuardedRollback')
-    abandonment_continuity(config,observation,baseline,proof)
-    inventory,attempts=broker.abandoned_prepare_inventory(config,legacy['owner'])
-    if set(attempts)!={'transactions/'+tx+'.json' for tx in legacy['attempts']}:
-        raise RuntimeError('OWNER_LEGACY_PREPARE_ATTEMPTS_DRIFT')
-
-    approval_raw=cas._read_regular_at(fd,'successor-acquire-approval.json',0)
-    approval=broker.exact_json(approval_raw)
-    request=acquire_request(approval_raw,broker,legacy['released'],legacy['owner'],legacy['terminal'],approval['operators'])
-    desired={k:config[k] for k in ('schemaVersion','authorizedSha','sourcePath','enabledOperations')}
-    if (request['desiredPolicy']!=desired or request['originMaster']!=legacy['sha']
-            or request['schemaVersion']!=2 or request['leaseSeconds']!=3600
-            or request['sourceTree']!='e2dbdf177486b526677fd72e7ecd42418d75e23f'
-            or request['m7'].get('signedSourceSHA')!='b47dd1a3dd571972d4e488e82e67029d587abaab'
-            or request['m7'].get('signerFingerprint')!='SHA256:Bt2B2CF6uL5A9VwIjUkPfzIr48lT0Eqv5rvo2Oj4rWo'):
-        raise RuntimeError('OWNER_LEGACY_PREPARE_ORIGINAL_APPROVAL_SCOPE')
-    # The historical approval and publication archives are the evidence.
-    # Their bytes do not recreate the unsaved acquisition witness.
-    w=broker.exact_json(pinned_private(cas,fd,'owner-retirement-witness-'+legacy['retirement']+'.json',legacy['retirement']))
-    old=cas._decode(pinned_private(cas,fd,'owner-retirement-policy-'+legacy['retired']+'.json',legacy['retired']))
-    hist=request['terminalHistory']
-    tx='transactions/'+legacy['terminal']+'.json'
-    if (w.get('kind')!='terminal-rollback-owner-retirement' or w.get('phase')!='rolled_back'
-            or w.get('policyGeneration')!=legacy['retired'] or w.get('transactionId')!=legacy['terminal']
-            or old.get('enabledOperations')!=['activate'] or old.get('authorizedTransactionId')!=legacy['terminal']
-            or old.get('authorizedSha')!=w.get('sha') or old.get('activationAdmissionSha256')!=w.get('activationAdmissionSha256')
-            or old.get('ownerLifecycle',{}).get('action')!='advance_activate'
-            or old.get('authorizationLease',{}).get('owner')!=w.get('owner')
-            or w.get('baseline')!=baseline or w.get('terminalGuardedRollback')!=proof
-            or w.get('activationEligible') is not False or w.get('automaticRetryAllowed') is not False
-            or inventory['pins'].get(tx)!=w.get('transactionSha256')
-            or type(hist) is not dict or type(hist.get('decisions')) is not dict
-            or type(hist.get('reviewedAt')) not in (int,float) or not math.isfinite(hist['reviewedAt'])):
-        raise RuntimeError('OWNER_LEGACY_PREPARE_RETIREMENT_CHAIN')
-    # Recover only the historical *inventory*, never a witness. The
-    # original digest authoritatively checks the candidate membership,
-    # order and exact bytes of every record, including resolved records.
-    keys=set(hist['decisions'])|{tx}
-    for key in set(inventory['pins'])-set(inventory['unresolved']):
-        folder,name=key.split('/')
-        raw=broker.stable_member((broker.RUNS if folder=='runs' else broker.TRANSACTIONS)/name,limit=1024*1024)
-        if hashlib.sha256(raw).hexdigest()!=inventory['pins'][key]:raise RuntimeError('OWNER_LEGACY_PREPARE_RECEIPT_DRIFT')
-        item=broker.exact_json(raw)
-        dates=[item.get(k) for k in ('createdAt','acceptedAt','startedAt','updatedAt','finishedAt','completedAt')]
-        dates=[v for v in dates if type(v) in (int,float) and math.isfinite(v)]
-        if dates and max(dates)<=hist['reviewedAt']:keys.add(key)
-    if not keys.issubset(inventory['pins']):raise RuntimeError('OWNER_LEGACY_PREPARE_HISTORY_MISSING')
-    historic=dict(pins={k:inventory['pins'][k] for k in keys},unresolved=[k for k in inventory['unresolved'] if k in keys])
-    terminal_history_review(hist,historic,w,legacy['terminal'])
-    m7=m7_retired_admission(observer,broker,request,observation)
-    return dict(schemaVersion=1,kind='legacy-prepare-only-evidence-qualification',owner=legacy['owner'],
-                policyGeneration=config.generation,sha=legacy['sha'],baseline=baseline,
-                terminalGuardedRollback=proof,attempts=attempts,receiptInventorySha256=pin(inventory),
-                missingAcquisitionCommitment=legacy['acquisition'],originalApprovalSha256=hashlib.sha256(approval_raw).hexdigest(),
-                previousReleasedGeneration=legacy['released'],retirementWitnessSha256=legacy['retirement'],
-                previousReceiptInventorySha256=pin(historic),originalM7=m7,
-                historicalWitnessRecovered=False,activationEligible=False,automaticRetryAllowed=False)
-
-
-def legacy_migration_record(qualification,approval,approval_pin,inventory,config):
-    if (qualification.get('kind')!='legacy-prepare-only-evidence-qualification'
-            or qualification.get('historicalWitnessRecovered') is not False
-            or qualification.get('activationEligible') is not False or qualification.get('automaticRetryAllowed') is not False
-            or type(approval) is not dict or set(approval)!={'schemaVersion','purpose','qualificationSha256','history','brokerProcessIdentity','brokerSha256'}
-            or type(approval['schemaVersion']) is not int or approval['schemaVersion']!=1
-            or approval['purpose']!='approve_one_time_legacy_prepare_abandonment_without_replay'
-            or approval['qualificationSha256']!=pin(qualification)
-            or qualification['receiptInventorySha256']!=pin(inventory)):
-        raise RuntimeError('OWNER_LEGACY_PREPARE_MIGRATION_APPROVAL')
-    abandonment_history(approval['history'],inventory,qualification['attempts'],config,qualification['owner'])
-    return dict(qualification,kind='legacy-prepare-only-owner-migration',phase='prepare_failed',
-                qualificationSha256=pin(qualification),historyApprovalFileSha256=approval_pin)
-
-
-def retired_prepare_abandonment(cas,broker,fd,config,observation,baseline,expected_witness,desired,*,migration_observer=None):
+def retired_prepare_abandonment(cas,broker,fd,config,observation,baseline,expected_witness,desired):
     marker=config.get('ownerLifecycle')
     if (type(marker) is not dict or marker.get('state')!='released' or marker.get('action')!='release'
             or marker.get('attestationSha256')!=expected_witness or config.get('enabledOperations')!=[]
@@ -707,12 +606,8 @@ def retired_prepare_abandonment(cas,broker,fd,config,observation,baseline,expect
     review=broker.exact_json(pinned_private(cas,fd,'owner-retirement-history-'+str(history_pin)+'.json',history_pin))
     old_config=broker.PolicySnapshot(old,previous)
     prior_observation=dict(observation,brokerPolicySha256=previous)
-    if migration_observer is None:
-        reconstructed=prepare_abandonment_record(cas,broker,fd,old_config,baseline,
+    reconstructed=prepare_abandonment_record(cas,broker,fd,old_config,baseline,
                                 prior_observation,marker['owner'],review,history_pin)
-    else:
-        q=qualify_legacy_prepare(cas,broker,migration_observer,fd,old_config,baseline,prior_observation)
-        reconstructed=legacy_migration_record(q,review,history_pin,broker.terminal_receipt_inventory(),old_config)
     if reconstructed!=w:raise RuntimeError('OWNER_ABANDON_REACQUIRE_DRIFT')
     # A fresh source admission is not permission to replay any previously
     # recorded deployment transaction, including earlier abandoned generations.
@@ -732,7 +627,7 @@ def acquire_request(raw,broker,expected,owner,transaction,operator_pins):
     req=broker.exact_json(raw)
     keys={'schemaVersion','purpose','policyGeneration','owner','legacyTransactionId','desiredPolicy','leaseSeconds',
           'sourceTree','originMaster','sealerSha256','operators','brokerProcessIdentity','m7'}
-    if type(req) is not dict or type(req.get('schemaVersion')) is not int or req['schemaVersion'] not in (1,2,3,4,5):
+    if type(req) is not dict or type(req.get('schemaVersion')) is not int or req['schemaVersion'] not in (1,2,3,5):
         raise RuntimeError('OWNER_ACQUIRE_REQUEST_INVALID')
     terminal=req['schemaVersion']==2
     if terminal:keys=(keys-{'legacyTransactionId'})|{'terminalTransactionId','terminalHistory'}
@@ -745,12 +640,11 @@ def acquire_request(raw,broker,expected,owner,transaction,operator_pins):
         if (req.get('metadataRetirementSha256')!=FAILED_METADATA_RETIREMENT['receipt']
                 or transaction!=FAILED_METADATA_RETIREMENT['transaction']):
             raise RuntimeError('OWNER_FAILED_METADATA_REQUEST_SCOPE')
-    if req['schemaVersion'] in (3,4):
+    if req['schemaVersion']==3:
         keys=(keys-{'legacyTransactionId'})|{'abandonmentWitnessSha256'}
-        purpose=('independently_admitted_abandoned_successor_acquire' if req['schemaVersion']==3
-                 else 'independently_admitted_migrated_legacy_successor_acquire')
+        purpose='independently_admitted_abandoned_successor_acquire'
         txkey='abandonmentWitnessSha256'
-    if not re.fullmatch('[a-f0-9]{64}' if req['schemaVersion'] in (3,4) else '[a-f0-9]{32}',str(transaction)):
+    if not re.fullmatch('[a-f0-9]{64}' if req['schemaVersion']==3 else '[a-f0-9]{32}',str(transaction)):
         raise RuntimeError('OWNER_ACQUIRE_REQUEST_INVALID')
     if (set(req)!=keys or req['purpose']!=purpose
             or req['policyGeneration']!=expected or req['owner']!=owner or req[txkey]!=transaction
@@ -799,9 +693,10 @@ def broker_process_witness(broker,request):
 
 
 def successor_witness(cas,broker,observer,fd,expected,owner,transaction,request,request_pin,*,held=None):
-    migrated=request.get('schemaVersion')==4
-    abandoned=request.get('schemaVersion') in (3,4)
-    terminal=request.get('schemaVersion') in (2,3,4,5)
+    if request.get('schemaVersion')==4:
+        raise RuntimeError('OWNER_LEGACY_MIGRATION_RETIRED')
+    abandoned=request.get('schemaVersion')==3
+    terminal=request.get('schemaVersion') in (2,3,5)
     if terminal and held is None:raise RuntimeError('OWNER_TERMINAL_ACQUIRE_LOCK_REQUIRED')
     def observe():
         config=broker.policy()
@@ -810,10 +705,7 @@ def successor_witness(cas,broker,observer,fd,expected,owner,transaction,request,
         baseline=broker.premerge_production_snapshot()
         if observation.get('brokerSha256')!=request['operators']['release-broker.py']:
             raise RuntimeError('OWNER_ACQUIRE_BROKER_PIN_DRIFT')
-        if migrated:
-            retirement=retired_prepare_abandonment(cas,broker,fd,config,observation,baseline,transaction,
-                                                   request['desiredPolicy'],migration_observer=observer)
-        elif abandoned:
+        if abandoned:
             retirement=retired_prepare_abandonment(cas,broker,fd,config,observation,baseline,transaction,request['desiredPolicy'])
         elif request.get('schemaVersion')==5:
             retirement=retired_failed_metadata_proof(cas,broker,fd,config,observation,baseline,transaction,
@@ -828,8 +720,7 @@ def successor_witness(cas,broker,observer,fd,expected,owner,transaction,request,
                     releasedMarker=config['ownerLifecycle'],desiredPolicy=request['desiredPolicy'],
                     leaseSeconds=request['leaseSeconds'],retirement=retirement,m7=m7,source=source,
                     baseline=baseline,brokerProcessIdentity=process,acquireRequestSha256=request_pin,activationEligible=False)
-        if terminal:result.update(kind=('migrated-legacy-successor-prepare-only' if migrated else
-                                      'abandoned-successor-prepare-only' if abandoned else 'terminal-successor-prepare-only'),
+        if terminal:result.update(kind=('abandoned-successor-prepare-only' if abandoned else 'terminal-successor-prepare-only'),
                                   automaticRetryAllowed=False)
         return result
     result=observe()
@@ -967,12 +858,11 @@ def main():
     if os.geteuid()!=0 or Path(__file__).resolve(strict=True)!=BASE/'release-owner-provision.py':
         raise RuntimeError('OWNER_PROVISION_INSTALLED_ROOT_REQUIRED')
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action',choices=('inspect-validate','apply-validate','inspect-recover-validate','apply-recover-validate','inspect-legacy-release','apply-legacy-release','inspect-acquire','apply-acquire','inspect-activate','apply-activate','inspect-terminal-release','apply-terminal-release','inspect-abandon-prepare','apply-abandon-prepare','inspect-legacy-prepare-migration','apply-legacy-prepare-migration'))
+    parser.add_argument('action',choices=('inspect-validate','apply-validate','inspect-recover-validate','apply-recover-validate','inspect-legacy-release','apply-legacy-release','inspect-acquire','apply-acquire','inspect-activate','apply-activate','inspect-terminal-release','apply-terminal-release','inspect-abandon-prepare','apply-abandon-prepare'))
     parser.add_argument('--generation',required=True)
     parser.add_argument('--owner',required=True)
     parser.add_argument('--transaction')
     parser.add_argument('--abandonment-sha256')
-    parser.add_argument('--legacy-migrated-acquire',action='store_true')
     parser.add_argument('--abandon-review-sha256')
     parser.add_argument('--broker-sha256',required=True)
     parser.add_argument('--cas-sha256',required=True)
@@ -996,23 +886,21 @@ def main():
     terminal=args.action.endswith('terminal-release')
     acquire=args.action.endswith('acquire')
     abandon=args.action.endswith('abandon-prepare')
-    migration=args.action.endswith('legacy-prepare-migration')
     reacquire=acquire and args.abandonment_sha256 is not None
-    if (args.legacy_migrated_acquire and not reacquire):raise ValueError('OWNER_LEGACY_MIGRATED_ACQUIRE_SCOPE')
-    if (((abandon or args.action=='apply-legacy-prepare-migration') and args.abandon_review_sha256 is None)
-            or (not abandon and not migration and args.abandon_review_sha256 is not None)
+    if ((abandon and args.abandon_review_sha256 is None)
+            or (not abandon and args.abandon_review_sha256 is not None)
             or (args.abandon_review_sha256 is not None and not re.fullmatch('[a-f0-9]{64}',args.abandon_review_sha256))
             or (not acquire and args.abandonment_sha256 is not None)
-            or ((abandon or reacquire or migration) and args.transaction is not None)
+            or ((abandon or reacquire) and args.transaction is not None)
             or (reacquire and not re.fullmatch('[a-f0-9]{64}',args.abandonment_sha256))):
         raise ValueError('OWNER_ABANDON_REQUEST_INVALID')
     if reacquire:args.transaction=args.abandonment_sha256
     if (not re.fullmatch('[a-f0-9]{64}',args.generation) or not re.fullmatch('[A-Za-z0-9_.:-]{1,128}',args.owner)
-            or (not abandon and not reacquire and not migration and not re.fullmatch('[a-f0-9]{32}',args.transaction or ''))
+            or (not abandon and not reacquire and not re.fullmatch('[a-f0-9]{32}',args.transaction or ''))
             or args.action.startswith('apply-')!=(args.witness_sha256 is not None)
             or (args.witness_sha256 is not None and not re.fullmatch('[a-f0-9]{64}',args.witness_sha256))
-            or (legacy or acquire or terminal or abandon or migration)!=(args.observer_sha256 is not None)
-            or ((legacy or acquire or terminal or abandon or migration) and not re.fullmatch('[a-f0-9]{64}',args.observer_sha256))
+            or (legacy or acquire or terminal or abandon)!=(args.observer_sha256 is not None)
+            or ((legacy or acquire or terminal or abandon) and not re.fullmatch('[a-f0-9]{64}',args.observer_sha256))
             or acquire!=(args.acquire_sha256 is not None)
             or (acquire and not re.fullmatch('[a-f0-9]{64}',args.acquire_sha256))
             or (args.history_sha256 is not None and (not legacy or not re.fullmatch('[a-f0-9]{64}',args.history_sha256)))):
@@ -1024,63 +912,10 @@ def main():
             raise RuntimeError('OWNER_PROVISION_SELF_CUSTODY')
         broker_raw=read_pinned(fd,'release-broker.py',args.broker_sha256)
         cas_raw=read_pinned(fd,'release-policy-cas.py',args.cas_sha256)
-        observer_raw=read_pinned(fd,'premerge-provision.py',args.observer_sha256) if legacy or acquire or terminal or abandon or migration else None
+        observer_raw=read_pinned(fd,'premerge-provision.py',args.observer_sha256) if legacy or acquire or terminal or abandon else None
         broker=load_verified('release-broker.py',broker_raw)
         cas=load_verified('release-policy-cas.py',cas_raw)
-        if migration:
-            observer=load_verified('premerge-provision.py',observer_raw)
-            self_sha=hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
-            def inputs():
-                for name,expected in (('release-broker.py',args.broker_sha256),('release-policy-cas.py',args.cas_sha256),
-                                      ('premerge-provision.py',args.observer_sha256),('release-owner-provision.py',self_sha)):
-                    read_pinned(fd,name,expected)
-            def qualify(generation,owner,_transaction,held):
-                inputs()
-                cfg=broker.policy()
-                if cfg.generation!=generation or owner!=LEGACY_PREPARE['owner']:
-                    raise RuntimeError('OWNER_LEGACY_PREPARE_POLICY_DRIFT')
-                def sample():
-                    return qualify_legacy_prepare(cas,broker,observer,fd,cfg,broker.premerge_production_snapshot(),
-                                                   observer.seal_snapshot(held))
-                q=sample()
-                if sample()!=q or broker.policy().generation!=generation:
-                    raise RuntimeError('OWNER_LEGACY_PREPARE_OBSERVATION_DRIFT')
-                inputs()
-                return q
-            def approval():
-                return pinned_private(cas,fd,'legacy-prepare-migration-approval.json',args.abandon_review_sha256)
-            def approved_record(generation,owner,held):
-                cfg=broker.policy()
-                q=qualify(generation,owner,None,held)
-                approved=approval()
-                doc=broker.exact_json(approved)
-                if doc.get('brokerSha256')!=args.broker_sha256:
-                    raise RuntimeError('OWNER_LEGACY_PREPARE_LOADED_BROKER_APPROVAL')
-                broker_process_witness(broker,doc)
-                record=legacy_migration_record(q,doc,args.abandon_review_sha256,broker.terminal_receipt_inventory(),cfg)
-                if approval()!=approved or qualify(generation,owner,None,held)!=q:
-                    raise RuntimeError('OWNER_LEGACY_PREPARE_APPROVAL_DRIFT')
-                return record,approved
-            if args.action.startswith('inspect-'):
-                def preview(generation,owner,_unused,held):
-                    if args.abandon_review_sha256 is None:
-                        return qualify(generation,owner,None,held)
-                    return approved_record(generation,owner,held)[0]
-                result=inspect_witness(cas,preview,args.generation,args.owner,None,terminal=True)
-            else:
-                def migration_archive(generation,owner,held):
-                    record,approved=approved_record(generation,owner,held)
-                    policy_raw=cas._read_regular_at(fd,'broker-policy.json',0)
-                    archive_retirement(cas,fd,record,args.witness_sha256,policy_raw,approved)
-                    if approved_record(generation,owner,held)!=(record,approved):
-                        raise RuntimeError('OWNER_LEGACY_PREPARE_ARCHIVE_DRIFT')
-                    return record
-                receipt=cas._release_owner_with_witness(BASE/'broker-policy.json',BASE/'broker.lock',BASE/'lock',
-                    args.generation,args.owner,args.witness_sha256,migration_archive,trusted_uid=0,
-                    abandon_prepare=True,legacy_prepare_migration=True)
-                result=dict(receipt=receipt,mutationPerformed=True,activationAuthorized=False,
-                            successorAcquireAuthorized=False,automaticRetryAllowed=False)
-        elif abandon:
+        if abandon:
             observer=load_verified('premerge-provision.py',observer_raw)
             self_raw=Path(__file__).read_bytes()
             review_pin=args.abandon_review_sha256
@@ -1152,16 +987,13 @@ def main():
         elif acquire:
             observer=load_verified('premerge-provision.py',observer_raw)
             self_pin=hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
-            approval_name=('legacy-migrated-successor-acquire-approval.json' if args.legacy_migrated_acquire
-                           else 'successor-acquire-approval.json')
+            approval_name='successor-acquire-approval.json'
             request_raw=pinned_private(cas,fd,approval_name,args.acquire_sha256)
             operator_pins={'release-broker.py':args.broker_sha256,'release-policy-cas.py':args.cas_sha256,
                 'premerge-provision.py':args.observer_sha256,'release-owner-provision.py':self_pin}
             request=acquire_request(request_raw,broker,args.generation,args.owner,args.transaction,operator_pins)
-            terminal_acquire=request['schemaVersion'] in (2,3,4,5)
-            if args.legacy_migrated_acquire!=(request['schemaVersion']==4):
-                raise RuntimeError('OWNER_LEGACY_MIGRATED_ACQUIRE_SCOPE')
-            if reacquire!=(request['schemaVersion'] in (3,4)):raise RuntimeError('OWNER_ABANDON_ACQUIRE_SCOPE')
+            terminal_acquire=request['schemaVersion'] in (2,3,5)
+            if reacquire!=(request['schemaVersion']==3):raise RuntimeError('OWNER_ABANDON_ACQUIRE_SCOPE')
             def acquire_witness(generation,owner,transaction=args.transaction,held=None):
                 def verify_inputs():
                     if (pinned_private(cas,fd,approval_name,args.acquire_sha256)!=request_raw
@@ -1194,8 +1026,7 @@ def main():
                     return record
                 receipt=cas._acquire_owner_with_witness(BASE/'broker-policy.json',BASE/'broker.lock',BASE/'lock',
                     args.generation,args.owner,request['leaseSeconds'],request['desiredPolicy'],args.witness_sha256,
-                    acquire_attest if terminal_acquire else acquire_witness,trusted_uid=0,terminal=terminal_acquire,after_abandonment=reacquire,
-                    after_legacy_migration=request['schemaVersion']==4)
+                    acquire_attest if terminal_acquire else acquire_witness,trusted_uid=0,terminal=terminal_acquire,after_abandonment=reacquire)
                 result=dict(receipt=receipt,mutationPerformed=True,activationAuthorized=False)
         elif legacy:
             observer=load_verified('premerge-provision.py',observer_raw)

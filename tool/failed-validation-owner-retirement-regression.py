@@ -56,7 +56,7 @@ class Retirement(unittest.TestCase):
     def test_foreign_transaction_denied(self):self.deny('FAILED_VALIDATION_RELEASE_SCOPE',failed_validation_transaction_id='0'*32)
     def test_foreign_owner_denied(self):self.deny('FAILED_VALIDATION_RELEASE_SCOPE',owner='foreign')
     def test_conflicting_retirement_modes_denied(self):
-        for fields in (dict(abandon_prepare=True),dict(terminal_transaction_id=TX),dict(legacy_transaction_id=TX),dict(legacy_prepare_migration=True)):
+        for fields in (dict(abandon_prepare=True),dict(terminal_transaction_id=TX),dict(legacy_transaction_id=TX)):
             with self.subTest(fields=fields):self.deny('SCOPE',**fields)
     def test_no_prepare_or_activate_scope(self):
         self.old['enabledOperations']=['prepare'];self.write();self.deny('FAILED_VALIDATION_RELEASE_SCOPE')

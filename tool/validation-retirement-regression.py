@@ -430,11 +430,10 @@ class ProvisionOperatorCustody(unittest.TestCase):
         releases=[n for n in ast.walk(main) if isinstance(n,ast.Call)
                   and isinstance(n.func,ast.Attribute) and n.func.attr=='_release_owner_with_witness']
         routes={'legacy_transaction_id':'witnessed_archive', 'terminal_transaction_id':'witnessed_archive',
-                'abandon_prepare':'attest_abandonment', 'legacy_prepare_migration':'migration_archive'}
+                'abandon_prepare':'attest_abandonment'}
         self.assertEqual(len(releases),len(routes))
         for route,name in routes.items():
-            release,=[n for n in releases if any(k.arg==route for k in n.keywords)
-                      and (route!='abandon_prepare' or all(k.arg!='legacy_prepare_migration' for k in n.keywords))]
+            release,=[n for n in releases if any(k.arg==route for k in n.keywords)]
             self.assertTrue(any(isinstance(x,ast.Name) and x.id==name for x in release.args))
         callbacks=[n for n in ast.walk(main) if isinstance(n,ast.FunctionDef) and n.name in routes.values()]
         self.assertEqual(len(callbacks),len(routes))
@@ -455,6 +454,10 @@ class ProvisionOperatorCustody(unittest.TestCase):
             operators=pins,brokerProcessIdentity=dict(bootId='2'*36,pid='17',startTicks='100'),m7={})
         def verify(r=request):return fn(json.dumps(r).encode(),broker,generation,'two',transaction,pins)
         self.assertEqual(verify(),request)
+        with self.assertRaisesRegex(RuntimeError,'OWNER_ACQUIRE_REQUEST_INVALID'):
+            verify(dict(request,schemaVersion=4))
+        with self.assertRaisesRegex(RuntimeError,'OWNER_LEGACY_MIGRATION_RETIRED'):
+            provision['successor_witness'](None,None,None,None,generation,'two',transaction,dict(schemaVersion=4),'0'*64)
         for change in ({'owner':'one'},{'leaseSeconds':3601},{'policyGeneration':'3'*64},
                        {'operators':{}},{'legacyTransactionId':'4'*32},
                        {'brokerProcessIdentity':dict(request['brokerProcessIdentity'],pid='0')}):
