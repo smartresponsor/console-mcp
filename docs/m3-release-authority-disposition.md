@@ -47,3 +47,21 @@ reconciled; it authorizes no replay or root execution of archived operators.
 The shared broker, CAS, owner provisioning, rollback and watchdog contracts
 remain unchanged pending separate reconciliation and retirement. Independent
 read-only review of protected historical state remains required.
+
+
+### PR556/557 retry and proof-refresh retirement
+
+The incident-bound PR556 validation retry and PR557 activation proof-refresh
+operators, their Python fixtures and PowerShell runners are archived at
+[Console 0b0c577b](https://github.com/smartresponsor/console-mcp/tree/0b0c577b8ca19190ffeb7a0e58797b5e1a29ca54/tool).
+Their fixed transaction/owner/generation identities do not constitute
+general-purpose deployment tooling or current approval. No retry, refresh,
+receipt rewrite or replay is implied by removing these six source files.
+
+General ticket expiry and binding, no-effect denials, immutable archive
+conflicts, exact lock custody, rollback and receipt preservation continue to
+be exercised by the shared activation-admission, validation-retirement,
+managed-activation and canonical broker/CAS suites. The broader prepared
+recovery, failed-validation retirement and successor fixtures remain until
+the shared owner lifecycle is retired with its applicable coverage.
+Historical protected state remains unreconciled; this is not host cleanup.
