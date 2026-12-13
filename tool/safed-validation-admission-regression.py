@@ -13,7 +13,14 @@ class Test(unittest.TestCase):
   self.assertLess(acquire.lineno,invoke.lineno)
   wrapper=next(x for x in root.body if isinstance(x,ast.FunctionDef) and x.name=='validate_with_admission')
   held=next(x for x in ast.walk(wrapper) if isinstance(x,ast.With) and 'module.Fence' in ast.unparse(x.items[0].context_expr))
-  self.assertIn('validate(sha, deploy, gates, admission=fence)',ast.unparse(held))
+  calls=[x for x in ast.walk(held) if isinstance(x,ast.Call) and isinstance(x.func,ast.Name) and x.func.id=='validate']
+  self.assertEqual(len(calls),1)
+  call=calls[0]
+  self.assertEqual([ast.unparse(x) for x in call.args],['sha','deploy','gates'])
+  self.assertEqual([ast.unparse(x.value) for x in call.keywords if x.arg=='admission'],['fence'])
+  self.assertEqual([ast.unparse(x.value) for x in call.keywords if x.arg is None],["{} if deployment_lock is None else {'deployment_lock': deployment_lock}"])
+  self.assertEqual(len(call.keywords),2)
+  self.assertEqual([ast.unparse(x.value) for x in invoke.keywords if x.arg=='deployment_lock'],['lock'])
   self.assertLess(ast.unparse(wrapper).index('VALIDATION_ADMISSION_HELPER_PIN'),ast.unparse(wrapper).index('exec(compile(raw'))
  def test_missing_fence_rejected_before_effect(self):
   class Deny:

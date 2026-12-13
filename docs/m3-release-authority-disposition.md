@@ -23,3 +23,27 @@ Crash recovery fixture uses real journal publication and SIGKILL in a disposable
 - `tool/release-policy-cas-acceptance.ps1`: Superseded by current isolated seven-suite acceptance; do not restore older runner.
 
 The four historical tips are independent ancestry positions, including two identical trees. Reconciliation preserves all historical objects without reintroducing obsolete privileged entrypoints. It is not root acceptance, policy provisioning authority or canonical publication. A fresh explicitly accepted policy snapshot is required after renewal; observed renewal does not confer execution authority.
+
+
+## M9 incident-specific operator retirement (2026-12-13)
+
+The fixed PR554 incident operators introduced in PR559–561 for resetting
+candidate/rollback check failure, prepared metadata retirement and predecessor
+preflight are archived at the exact [pre-retirement Console commit a2c5ee45](https://github.com/smartresponsor/console-mcp/tree/a2c5ee4557d91f336cda62a6063b9db17f589373/tool).
+Their directly coupled Python fixtures and PowerShell runners are archived with
+them, not relocated into a new executable component. These are incident-bound
+artifacts, not general-purpose Single Owner tooling.
+
+| Archived operator | Archived fixture and runner basename |
+| --- | --- |
+| pr559-reconcile-check-retirement-admin.py | pr559-retirement-regression |
+| pr560-reconcile-rollback-retirement-admin.py | pr560-retirement-regression |
+| pr561-retire-prepared-metadata-admin.py | pr561-metadata-retirement-regression |
+| pr561-predecessor-retirement-preflight.py | pr561-predecessor-retirement-regression |
+
+The retirement is source-only. It does not assert that the historical
+transaction, receipts, journal, prepared metadata or owner state have been
+reconciled; it authorizes no replay or root execution of archived operators.
+The shared broker, CAS, owner provisioning, rollback and watchdog contracts
+remain unchanged pending separate reconciliation and retirement. Independent
+read-only review of protected historical state remains required.
