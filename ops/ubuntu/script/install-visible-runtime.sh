@@ -4,13 +4,10 @@ set -euo pipefail
 [[ $EUID == 0 ]] || { echo 'Interactive root authorization required' >&2; exit 77; }
 root=/home/alex/smartresponse/mcp/console-mcp
 candidate="${1:-$root/tmp/visible-runtime-20261015}"
-# Keep the installer and visible-worker.py on the same explicit layout.
-worker_layout="${2:-legacy}"
-case "$worker_layout" in
-  legacy) worker_root=/home/alex/smartresponse/mcp/looping/browsing/playwright-worker ;;
-  standalone) worker_root=/home/alex/smartresponse/mcp/browsing/playwright-worker ;;
-  *) echo 'VISIBLE_WORKER_LAYOUT_INVALID' >&2; exit 2 ;;
-esac
+# A single canonical Browser MCP consumer checkout; no legacy layout selector.
+[[ $# -le 1 ]] || { echo 'Usage: install-visible-runtime.sh [candidate]' >&2; exit 2; }
+worker_root=/home/alex/smartresponse/mcp/browser-mcp/playwright-worker
+[[ -r "$worker_root/src/worker.js" && -d "$worker_root/node_modules" ]] || { echo 'VISIBLE_WORKER_ENTRY_UNAVAILABLE' >&2; exit 1; }
 case "$candidate" in "$root"/tmp/visible-runtime-*) ;; *) echo "Unexpected staging path" >&2; exit 1 ;; esac
 cd "$candidate"
 sha256sum --check --quiet reviewed.sha256
@@ -20,15 +17,15 @@ id console-mcp-visible >/dev/null 2>&1 || useradd --system --user-group --home-d
 install -d -m 0755 /etc/systemd/system/console-mcp.service.d
 printf '[Service]\nSupplementaryGroups=console-mcp-desktop\n' > /etc/systemd/system/console-mcp.service.d/60-desktop-ipc.conf
 # Worker receives only its shared worker credential, never Console's bearer/OAuth secrets.
-python3 - "$worker_layout" <<'CONFIG'
+python3 - <<'CONFIG'
 from pathlib import Path
-import os, pwd, grp, sys
+import os, grp
 entries = dict(line.split('=', 1) for line in Path('/etc/console-mcp/browsing.env').read_text().splitlines() if line and not line.startswith('#') and '=' in line)
 token = entries.get('BROWSER_MCP_BROWSER_WORKER_TOKEN', '').strip()
 if not token or '\n' in token:
     raise SystemExit('Worker credential missing')
 p = Path('/etc/console-mcp/visible-worker.env')
-p.write_text('BROWSER_MCP_BROWSER_WORKER_TOKEN=' + token + '\n' + 'BROWSER_MCP_VISIBLE_WORKER_LAYOUT=' + sys.argv[1] + '\n')
+p.write_text('BROWSER_MCP_BROWSER_WORKER_TOKEN=' + token + '\n')
 os.chown(p, 0, grp.getgrnam('console-mcp-visible').gr_gid)
 os.chmod(p, 0o640)
 CONFIG
