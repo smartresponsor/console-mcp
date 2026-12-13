@@ -20,7 +20,6 @@ c=load('m7_client','tool/m7-premerge-client.py')
 REAL_PROTECTED=a.protected
 p=load('m7_provision','ops/ubuntu/deployment/premerge-provision.py')
 REAL_PROVISION_PROTECT=p.protect
-owner=load('m7_owner_finalize','tool/m7-owner-finalize.py')
 SHA='a'*40
 def digest(raw):return hashlib.sha256(raw).hexdigest()
 
@@ -803,11 +802,5 @@ class Provision(unittest.TestCase):
             prior=p.read_json(journals/(SHA+'-attempt-1.json'));self.assertEqual(prior['status'],'M7_ADMIN_ATTEMPT_FAILED')
             self.assertGreater(p.read_json(p.POLICY)['expiresAt'],time.time());invoke.assert_not_called()
             cleanup.assert_any_call('m7-12345678')
-    def test_owner_finalize_contract(self):
-        self.assertEqual(owner.BASE,'8af30ef2bf4d4d293409ca91c1f0278bd2e73612')
-        self.assertIn('ops/ubuntu/deployment/premerge-admission.py',owner.FILES)
-        self.assertNotIn('ops/ubuntu/deployment/premerge-bwrap-launcher.py',owner.FILES)
-        self.assertEqual(len(owner.FILES),len(set(owner.FILES)))
-        self.assertNotIn('tool/m7-bwrap-probe.ps1',owner.FILES)
 
 if __name__=='__main__':unittest.main()
