@@ -2,14 +2,26 @@
 """Restart only the attachment worker when the browser instance changes/disconnects."""
 import json
 import os
+import re
+import sys
 import signal
 import subprocess
 import time
 import urllib.request
-# Browser MCP is the single canonical consumer checkout.
-worker_entry = '/home/alex/smartresponse/mcp/browser-mcp/playwright-worker/src/worker.js'
-if not os.path.isfile(worker_entry) or not os.access(worker_entry, os.R_OK):
-    raise RuntimeError('VISIBLE_WORKER_ENTRY_UNAVAILABLE: ' + worker_entry)
+# Runtime is a paired, installed release, never a mutable engineering checkout.
+console_root = os.environ.get('BROWSER_MCP_CONSOLE_ROOT', '')
+worker_entry = os.environ.get('BROWSER_MCP_VISIBLE_WORKER_ENTRY', '')
+console_match = re.fullmatch(r'/opt/console-mcp-deploy/releases/([a-f0-9]{40})', console_root)
+if not console_match or not re.fullmatch(
+        r'/opt/console-mcp-deploy/browsing-releases/' + console_match[1]
+        + r'/[a-f0-9]{40}/playwright-worker/src/worker[.]js', worker_entry):
+    raise RuntimeError('VISIBLE_WORKER_RELEASE_PAIR_REQUIRED')
+for member in (worker_entry, console_root + '/dist/service/visible-browser-session.js'):
+    if not os.path.isfile(member) or not os.access(member, os.R_OK):
+        raise RuntimeError('VISIBLE_WORKER_ENTRY_UNAVAILABLE: ' + member)
+if sys.argv[1:] == ['--check-release']:
+    print('VISIBLE_WORKER_RELEASE_PAIR_PASS')
+    sys.exit(0)
 
 running = True
 signal.signal(signal.SIGTERM, lambda *_: globals().update(running=False))

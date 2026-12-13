@@ -17,7 +17,18 @@ The existing isolated browser unit's explicit `Requires=console-mcp.service` is 
 
 Review the intended Git diff first. Preserve unrelated working-tree changes. Build a clean staging checkout of the reviewed commit under `tmp/visible-runtime-20261015`, with the repository's `node_modules` linked and the expected sibling Browsing repository available. Do not build/deploy the unrelated dirty source tree. `tool/visible-runtime-validation.ps1 -Candidate <absolute staging directory>` runs typecheck, build, routing/native policy regressions and desktop agent/client checks through the authorized Console script runner.
 
-Produce `reviewed.sha256` inside staging with SHA-256 entries for every compiled `.js`, the installer, user/system units, tmpfiles configuration, and Python runtime files. Paths may be absolute; verify the manifest before authentication. Run the reviewed `ops/ubuntu/script/install-visible-runtime.sh` with authorized interactive administrator authentication (e.g. `pkexec /bin/bash <absolute installer path>`). It creates identities, grants read-only code access, installs/enables the units, copies only the worker credential, and atomically exchanges the complete dist directory with its rollback copy. It never deletes profiles/task/scheduler data, uses Xvfb for visible mode, or bypasses polkit. A preexisting rollback directory deliberately blocks blind redeployment.
+The system Visible Worker installer and unit are owned by
+[Infrastructure](https://github.com/smartresponsor/infrastructure/tree/master).
+Do not run the historical checkout installer or exchange checkout dist.
+The wrapper in the reviewed Console release requires
+`BROWSER_MCP_CONSOLE_ROOT=/opt/console-mcp-deploy/releases/<console-sha>`
+and `BROWSER_MCP_VISIBLE_WORKER_ENTRY=/opt/console-mcp-deploy/browsing-releases/<console-sha>/<browser-sha>/playwright-worker/src/worker.js`.
+Both must refer to the same protected release pair. `--check-release`
+checks accessible entrypoints without launching a browser. No engineering
+workspace group or repository ACL is required by the worker. The original
+checkout-based installer and rollback procedure are retained only in
+[historical source](https://github.com/smartresponsor/console-mcp/tree/c922d8e789193e75cf3cce8b9b3182a91e86aa8c/ops/ubuntu).
+Do not deploy until the matching Infrastructure release installer is reviewed.
 
 The installed profile is `/home/alex/.config/console-mcp-edge-visible`. Never replace it with the normal desktop profile or isolated `/var/lib/console-mcp-browser/edge-profile`.
 
@@ -39,8 +50,8 @@ For monitor restart, snapshot browser PID, browser-instance ID, profile and page
 
 1. As alex: `systemctl --user disable --now console-mcp-desktop-agent.service console-mcp-visible-edge.service`. While the graphical target remains active, monitor stop deliberately leaves Edge and its tabs open.
 2. Through authorized administrator authentication, stop/disable `console-mcp-visible-worker.service`.
-3. Atomically exchange `dist` with the original `tmp/visible-runtime-dist-before` rollback directory (Linux `renameat2(..., RENAME_EXCHANGE)`), then restart only `console-mcp.service`. Keep the independent-browser lifetime migration so this does not restart isolated services.
-4. Remove `/etc/systemd/system/console-mcp.service.d/60-desktop-ipc.conf` and reload systemd if removing the IPC integration entirely. Preserve the exchange directory/identities until no process uses them. Remove only installed visible user units if desired, then reload the user manager.
+3. Restore the previous reviewed Visible Worker release binding and wrapper, then restart only that worker. Never exchange checkout dist. Keep the independent-browser lifetime migration.
+4. Remove `/etc/systemd/system/console-mcp.service.d/60-desktop-ipc.conf` and reload systemd if removing the IPC integration entirely. Preserve previous release identities until no process uses them. Remove only installed visible user units if desired, then reload the user manager.
 
 Do not remove either browser profile, task files, scheduler state, credentials, or backups as part of rollback. Returning to the previous artifact removes live browserSession support; verify schemas and health again after rollback.
 
