@@ -36,7 +36,7 @@ class WorkerLayoutTest(unittest.TestCase):
             runpy.run_path(str(SOURCE))
         self.assertEqual(probe.call_count, 4)
         self.assertEqual(launch.call_count, 2)
-        selected = ('browsing-mcp' if layout == 'standalone' else 'looping/browsing')
+        selected = ('browsing' if layout == 'standalone' else 'looping/browsing')
         for invocation in launch.call_args_list:
             self.assertEqual(invocation.args[0], ['/usr/bin/node',
                 '/home/alex/smartresponse/mcp/' + selected + '/playwright-worker/src/worker.js'])

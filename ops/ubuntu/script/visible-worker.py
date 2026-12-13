@@ -11,7 +11,7 @@ import urllib.request
 worker_layout = os.environ.get('BROWSER_MCP_VISIBLE_WORKER_LAYOUT', 'legacy')
 worker_entries = {
     'legacy': '/home/alex/smartresponse/mcp/looping/browsing/playwright-worker/src/worker.js',
-    'standalone': '/home/alex/smartresponse/mcp/browsing-mcp/playwright-worker/src/worker.js',
+    'standalone': '/home/alex/smartresponse/mcp/browsing/playwright-worker/src/worker.js',
 }
 if worker_layout not in worker_entries:
     raise RuntimeError('VISIBLE_WORKER_LAYOUT_INVALID')
