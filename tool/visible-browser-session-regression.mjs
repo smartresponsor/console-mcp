@@ -192,6 +192,22 @@ if (process.platform === 'linux' && process.env.CONSOLE_MCP_DESKTOP_LOCAL !== '1
    assert.equal(denied.cdp_ready,false);
    assert.equal(denied.user_interaction_ready,false);
   }
+  const incomplete = {ok:false,status:'WEB_VISIBILITY_PROOF_UNDETERMINED',reason:'VISIBILITY_UNKNOWN',
+   states:['CDP_CONNECTED','BROWSER_TARGET_EXISTS'],
+   evidence:{endpoint:'http://127.0.0.1:9224',targetId,userId:null,windowId:'unverified',
+    x11Diagnostic:{stage:'socket_owner_unresolved',candidateCount:0},verificationStage:'CDP_OR_NATIVE_VERIFICATION_FAILED'}};
+  const diagnostic = await inspectVisibleTarget({port:9224,targetId}, async () => incomplete);
+  assert.equal(diagnostic.reason,'VISIBILITY_UNKNOWN');
+  assert.deepEqual(diagnostic.evidence.x11Diagnostic,{stage:'socket_owner_unresolved',candidateCount:0});
+  assert.equal(diagnostic.evidence.verificationStage,'CDP_OR_NATIVE_VERIFICATION_FAILED');
+  assert.equal(diagnostic.evidence.windowId,null);
+  assert.equal(diagnostic.cdp_observation,'AVAILABLE');
+  assert.equal(diagnostic.visibility_verified,false);
+  assert.equal(diagnostic.user_interaction_ready,false);
+  const wrongTarget = await inspectVisibleTarget({port:9224,targetId}, async () => ({
+   ...incomplete,evidence:{...incomplete.evidence,targetId:'C'.repeat(32)}}));
+  assert.equal(wrongTarget.reason,'DESKTOP_AGENT_IDENTITY_MISMATCH');
+  assert.equal(wrongTarget.evidence.x11Diagnostic,undefined);
   listed = 'B'.repeat(32);
   const mismatch = await inspectVisibleTarget({port:9224,targetId}, async () => ({ok:true,status:'VISIBLE_TARGET_BOUND',evidence:{targetId:listed}}));
   assert.equal(mismatch.reason,'DESKTOP_AGENT_IDENTITY_MISMATCH');

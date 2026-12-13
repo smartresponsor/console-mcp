@@ -282,6 +282,18 @@ export async function inspectVisibleTarget(options: { port: number; targetId?: s
         : verified.reason === "CHILD_EXIT_NONZERO" ? "DESKTOP_AGENT_SUBPROCESS_FAILED"
         : nativeReply && !verified.ok && verified.evidence.userId === null ? verified.reason
         : verified.evidence ? "DESKTOP_AGENT_IDENTITY_MISMATCH" : "DESKTOP_AGENT_INVALID_REPLY";
+      // Preserve the native failure stage for this exact target, not its identity
+      // or readiness claims. An incomplete or mismatched proof still denies.
+      if (nativeReply && verified.ok === false && verified.evidence.userId === null) {
+        const stage = verified.evidence.verificationStage;
+        if (typeof stage === "string" && /^[A-Z_]{1,80}$/.test(stage)) e.verificationStage = stage;
+        const x11 = verified.evidence.x11Diagnostic;
+        if (x11 && typeof x11.stage === "string" && /^[a-z_]{1,64}$/.test(x11.stage)) {
+          const candidateCount = x11.candidateCount;
+          e.x11Diagnostic = { stage: x11.stage,
+            ...(typeof candidateCount === "number" && Number.isSafeInteger(candidateCount) && candidateCount >= 0 ? { candidateCount } : {}) };
+        }
+      }
       let observation: VisibleSessionResult["cdp_observation"] = "UNAVAILABLE";
       if (!options.signal?.aborted) {
         try {
