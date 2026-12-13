@@ -14,7 +14,7 @@ import { assertAllowedRoot } from "../Policy/PathGuard.js";
 import { buildWorkspaceUmbrellaWarning, assertNotWorkspaceUmbrellaRoot, isWorkspaceUmbrellaRoot } from "../Application/CodeMemory/CodeMemoryScope.js";
 import { normalizeRepoPath, runSupervisedCommand, truncateOutput } from "../Infrastructure/Process/SupervisedCommand.js";
 import { admitNewOwnerRepository, prepareNewPrivateGitDirectory, assertPrivateGitDirectory, isOwnerManagedGitPath, nativeGitArguments } from "../Infrastructure/Process/GitOwnershipContract.js";
-import { requireRepositoryOwnerActor } from "../Infrastructure/Process/RepositoryMutationContract.js";
+import { assertOwnerRepositoryMutationRoot, requireRepositoryOwnerActor } from "../Infrastructure/Process/RepositoryMutationContract.js";
 import { buildConsoleMutationToolRegistration, buildConsoleToolRegistration, textResult } from "./common.js";
 
 const outputLimit = 30000;
@@ -545,8 +545,7 @@ function gitOwnershipRefused(stderr: string): boolean {
 }
 
 async function gitCommit(policy: ConsolePolicy, workspacePath: string, files: string[], message: string): Promise<Record<string, unknown>> {
-  const cwd = assertAllowedRoot(workspacePath, policy.allowedRoots);
-  assertNotWorkspaceUmbrellaRoot(policy, cwd, "git.commit.signed");
+  const cwd = assertGitDeliveryWorkspace(policy, workspacePath, "git.commit.signed");
   const uniqueFiles = [...new Set(files.map((file) => normalizeRepoPath(file)))];
   const normalizedMessage = message.trim();
   if (normalizedMessage === "") {
@@ -1275,6 +1274,11 @@ async function gitPushCurrent(policy: ConsolePolicy, workspacePath: string, conf
 function assertGitDeliveryWorkspace(policy: ConsolePolicy, workspacePath: string, operation: string): string {
   const cwd = assertAllowedRoot(workspacePath, policy.allowedRoots);
   assertNotWorkspaceUmbrellaRoot(policy, cwd, operation);
+  // The owner facade must check its local mutation boundary even for pushes:
+  // a push can update remote-tracking refs and set the local upstream.
+  if (process.platform === "linux" && process.env.CONSOLE_MCP_REPO_OWNER_ROUTING === "1") {
+    assertOwnerRepositoryMutationRoot(cwd);
+  }
   return cwd;
 }
 
