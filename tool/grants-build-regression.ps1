@@ -5,7 +5,7 @@ Push-Location $root
 try {
   & bash -n 'ops/ubuntu/script/install-grants-web-worker.sh'
   if($LASTEXITCODE -ne 0){throw 'INSTALLER_SYNTAX_FAILED'}
-  & node --check '../looping/browsing/playwright-worker/src/worker.js'
+  & node --check '../browser-mcp/playwright-worker/src/worker.js'
   if($LASTEXITCODE -ne 0){throw 'WORKER_SYNTAX_FAILED'}
   & npm run build
   if($LASTEXITCODE -ne 0){throw 'CONSOLE_BUILD_FAILED'}
