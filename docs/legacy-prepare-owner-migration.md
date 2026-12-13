@@ -1,43 +1,19 @@
-# One-time legacy prepare-only owner migration
+# Retired one-time legacy prepare-only owner migration
 
-Issue #392. The original acquisition wrapper retained an approval, the
-policy commitment and the result, but did not save the inspection witness.
-This operator **does not recreate, replace, or attest to recovering** that
-witness. The strict #551 abandonment path still requires the original bytes.
+Issue #392 was a fixed incident-specific exception for one held policy
+generation whose original acquisition witness had not been saved.
+M9 retires the missing-witness qualification, migration CAS mutation,
+and schema-4 successor acquisition path. The exact historical source,
+read-only qualifier, fixtures and original instructions remain at
+[Console 02fbec0e](https://github.com/smartresponsor/console-mcp/tree/02fbec0ebdb911ea7c844db5d5f63d16c79e8b34)
+and the canonical
+[Infrastructure 72dfd47e](https://github.com/smartresponsor/infrastructure/tree/72dfd47ef1548d4563ccad895a0bf6192b81a472).
+Do not run archived operators or treat their existence as authorization.
 
-The separate migration is limited to the single recorded held generation,
-owner, prepare candidate, original commitment and two failed prepare receipts.
-It requires expiry, absence of the original witness, no live/prepared attempt
-for that authority, intact historical approval, the exact prior retirement
-archives and original receipt inventory, original canonical M7, and independent
-continuity of the incumbent, registry, journal and replay hold. Historical
-receipt membership is accepted only if it reproduces the original inventory
-digest; timestamp classification alone confers no proof. Complete current
-receipt inventory and both failed attempts are pinned independently.
-
-Run the root-only **read-only** source qualifier
-`tool/legacy-prepare-migration-readonly.py` from an independently verified
-candidate with SHA-256 pins for its four imported sources. It uses the existing
-two locks and does not copy operators, write evidence, or change the host.
-A source fixture pass is not a substitute for its native evidence result.
-
-Later, an explicitly admitted installed operator can inspect the migration
-without an approval. Apply requires a distinct root-private
-`legacy-prepare-migration-approval.json` pinned by SHA-256, purpose
-`approve_one_time_legacy_prepare_abandonment_without_replay`, the exact
-qualification digest, complete #551 retention review (including both failed
-attempts), and the independently verified loaded broker and process pins.
-Inspecting does not constitute approval. A second inspect, explicitly given
-the new approval digest, previews the exact migration witness digest for CAS.
-CAS archives the new approval,
-migration evidence and original held policy, then releases the exact generation
-with no enabled operations. An orphan archive alone is never authority.
-A second invocation cannot use the consumed generation.
-
-Fresh reacquisition is a separate schema-4 root request with
-`--legacy-migrated-acquire`, `--abandonment-sha256`, and
-`legacy-migrated-successor-acquire-approval.json`. It does not overwrite the
-historical approval. It rechecks the archived migration and replay denial,
-requires a fresh canonical M7, source and broker identity, and grants prepare
-only. Old, incumbent and previously attempted candidate SHAs remain denied.
-Neither operation dispatches anything or edits the historical evidence.
+Existing migrated acquisition records may still be read by the ordinary
+historical receipt and expired-prepare witness logic; no new schema-4
+acquisition or missing-witness retirement is accepted. The normal
+abandonment path still requires the original witness, exact receipt
+inventory, both locks and explicit authorization. Historical replay
+denial remains unchanged. No host receipt, approval, journal or policy
+was changed or reconciled by this source retirement.
