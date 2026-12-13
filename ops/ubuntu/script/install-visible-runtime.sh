@@ -8,7 +8,7 @@ candidate="${1:-$root/tmp/visible-runtime-20261015}"
 worker_layout="${2:-legacy}"
 case "$worker_layout" in
   legacy) worker_root=/home/alex/smartresponse/mcp/looping/browsing/playwright-worker ;;
-  standalone) worker_root=/home/alex/smartresponse/mcp/browsing-mcp/playwright-worker ;;
+  standalone) worker_root=/home/alex/smartresponse/mcp/browsing/playwright-worker ;;
   *) echo 'VISIBLE_WORKER_LAYOUT_INVALID' >&2; exit 2 ;;
 esac
 case "$candidate" in "$root"/tmp/visible-runtime-*) ;; *) echo "Unexpected staging path" >&2; exit 1 ;; esac
