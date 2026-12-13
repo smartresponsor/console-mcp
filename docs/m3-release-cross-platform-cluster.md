@@ -25,7 +25,7 @@ references, not credentials, browser data, or raw process arguments.
 
 On **Ubuntu Gold**, use the [release broker transaction receipt](https://github.com/smartresponsor/infrastructure/blob/5c682c244ae85588fe5462142d513147863b4a27/documentation/deployment/RELEASE-BROKER.md)
 and verify deployed identity independently of the registry;
-[reconciliation status](../ops/ubuntu/deployment/RELEASE-RECONCILIATION.md)
+[reconciliation status](https://github.com/smartresponsor/infrastructure/blob/5c682c244ae85588fe5462142d513147863b4a27/documentation/deployment/RELEASE-RECONCILIATION.md)
 alone is not live mount or process evidence. On **Windows Silver**, use the
 [interactive watchdog's schema-3 receipt](runtime-release-v3.md#durable-authority-and-receipts)
 and its process creation-time, login epoch and session observations. Don't
