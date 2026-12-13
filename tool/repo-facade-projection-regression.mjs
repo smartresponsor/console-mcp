@@ -195,4 +195,8 @@ assert.equal(projectRepo(ownerOnlyRegistry, false).schemaFingerprint, actualOwne
 assert.throws(() => projectRepo(ownerOnlyRegistry, true),
   error => reviewOnly.every(name => error.message.includes(name)),
   "the review projection must reject missing real site registrations; owner remains valid");
+const standaloneOwner = createRepoCanonicalRegistrar(policy, auth, true);
+assert.equal(standaloneOwner.projection.schemaFingerprint, actualOwnerProjection.schemaFingerprint);
+assert.deepEqual(await listFixtureTools(standaloneOwner.register, standaloneOwner.projection), ownerTools,
+  "standalone owner projection must match canonical owner SDK schemas");
 console.log(`REPO_OWNER_REVIEW_SDK_SCHEMA_PARITY_PASS owner=${ownerTools.length} review=${reviewTools.length}`);

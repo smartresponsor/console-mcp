@@ -3,13 +3,23 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { authorizeRequest, type ConsoleAuthConfig } from "../Security/Auth/ConsoleAuth.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { createConsumerFilteredServer, type ConsumerToolProjection } from "./canonical-tool-registry.js";
-import { GIT_FACADE_IDENTITY, GIT_FACADE_TOOL_NAMES } from "./repo-facade-tools.js";
+import { GIT_FACADE_IDENTITY, GIT_FACADE_TOOL_NAMES, GIT_FACADE_OWNER_TOOL_NAMES } from "./repo-facade-tools.js";
 
 /** Inject the existing canonical registrar, never duplicate Git handlers. */
-export function createRepoMcpHandler(projection: ConsumerToolProjection, register: (server: McpServer) => void, auth: ConsoleAuthConfig, transcriptDir: string) {
+export function createRepoMcpHandler(projection: ConsumerToolProjection, register: (server: McpServer) => void, auth: ConsoleAuthConfig, transcriptDir: string, ownerAccess = false) {
   if (!auth || !transcriptDir || (auth.mode === "bearer" && !auth.bearerTokens.some(token => token.length >= 16))) throw new Error("Repo MCP requires explicit valid authentication configuration");
-  if (projection.consumer !== "chatgpt" || projection.toolNames.size !== GIT_FACADE_TOOL_NAMES.length || projection.toolCount !== GIT_FACADE_TOOL_NAMES.length || GIT_FACADE_TOOL_NAMES.some(name => !projection.toolNames.has(name))) {
-    throw new Error("Repo MCP projection must be exactly eight ChatGPT tools");
+  // The expanded grant is explicit, never inferred from the connector name
+  // or from the existence of an eight-tool bearer credential.
+  if (ownerAccess && (process.platform !== "linux" || process.getuid?.() !== 1000 || process.geteuid?.() !== 1000 ||
+      auth.mode !== "bearer" || auth.bearerTokens.length !== 1 || auth.bearerTokens[0].length < 32)) {
+    throw new Error("Git Facade owner access requires the dedicated bearer and UID 1000");
+  }
+  const expected = ownerAccess
+    ? GIT_FACADE_OWNER_TOOL_NAMES.filter(name => !name.startsWith("write.repo.documentating.site."))
+    : GIT_FACADE_TOOL_NAMES;
+  if (projection.consumer !== "chatgpt" || projection.toolNames.size !== expected.length ||
+      projection.toolCount !== expected.length || expected.some(name => !projection.toolNames.has(name))) {
+    throw new Error("Git Facade projection does not match the authorized tool set");
   }
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const decision = await authorizeRequest(req, auth, transcriptDir);
