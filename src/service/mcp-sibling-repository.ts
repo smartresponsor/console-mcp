@@ -17,8 +17,9 @@ export function resolveMcpSiblingRepository(name: "browsing" | "looping", reposi
   };
   const hasDefinitions = (directory: string) => name !== "browsing"
     || existsSync(resolve(directory, "mcp-server", "src", "web-domain-tool-definitions.cjs"));
-  // Standalone MCP checkout names take precedence over legacy directory names.
-  // Keep the historical lookup when the standalone component is absent.
+  // Browser MCP is a canonical consumer, not a nested Browsing repository.
+  // Missing definitions must fail at the caller; never substitute a legacy checkout.
+  if (name === "browsing") return resolve(parent, "browser-mcp");
   const standalone = resolve(parent, `${name}-mcp`);
   const namedStandalone = find(parent, `${name}-mcp`);
   if (existsSync(standalone) && hasDefinitions(standalone)) return standalone;
@@ -26,10 +27,5 @@ export function resolveMcpSiblingRepository(name: "browsing" | "looping", reposi
   const sibling = find(parent, name);
   if (sibling && hasDefinitions(sibling)) return sibling;
   if (existsSync(preferred) && hasDefinitions(preferred)) return preferred;
-  if (name === "browsing") {
-    const looping = find(parent, "looping");
-    const nested = looping && find(looping, name);
-    if (nested && hasDefinitions(nested)) return nested;
-  }
   return preferred;
 }
