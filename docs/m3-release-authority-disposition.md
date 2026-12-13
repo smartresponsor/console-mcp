@@ -85,3 +85,16 @@ successor-admission suite also remains. These tests are temporary source
 coverage for the remaining shared lifecycle, not new owner orchestration.
 Transfer or retire that coverage with the shared implementation; the
 canonical Infrastructure checkout must first be synchronized.
+
+
+### M9: retire alternate CAS authority entrypoints
+
+The unused generic owner-transition, arbitrary-path replacement and bound-phase
+authorization APIs are removed from the canonical Infrastructure CAS and its
+temporarily retained Console assembly copy. New lease renewal is denied without
+changing existing policy bytes; historical renewal markers remain readable
+for explicit disposition. Witnessed acquisition, phase transitions, recovery
+and release remain pending shared lifecycle retirement. Broker/controller
+lock order, generation, transaction binding, expiry checks, rollback and
+receipt preservation remain. No deployment or replay is authorized.
+Historical source: Console cb9e0bc0 and Infrastructure f23e487e.

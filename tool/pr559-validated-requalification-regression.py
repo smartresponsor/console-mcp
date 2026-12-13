@@ -81,7 +81,7 @@ class Recovery(unittest.TestCase):
         self.write()
         with self.assertRaises((RuntimeError,ValueError)):self.recover()
     def test_ordinary_renew_still_denied(self):
-        with self.assertRaisesRegex(RuntimeError,'LEASE_EXPIRED'):
+        with self.assertRaisesRegex(RuntimeError,'OWNER_RENEWAL_RETIRED'):
             C._check_owner_transition(self.old,self.old,OWNER,'renew',NOW)
     def test_ordinary_activation_still_denied(self):
         with self.assertRaisesRegex(RuntimeError,'LEASE_EXPIRED'):

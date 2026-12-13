@@ -35,7 +35,7 @@ class Transition(unittest.TestCase):
         self.assertEqual(p['ownerLifecycle']['action'],'advance_activate')
         self.assertEqual(p['authorizedSha'],self.sha)
         with self.assertRaisesRegex(C['PolicyConflict'],'GENERATION_CONFLICT'):self.advance()
-        with self.assertRaisesRegex(C['PolicyConflict'],'ACTIVATION_RENEWAL_DENIED'):
+        with self.assertRaisesRegex(C['PolicyConflict'],'OWNER_RENEWAL_RETIRED'):
             C['_check_owner_transition'](p,p,self.owner,'renew',110)
     def test_denies_wrong_witness_and_ticket(self):
         with self.assertRaisesRegex(C['PolicyConflict'],'ACTIVATION_WITNESS_DRIFT'):self.advance(witness_pin='0'*64)
