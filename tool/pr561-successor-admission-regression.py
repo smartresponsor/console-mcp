@@ -1,4 +1,4 @@
-"""Independent schema-5 failed metadata admission fixtures, no production I/O."""
+"""Historical failed metadata receipt verification and retired acquisition denial, no production I/O."""
 import copy,hashlib,json,os,runpy,tempfile,types,unittest
 from pathlib import Path
 from unittest.mock import patch,Mock
@@ -75,54 +75,47 @@ class Admission(unittest.TestCase):
         b=(self.root/n).read_bytes()
         if h(b)!=expected:raise RuntimeError('FIXTURE_PIN_DRIFT')
         return b
-    def admit(self,**kw):
-        return O['retired_failed_metadata_proof'](self.cas,self.broker,None,kw.get('config',self.config),kw.get('obs',self.obs),
-             kw.get('base',self.base),kw.get('transaction',self.txid),kw.get('review',self.review),kw.get('desired',self.desired),kw.get('metadata_pin',pin(self.metadata)))
+    def archive(self,**kw):
+        return O['failed_metadata_archive'](self.cas,self.broker,None,kw.get('config',self.config),
+            self.config['ownerLifecycle'],kw.get('base',self.base),kw.get('proof',self.proof),
+            kw.get('metadata_pin',pin(self.metadata)))
     def test_exact_retirement_chain(self):
-        got=self.admit();self.assertEqual(got['metadataRetirementSha256'],pin(self.metadata));self.assertEqual(got['receiptInventorySha256'],pin(self.inventory));self.assertFalse(got['automaticRetryAllowed'])
-    def test_old_and_historical_sha_replay_denied(self):
-        for sha in (self.sha,self.incumbent,'e'*40):
-            with self.subTest(sha=sha),self.assertRaisesRegex(RuntimeError,'REPLAY_DENIED'):self.admit(desired=dict(self.desired,authorizedSha=sha))
+        w,m=self.archive()
+        self.assertEqual(w,self.w);self.assertEqual(m,self.metadata)
+        self.assertFalse(w['automaticRetryAllowed'])
+        self.assertFalse(m['successorAcquireAuthorized'])
     def test_wrong_completion_pin_denied(self):
-        with self.assertRaisesRegex(RuntimeError,'RELEASE_SCOPE'):self.admit(metadata_pin='0'*64)
+        with self.assertRaisesRegex(RuntimeError,'RELEASE_SCOPE'):self.archive(metadata_pin='0'*64)
     def test_changed_live_receipt_denied(self):
         (self.root/self.key).write_bytes(b'changed')
-        with self.assertRaisesRegex(RuntimeError,'RECEIPT_DRIFT'):self.admit()
-    def test_changed_inventory_denied(self):
-        self.inventory['pins'][self.other]='0'*64
-        with self.assertRaisesRegex(RuntimeError,'INVENTORY_DRIFT'):self.admit()
-    def test_history_not_automatically_approved(self):
-        with self.assertRaisesRegex(RuntimeError,'HISTORY_SCOPE'):self.admit(review=dict(self.review,decisions={}))
-    def test_live_observation_drift_denied(self):
-        with self.assertRaisesRegex(RuntimeError,'OBSERVATION_DRIFT'):self.admit(obs=dict(self.obs,brokerSha256='0'*64))
+        with self.assertRaisesRegex(RuntimeError,'RECEIPT_DRIFT'):self.archive()
+    def test_live_baseline_drift_denied(self):
+        with self.assertRaisesRegex(RuntimeError,'INCUMBENT_DRIFT'):
+            self.archive(base=dict(self.base,protectedState={'registry.json':'0'*64,'transaction.json':self.journal}))
     def test_archive_bytes_changed_denied(self):
         self.put('pr561-metadata-retirement-'+pin(self.w)+'.json',b'changed')
-        with self.assertRaisesRegex(RuntimeError,'PIN_DRIFT'):self.admit()
-    def test_schema5_request_exact_and_prepare_only(self):
+        with self.assertRaisesRegex(RuntimeError,'PIN_DRIFT'):self.archive()
+    def test_schema5_request_retired(self):
         f=O['acquire_request'];args=(self.broker,self.config.generation,self.owner,self.txid,self.request['operators'])
-        self.assertEqual(f(raw(self.request),*args),self.request)
-        for k,v in [('metadataRetirementSha256','0'*64),('failedTransactionId','0'*32),('terminalTransactionId',self.txid)]:
-            with self.subTest(k=k),self.assertRaises(RuntimeError):f(raw(dict(self.request,**{k:v})),*args)
-        with self.assertRaisesRegex(RuntimeError,'SCOPE_INVALID'):f(raw(dict(self.request,desiredPolicy=dict(self.desired,enabledOperations=['activate']))),*args)
-    def test_successor_requires_actual_independent_m7(self):
-        observer=types.SimpleNamespace(seal_snapshot=lambda held:self.obs)
-        gate=Mock(side_effect=RuntimeError('M7_REQUIRED'))
+        with self.assertRaisesRegex(RuntimeError,'OWNER_ACQUIRE_REQUEST_INVALID'):f(raw(self.request),*args)
+        self.assertNotIn('retired_failed_metadata_proof',O)
+    def test_direct_successor_witness_denied_before_observation(self):
+        observer=Mock()
+        gate=Mock()
         with patch.dict(G,m7_retired_admission=gate):
-            with self.assertRaisesRegex(RuntimeError,'LOCK_REQUIRED'):O['successor_witness'](self.cas,self.broker,observer,None,self.config.generation,self.owner,self.txid,self.request,pin(self.request))
-            with self.assertRaisesRegex(RuntimeError,'M7_REQUIRED'):O['successor_witness'](self.cas,self.broker,observer,None,self.config.generation,self.owner,self.txid,self.request,pin(self.request),held=object())
-            gate.assert_called_once()
-    def test_successor_record_uses_existing_terminal_cas_kind(self):
-        observer=types.SimpleNamespace(seal_snapshot=lambda held:self.obs)
-        with patch.dict(G,m7_retired_admission=lambda *a:{'admitted':True},source_witness=lambda *a:{'source':True},broker_process_witness=lambda *a:{'broker':True}):
-            got=O['successor_witness'](self.cas,self.broker,observer,None,self.config.generation,self.owner,self.txid,self.request,pin(self.request),held=object())
-            self.assertEqual(got['kind'],'terminal-successor-prepare-only')
-            self.assertEqual(got['retirement']['kind'],'failed-metadata-retirement')
-            self.assertFalse(got['activationEligible']);self.assertFalse(got['automaticRetryAllowed'])
-            self.assertEqual(got['desiredPolicy']['enabledOperations'],['prepare'])
+            for held in (None,object()):
+                with self.assertRaisesRegex(RuntimeError,'OWNER_FAILED_METADATA_ACQUISITION_RETIRED'):
+                    O['successor_witness'](self.cas,self.broker,observer,None,self.config.generation,self.owner,self.txid,self.request,pin(self.request),held=held)
+            gate.assert_not_called()
+            observer.seal_snapshot.assert_not_called()
+            observer.snapshot.assert_not_called()
     def test_abandonment_uses_original_metadata_chain(self):
         a=dict(schemaVersion=1,kind='terminal-successor-prepare-only',phase='released',owner=self.owner,policyGeneration=self.config.generation,
             desiredPolicy=self.desired,activationEligible=False,automaticRetryAllowed=False,baseline=self.base,
-            retirement=self.admit(),releasedMarker=self.config['ownerLifecycle'])
+            retirement=dict(kind='failed-metadata-retirement',retirementWitnessSha256=pin(self.w),
+                metadataRetirementSha256=pin(self.metadata),receiptInventorySha256=pin(self.inventory),
+                historyReviewSha256=pin(self.review),terminalGuardedRollback=self.proof,automaticRetryAllowed=False),
+            releasedMarker=self.config['ownerLifecycle'])
         self.put('owner-acquisition-witness-'+pin(a)+'.json',raw(a))
         cfg=Policy(self.desired,ownerLifecycle=dict(owner=self.owner,attestationSha256=pin(a),previousGeneration=self.config.generation))
         self.assertEqual(O['abandonment_acquisition'](self.cas,self.broker,None,cfg,self.base,self.proof),pin(a))

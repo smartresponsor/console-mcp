@@ -98,3 +98,16 @@ and release remain pending shared lifecycle retirement. Broker/controller
 lock order, generation, transaction binding, expiry checks, rollback and
 receipt preservation remain. No deployment or replay is authorized.
 Historical source: Console cb9e0bc0 and Infrastructure f23e487e.
+
+
+### M9: retire PR561 failed-metadata successor admission
+
+Schema-5 requests and direct successor-witness construction are denied.
+The incident-specific successor admission proof is removed; no archived
+approval can be reused to acquire new authority through that route.
+The exact failed metadata archive validator remains solely for checking
+an existing acquisition record during ordinary abandonment. No archived
+receipt or policy is rewritten. General CAS locks, receipt verification,
+historical replay denial and independent admission remain unchanged.
+Original source and qualification are retained at Console 59d306fd
+and Infrastructure 004bd6ec. Host receipt disposition remains separate.
