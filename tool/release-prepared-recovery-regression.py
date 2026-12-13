@@ -86,7 +86,7 @@ class RecoveryCas(unittest.TestCase):
                    lambda *_:self.witness,trusted_uid=os.getuid(),now=NOW)
         self.assertEqual(before,self.path.read_bytes())
     def test_ordinary_renew_denied(self):
-        with self.assertRaisesRegex(RuntimeError,'LEASE_EXPIRED'):
+        with self.assertRaisesRegex(RuntimeError,'OWNER_RENEWAL_RETIRED'):
             cas._check_owner_transition(self.old,self.old,OWNER,'renew',NOW)
     def test_live_lease_not_recoverable(self):
         self.old=policy(NOW+1);self.write_policy();self.denied('EXPIRED_PREPARED_SCOPE')

@@ -42,7 +42,6 @@ def _trusted_directory_stat(metadata: os.stat_result, trusted_uid: int = 0) -> b
     return metadata.st_uid in (0, trusted_uid)
 
 
-
 def _open_directory_chain(path: Path, trusted_uid: int = 0) -> int:
     """Open an absolute directory chain without following symlinks.
 
@@ -337,10 +336,6 @@ def _replace_if_generation(path: Path, lock_path: Path, expected_generation: str
                 # A phase transition must not silently renew the current lease.
                 expiry=min(expiry,lease['expiresAt'])
                 if lifecycle=='advance_activate':expiry=min(expiry,new_policy['activationAdmissionExpiresAt'])
-            elif lifecycle=='renew':
-                updated=dict(old)
-                if expiry<=lease['expiresAt']:
-                    raise PolicyConflict('RELEASE_POLICY_RENEWAL_NOT_EXTENDED')
             if lifecycle!='release':
                 updated["authorizationLease"]={"owner":owner,"expiresAt":expiry}
             if lifecycle is not None:
@@ -365,7 +360,10 @@ def _replace_if_generation(path: Path, lock_path: Path, expected_generation: str
 
 
 def _check_owner_transition(old,desired,owner,action,now,*,legacy_release=False):
-    if action not in ('acquire','renew','release','advance_validate','advance_activate','recover_validate','recover_validated') or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,128}',owner):
+    # Historical renew markers remain readable; no new renewal is authorized.
+    if action=='renew':
+        raise PolicyConflict('RELEASE_POLICY_OWNER_RENEWAL_RETIRED')
+    if action not in ('acquire','release','advance_validate','advance_activate','recover_validate','recover_validated') or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,128}',owner):
         raise ValueError('RELEASE_POLICY_OWNER_ACTION_INVALID')
     if 'premergeAuthorization' in old or 'premergeAuthorization' in desired:
         raise PolicyConflict('RELEASE_POLICY_PREMERGE_REVIEW_REQUIRED')
@@ -433,24 +431,8 @@ def _check_owner_transition(old,desired,owner,action,now,*,legacy_release=False)
                 raise PolicyConflict('RELEASE_POLICY_ACTIVATION_SCOPE_CHANGED')
         elif desired!=old:
             raise PolicyConflict('RELEASE_POLICY_OWNER_SCOPE_CHANGED')
-        if action=='renew' and old.get('enabledOperations')==['activate']:
-            raise PolicyConflict('RELEASE_POLICY_ACTIVATION_RENEWAL_DENIED')
-        if action in ('renew','advance_validate','advance_activate') and lease['expiresAt']<=now:
+        if action in ('advance_validate','advance_activate') and lease['expiresAt']<=now:
             raise PolicyConflict('RELEASE_POLICY_LEASE_EXPIRED')
-
-
-def owner_transition(expected_generation,owner,action,lease_seconds,desired,attest):
-    """Root-only composition primitive; no CLI, caller must admit independent attestation.
-
-    Acquire starts only from disabled/released policy; renew cannot expand scope;
-    release requires independent quiescence attestation even after expiry.
-    """
-    if os.geteuid()!=0:raise PermissionError('RELEASE_POLICY_ROOT_REQUIRED')
-    if action not in ('acquire','renew','release') or not callable(attest):
-        raise ValueError('RELEASE_POLICY_OWNER_ACTION_INVALID')
-    base=Path('/opt/console-mcp-deploy')
-    return _replace_if_generation(base/'broker-policy.json',base/'broker.lock',expected_generation,
-        owner,lease_seconds,desired,now=None,trusted_uid=0,binding_check=attest,lifecycle=action)
 
 
 LEGACY_PREPARE_GENERATION='6cc30230fde53d48bb33e67368a3c54b68ad7e8d39391c6db791a9b0f794b430'
@@ -819,15 +801,6 @@ def _advance_owner_activate(path,broker_lock,controller_lock,expected_generation
         if fd is not None:os.close(fd)
         os.close(directory_fd)
 
-def replace_if_generation(path: Path, lock_path: Path, expected_generation: str,
-                          owner: str, lease_seconds: int, new_policy: dict,
-                          now: float | None = None) -> dict:
-    """Production CAS always enforces root-owned policy and lock files."""
-    if os.geteuid() != 0:
-        raise PermissionError("RELEASE_POLICY_ROOT_REQUIRED")
-    return _replace_if_generation(path, lock_path, expected_generation, owner,
-                                  lease_seconds, new_policy, now=now, trusted_uid=0)
-
 
 def _replace_if_generation_for_test(path: Path, lock_path: Path, expected_generation: str,
                                     owner: str, lease_seconds: int, new_policy: dict,
@@ -836,61 +809,3 @@ def _replace_if_generation_for_test(path: Path, lock_path: Path, expected_genera
     return _replace_if_generation(path, lock_path, expected_generation, owner,
                                   lease_seconds, new_policy, now=now,
                                   trusted_uid=trusted_uid)
-
-
-def _bound_phase(path,lock_path,expected_generation,owner,lease_seconds,phase,
-                 source_path,sha,expected_attestation_sha256,attest,*,now,trusted_uid):
-    """Internal owner composition: exact phase, source, and independent pin.
-
-    The trusted caller supplies a read-only attestation function, not a
-    precomputed READY boolean. This API is not a broker operation or CLI.
-    A production caller must independently admit its executable and inputs.
-    """
-    if phase not in ('prepare','validate'):
-        raise ValueError('RELEASE_POLICY_BOUND_PHASE_INVALID')
-    if not isinstance(source_path,Path) or not source_path.is_absolute() or '..' in source_path.parts:
-        raise ValueError('RELEASE_POLICY_SOURCE_PATH_INVALID')
-    if not isinstance(sha,str) or re.fullmatch('[0-9a-f]{40}',sha) is None:
-        raise ValueError('RELEASE_POLICY_AUTHORIZATION_INVALID')
-    if not isinstance(expected_attestation_sha256,str) or re.fullmatch('[0-9a-f]{64}',expected_attestation_sha256) is None or not callable(attest):
-        raise ValueError('RELEASE_POLICY_BINDING_INVALID')
-    policy=dict(schemaVersion=1,authorizedSha=sha,sourcePath=str(source_path),enabledOperations=[phase])
-    def check():
-        result=attest()
-        if type(result) is not dict or result.get('phase')!=phase or result.get('sha')!=sha or result.get('sourcePath')!=str(source_path):
-            raise RuntimeError('RELEASE_POLICY_BINDING_MISMATCH')
-        source=result.get('source')
-        release=result.get('release')
-        if (type(source) is not dict or source.get('sha')!=sha or source.get('originMaster')!=sha or source.get('source')!=str(source_path)
-                or not isinstance(source.get('tree'),str) or re.fullmatch('[0-9a-f]{40}',source['tree']) is None
-                or type(release) is not dict or release.get('candidate')!=sha or release.get('sourceSHA')!=sha
-                or not isinstance(release.get('deploymentGeneration'),str) or not re.fullmatch('[0-9]{8}T[0-9]{6}Z-[0-9a-f]{32}',release['deploymentGeneration'])
-                or release.get('rollbackCheckpoint')!=release['deploymentGeneration']
-                or type(release.get('oldPid')) is not int or release['oldPid']<=0
-                or not isinstance(release.get('rollbackIdentity'),str) or not release['rollbackIdentity']
-                or not isinstance(release.get('rollbackRegistryFingerprint'),str) or not release['rollbackRegistryFingerprint']):
-            raise RuntimeError('RELEASE_POLICY_BINDING_MISMATCH')
-        if phase=='validate':
-            tx=result.get('transaction')
-            if (type(tx) is not dict or not isinstance(tx.get('transactionId'),str) or not re.fullmatch('[0-9a-f]{32}',tx['transactionId'])
-                    or tx.get('state')!='prepared' or tx.get('operation')!='prepare' or tx.get('sha')!=sha
-                    or tx.get('deploymentBinding')!=release or tx.get('prepareEvidenceVerified') is not True):
-                raise RuntimeError('RELEASE_POLICY_TRANSACTION_BINDING')
-        pin=generation(json.dumps(result,sort_keys=True,separators=(',',':'),allow_nan=False).encode())
-        if pin!=expected_attestation_sha256:raise PolicyConflict('RELEASE_POLICY_ATTESTATION_DRIFT')
-        return pin
-    return _replace_if_generation(path,lock_path,expected_generation,owner,lease_seconds,policy,now,trusted_uid,binding_check=check)
-
-
-def replace_bound_phase_if_generation(expected_generation,owner,lease_seconds,phase,
-                                      source_path,sha,expected_attestation_sha256,attest):
-    """Root-only library contract; no installed CLI, arbitrary path or UID override.
-
-    This does not independently authenticate the trusted caller's attestation
-    implementation. Owner admission of that implementation is a separate gate.
-    """
-    if os.geteuid()!=0:raise PermissionError('RELEASE_POLICY_ROOT_REQUIRED')
-    base=Path('/opt/console-mcp-deploy')
-    return _bound_phase(base/'broker-policy.json',base/'broker.lock',expected_generation,
-                        owner,lease_seconds,phase,source_path,sha,
-                        expected_attestation_sha256,attest,now=None,trusted_uid=0)
