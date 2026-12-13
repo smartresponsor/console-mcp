@@ -6,16 +6,10 @@ import signal
 import subprocess
 import time
 import urllib.request
-# The service environment may select the reviewed standalone layout. Keep
-# the historical default until deployment switches the service and its access.
-worker_layout = os.environ.get('BROWSER_MCP_VISIBLE_WORKER_LAYOUT', 'legacy')
-worker_entries = {
-    'legacy': '/home/alex/smartresponse/mcp/looping/browsing/playwright-worker/src/worker.js',
-    'standalone': '/home/alex/smartresponse/mcp/browsing/playwright-worker/src/worker.js',
-}
-if worker_layout not in worker_entries:
-    raise RuntimeError('VISIBLE_WORKER_LAYOUT_INVALID')
-worker_entry = worker_entries[worker_layout]
+# Browser MCP is the single canonical consumer checkout.
+worker_entry = '/home/alex/smartresponse/mcp/browser-mcp/playwright-worker/src/worker.js'
+if not os.path.isfile(worker_entry) or not os.access(worker_entry, os.R_OK):
+    raise RuntimeError('VISIBLE_WORKER_ENTRY_UNAVAILABLE: ' + worker_entry)
 
 running = True
 signal.signal(signal.SIGTERM, lambda *_: globals().update(running=False))
