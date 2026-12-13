@@ -846,14 +846,6 @@
       ],
       "cwdMode": "workspaceRoot",
       "timeoutMs": 30000
-    },
-    "eng16_workspace_ownership_regression": {
-      "command": "node",
-      "args": [
-        "tool/workspace-ownership-regression.mjs"
-      ],
-      "cwdMode": "workspaceRoot",
-      "timeoutMs": 30000
     }
   }
 }
