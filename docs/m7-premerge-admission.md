@@ -106,14 +106,15 @@ source/build unit stop signal and all production units are unchanged.
 
 ## Durable administrative recovery
 
-The owner finalizer tool/m7-owner-finalize.py uses --review to pin the six
-explicit M7.8 proof lifecycle and private Git index remediation files. UID 1000 runs it with --commit, --review-sha,
---cache and --cache-manifest-sha. It verifies the exact cache inventory and
-lockfile, focused regression, staged/committed bytes, trusted signature and
-parent SHA. It creates a complete private Git bundle advertising
-refs/heads/premerge plus a new capsule with three operator files. It does
-not modify the earlier capsule or regenerate unchanged offline cache. No push
-or root operation is performed by this script.
+Historical M7.8 owner finalization was bound to one source parent, branch,
+signer, and six remediation files. The incident-specific
+[owner finalizer](https://github.com/smartresponsor/console-mcp/blob/aa9bf78d46e987b5a14315b4304203fe32f53496/tool/m7-owner-finalize.py)
+and its original fixture remain in Git history for review, not current
+execution. M9 removes this alternate commit/capsule path from the current
+source tree. Use the existing canonical owner Git workflow for engineering
+commits. General signed-source, cache, capsule, journal, namespace and
+cleanup regressions remain; no historical admission, replay or deployment
+authorization follows from this source retirement.
 
 The provisioner holds the existing broker flock and writes its exact-identity
 durable journal before publishing inputs, operators or policy. It accepts
