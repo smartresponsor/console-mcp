@@ -140,6 +140,22 @@ try {
   }
   console.log("ENG16_M5_OWNER_EXCLUSION_HTTP_PASS");
  } finally {if(child.exitCode===null&&child.signalCode===null){child.kill("SIGTERM");await once(child,"exit")}}
+ if (process.platform === "linux" && process.getuid?.() === 1000 && process.geteuid?.() === 1000) {
+  const ownerPort=await getFreePort(),ownerOrigin="http://127.0.0.1:"+ownerPort;
+  const owner=spawn(node,["dist/index.js"],{cwd:rootDir,env:{...serverEnv,CONSOLE_MCP_REPO_OWNER_ROUTING:"1",CONSOLE_MCP_REPO_FACADE_ENABLED:"1",CONSOLE_MCP_WORKSPACE_ROOT:"/home/alex/smartresponse",CONSOLE_MCP_PORT:String(ownerPort),CONSOLE_MCP_PUBLIC_ORIGIN:ownerOrigin,CONSOLE_MCP_OAUTH_AUDIENCE:ownerOrigin},stdio:["ignore","pipe","pipe"]});
+  let ownerLogs="";owner.stdout.on("data",x=>{ownerLogs+=String(x)});owner.stderr.on("data",x=>{ownerLogs+=String(x)});
+  try {
+   let ready=false;
+   for(let i=0;i<80;i++){if(owner.exitCode!==null)break;try{if((await fetch(ownerOrigin+"/.well-known/oauth-protected-resource")).status===200){ready=true;break}}catch{}await delay(250)}
+   assert(ready,"owner facade runtime ready "+ownerLogs.slice(-2000));
+   const auth=await token(ownerOrigin,"console:read console:write");
+   const expected=GIT_FACADE_OWNER_TOOL_NAMES.filter(n=>!n.startsWith("write.repo.documentating.site.")).sort();
+   assert(JSON.stringify(await list(ownerOrigin,"/repo/mcp",auth))===JSON.stringify(expected),"owner facade exact projection");
+   await denied(ownerOrigin,"/repo/mcp",await token(ownerOrigin,"console:read"),401);
+   for(const route of ["/mcp","/mcp/repo","/transport/mcp","/release/mcp"]) await denied(ownerOrigin,route,auth,404);
+   console.log("ENG16_M5_OWNER_FACADE_POSITIVE_HTTP_PASS tools="+expected.length);
+  } finally {if(owner.exitCode===null&&owner.signalCode===null){owner.kill("SIGTERM");await once(owner,"exit")}}
+ }
  const wrong=spawn(node,["dist/index.js"],{cwd:rootDir,env:{...serverEnv,CONSOLE_MCP_REPO_OWNER_ROUTING:"1",CONSOLE_MCP_REPO_FACADE_ENABLED:"1"},stdio:["ignore","pipe","pipe"]});
  let wrongLogs="";wrong.stderr.on("data",x=>{wrongLogs+=String(x)});
  try {const [code]=await once(wrong,"exit");assert(code!==0&&wrongLogs.includes("Repo owner facade requires UID 1000"),"wrong UID rejected");}
