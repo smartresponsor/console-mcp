@@ -8,8 +8,6 @@ def load(path):
     module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
     return module
 C=load(ROOT/'release-policy-cas.py')
-PREVIOUS_CAS='178db135cd066516b34598b7e2f075036d943857b37494257af9525b12d139af'
-CURRENT_CAS='c3dfab4264a6f9481cb2c64911732ddc35127c4fc7c6315fb20837635d24fd03'
 def raw(v):return json.dumps(v,sort_keys=True,separators=(',',':'),allow_nan=False).encode()
 def pin(v):return hashlib.sha256(raw(v)).hexdigest()
 OWNER='fixture-owner';SHA='a'*40;TX='b'*32;NOW=1000;EXP=900
@@ -53,7 +51,6 @@ class Retirement(unittest.TestCase):
         self.assertEqual(cfg['ownerLifecycle']['attestationSha256'],pin(self.w))
         self.assertIsNone(r['expiresAt']);self.assertEqual(self.receipt.read_bytes(),self.before)
         self.deny('GENERATION_CONFLICT')
-    def test_current_cas_pin(self):self.assertEqual(hashlib.sha256((ROOT/'release-policy-cas.py').read_bytes()).hexdigest(),CURRENT_CAS)
     def test_live_lease_denied(self):
         self.old['authorizationLease']['expiresAt']=NOW+1;self.write();self.deny('FAILED_VALIDATION_RELEASE_SCOPE')
     def test_foreign_transaction_denied(self):self.deny('FAILED_VALIDATION_RELEASE_SCOPE',failed_validation_transaction_id='0'*32)
@@ -89,48 +86,5 @@ class Retirement(unittest.TestCase):
         self.bl.unlink();before=self.path.read_bytes()
         with self.assertRaises(FileNotFoundError):self.release()
         self.assertEqual(self.path.read_bytes(),before)
-class AdminWitness(unittest.TestCase):
-    def setUp(self):
-        self.a=load(Path(__file__).with_name('pr560-release-failed-owner-admin.py'))
-        self.tx={'transactionId':self.a.TX,'state':'validate_failed'}
-        self.fp='a'*64
-        self.intent=dict(schemaVersion=1,kind='sandbox-retirement-reconciliation',transactionId=self.a.TX,
-             policyGeneration=self.a.GEN,transactionSha256=self.a.pin(self.tx),failureReceiptSha256=self.fp,
-             unit=self.a.ROLLBACK,action='reset-failed',activationAuthorized=False,productionRestarted=False)
-        self.ret=dict(schemaVersion=1,originalValidateRetained=True,failedValidateRetained=True,
-             failedReceiptSha256=self.fp,witness={'registrySha256':self.a.REG,'unitsRetired':True},
-             activationAuthorized=False,leaseRenewed=False,productionRestarted=False)
-    def test_exact_retirement(self):self.a.verify_retirement(self.ret,self.intent,self.tx,self.fp)
-    def test_retirement_drift_denied(self):
-        for target,key,value in [(self.ret,'failedReceiptSha256','b'*64),(self.ret,'originalValidateRetained',False),
-                  (self.ret,'failedValidateRetained',False),(self.ret,'activationAuthorized',True),
-                  (self.ret,'leaseRenewed',True),(self.ret,'productionRestarted',True),
-                  (self.ret,'witness',{'unitsRetired':False}),(self.intent,'unit','console-mcp.service'),
-                  (self.intent,'transactionSha256','c'*64),(self.intent,'policyGeneration','d'*64)]:
-            with self.subTest(key=key):
-                before=target[key];target[key]=value
-                with self.assertRaisesRegex(RuntimeError,'RETIREMENT_SCOPE'):
-                    self.a.verify_retirement(self.ret,self.intent,self.tx,self.fp)
-                target[key]=before
-    def test_approval_retains_history_and_does_not_acquire(self):
-        inv={'pins':{'transactions/fixture':'a'*64},'unresolved':['transactions/fixture']}
-        result=self.a.make_approval(inv,self.fp,'b'*64,1000)
-        self.assertEqual(result['receiptInventorySha256'],self.a.pin(inv))
-        self.assertTrue(result['retainAllReceipts'])
-        for key in ('historyResolved','automaticRetryAllowed','activationEligible','successorAcquireAuthorized'):
-            self.assertFalse(result[key])
-        self.assertEqual(result['expiresAt'],1600)
-    def test_pinned_cas_lineage(self):
-        self.assertEqual(self.a.OLD_CAS,PREVIOUS_CAS);self.assertEqual(self.a.NEW_CAS,CURRENT_CAS)
-    def test_no_dispatch_or_receipt_mutation(self):
-        import ast
-        tree=ast.parse(Path(self.a.__file__).read_text())
-        calls=[n.func.attr for n in ast.walk(tree) if isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute)]
-        self.assertNotIn('write_transaction',calls)
-        self.assertNotIn('handle_transaction',calls)
-        self.assertNotIn('execute_operation',calls)
-        self.assertNotIn('_acquire_owner_with_witness',calls)
-        self.assertNotIn('_advance_owner_activate',calls)
-        self.assertNotIn('_recover_owner_validated',calls)
-        self.assertEqual(calls.count('_release_owner_with_witness'),1)
-if __name__=='__main__':unittest.main(verbosity=2)
+
+if __name__=="__main__":unittest.main(verbosity=2)

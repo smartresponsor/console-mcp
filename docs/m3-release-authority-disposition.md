@@ -65,3 +65,23 @@ managed-activation and canonical broker/CAS suites. The broader prepared
 recovery, failed-validation retirement and successor fixtures remain until
 the shared owner lifecycle is retired with its applicable coverage.
 Historical protected state remains unreconciled; this is not host cleanup.
+
+
+### Remaining incident-admin retirement
+
+PR555 recovery, PR559 validated requalification, PR560 failed-owner release
+and the PR561 successor M7 operator were fixed to historical transaction,
+commit, owner and generation identities. The exact operators, incident
+fixtures and hash-review runners are archived in
+[Console b16ed25b](https://github.com/smartresponsor/console-mcp/tree/b16ed25b820dd9bd447e71a52bb77d9527d28495/tool).
+Their removal is not a receipt disposition or authority to replay them.
+
+Retain the general synthetic prepared-recovery, failed-validation release and
+validated-requalification tests of the shared CAS and provisioning code;
+only incident-admin classes and the historical fixed CAS lineage assertion
+are retired with their operators. Run these three retained Python fixtures
+directly from Console with `python3 -I -B`, without sudo. The independent
+successor-admission suite also remains. These tests are temporary source
+coverage for the remaining shared lifecycle, not new owner orchestration.
+Transfer or retire that coverage with the shared implementation; the
+canonical Infrastructure checkout must first be synchronized.
