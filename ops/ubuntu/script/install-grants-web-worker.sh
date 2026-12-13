@@ -2,19 +2,10 @@
 set -euo pipefail
 base="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 unit="console-mcp-grants-web-worker.service"
-# Select the corresponding reviewed unit and its fixed worker entrypoint.
-worker_layout="${2:-legacy}"
-case "$worker_layout" in
-  legacy)
-    source_unit="$base/ops/ubuntu/systemd/$unit"
-    worker_entry=/home/alex/smartresponse/mcp/looping/browsing/playwright-worker/src/worker.js
-    ;;
-  standalone)
-    source_unit="$base/ops/ubuntu/systemd/standalone/$unit"
-    worker_entry=/home/alex/smartresponse/mcp/browsing-mcp/playwright-worker/src/worker.js
-    ;;
-  *) echo "GRANTS_WORKER_LAYOUT_INVALID" >&2; exit 2 ;;
-esac
+# A single canonical Browser MCP consumer checkout.
+[[ $# -le 1 ]] || { echo "Usage: $0 --check|--install|--status" >&2; exit 2; }
+source_unit="$base/ops/ubuntu/systemd/$unit"
+worker_entry=/home/alex/smartresponse/mcp/browser-mcp/playwright-worker/src/worker.js
 dest_unit="/etc/systemd/system/$unit"
 browser_unit="console-mcp-grants-browser.service"
 cdp_instance() {
@@ -43,7 +34,7 @@ case "${1:-}" in
     check
     echo "GRANTS_WEB_WORKER_PREFLIGHT_OK"; exit 0 ;;
   --install) ;;
-  *) echo "Usage: $0 --check|--install|--status [legacy|standalone]" >&2; exit 2 ;;
+  *) echo "Usage: $0 --check|--install|--status" >&2; exit 2 ;;
 esac
 [[ "${EUID}" -eq 0 ]] || { echo "--install requires root via sudo" >&2; exit 1; }
 [[ ! -e "$dest_unit" ]] || { echo "Unit exists; refusing overwrite" >&2; exit 1; }
