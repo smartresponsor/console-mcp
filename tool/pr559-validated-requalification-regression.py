@@ -3,12 +3,13 @@
 import copy,fcntl,hashlib,importlib.util,json,os,tempfile,unittest
 from pathlib import Path
 from unittest.mock import patch
-P=Path(__file__).with_name('pr559-requalify-validated-admin.py')
-ROOT=P.resolve().parents[1]/'ops/ubuntu/deployment'
+ROOT=Path(__file__).resolve().parents[1]/'ops/ubuntu/deployment'
 def load(p):
     spec=importlib.util.spec_from_file_location(p.stem,p)
     m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);return m
-A=load(P);C=load(ROOT/'release-policy-cas.py')
+C=load(ROOT/'release-policy-cas.py')
+def raw(v):return json.dumps(v,sort_keys=True,separators=(',',':'),allow_nan=False).encode()
+def pin(v):return hashlib.sha256(raw(v)).hexdigest()
 OWNER='fixture-owner';SHA='a'*40;TX='b'*32;APP='c'*64;NOW=1000;EXP=900
 
 class Recovery(unittest.TestCase):
@@ -31,10 +32,10 @@ class Recovery(unittest.TestCase):
                     approvalExpiresAt=NOW+600,leaseSeconds=1800,activationAuthorized=False,
                     automaticRetryAllowed=False,continuousAuthorizationVerified=False)
     def write(self):
-        self.p.write_bytes(A.raw(self.old));self.p.chmod(0o600);self.gen=C.generation(self.p.read_bytes())
+        self.p.write_bytes(raw(self.old));self.p.chmod(0o600);self.gen=C.generation(self.p.read_bytes())
     def recover(self,**kw):
         a=dict(path=self.p,broker_lock=self.bl,controller_lock=self.dl,expected_generation=self.gen,
-            owner=OWNER,transaction_id=TX,expected_witness_sha256=A.pin(self.w),approval_sha256=APP,
+            owner=OWNER,transaction_id=TX,expected_witness_sha256=pin(self.w),approval_sha256=APP,
             approval_expires_at=self.r['approvalExpiresAt'],lease_seconds=1800,witness=lambda *_:copy.deepcopy(self.r),
             trusted_uid=os.getuid(),now=NOW)
         a.update(kw);return C._recover_owner_validated(**a)
@@ -50,7 +51,7 @@ class Recovery(unittest.TestCase):
         self.assertEqual(cfg['sourcePath'],self.old['sourcePath'])
         self.assertEqual(cfg['authorizationLease'],dict(owner=OWNER,expiresAt=NOW+1800))
         self.assertEqual(cfg['ownerLifecycle']['previousGeneration'],self.gen)
-        self.assertEqual(cfg['ownerLifecycle']['attestationSha256'],A.pin(self.r))
+        self.assertEqual(cfg['ownerLifecycle']['attestationSha256'],pin(self.r))
         self.assertEqual(cfg['ownerLifecycle']['action'],'advance_validate')
         self.assertFalse(r['activationAuthorized']);self.assertFalse(r['continuousAuthorizationVerified'])
         self.assertEqual(self.tx.read_bytes(),self.before);self.deny('GENERATION_CONFLICT')
@@ -99,99 +100,4 @@ class Recovery(unittest.TestCase):
         with patch.object(C.time,'time',side_effect=[NOW,self.r['approvalExpiresAt']+1]):
             self.deny('RECOVERY_APPROVAL_EXPIRED',now=None)
 
-class Receipt(unittest.TestCase):
-    def setUp(self):
-        self.cfg=dict(sourcePath='/home/alex/smartresponse/mcp/.worktrees/fixture',
-            authorizationLease=dict(owner=A.OWNER,expiresAt=1796955364.2724884))
-        authority=A.original_authority(self.cfg)
-        def ev(a):return dict(ok=True,exitCode=0,status='RELEASE_CONTROLLER_COMPLETED',dispatchAttempted=True,
-             authorizationReviewRequired=False,automaticRetryAllowed=False,phaseAuthority=a,
-             authorizationAfterDispatch=dict(status='unchanged',acceptedPolicyGeneration=A.GEN,
-                 observedPolicyGeneration=A.GEN,automaticRetryAllowed=False))
-        p=ev(dict(authority,operation='prepare',policyGeneration=A.PREP_GEN))
-        v=ev(authority);v['output']=json.dumps(dict(validated=True,sourceSHA=A.SHA,productionRestarted=False))
-        self.tx=dict(schemaVersion=1,transactionId=A.TX,sha=A.SHA,state='validated',operation='validate',
-            phaseAuthority=authority,releaseOwner={k:authority[k] for k in ('owner','sourcePathSha256','sha')},
-            updatedAt=1796953227.7856002,evidence=dict(prepare=p,validate=v),prepareCompletion=dict(fixture=True),
-            deploymentBinding=dict(fixture=True),validationRetry=dict(approvalSha256='5b348e3a7b0dc7985d8058b778203ca53b58e1cd5fb188940640c35dd0d1d499'))
-    def build(self):return A.build_requalification(self.tx,self.cfg,'1'*64,'2'*64,'3'*64,'4'*64,1796970000)
-    def test_original_receipt_retained(self):
-        original=copy.deepcopy(self.tx);r=self.build()
-        self.assertEqual(self.tx,original)
-        self.assertEqual(r['state'],'prepared')
-        self.assertEqual(r['operation'],'prepare')
-        self.assertEqual(r['evidence'],{'prepare':original['evidence']['prepare']})
-        self.assertEqual(r['phaseAuthority'],original['evidence']['prepare']['phaseAuthority'])
-        self.assertEqual(r['validationRequalification']['originalValidate'],original['evidence']['validate'])
-        for k in ('validationRetry','prepareCompletion','deploymentBinding','releaseOwner'):self.assertEqual(r[k],original[k])
-        self.assertFalse(r['validationRequalification']['activationAuthorized'])
-        self.assertFalse(r['validationRequalification']['automaticRetryAllowed'])
-    def test_different_state_denied(self):
-        self.tx['state']='validate_failed'
-        with self.assertRaisesRegex(RuntimeError,'RECEIPT_SCOPE'):self.build()
-    def test_unknown_dispatch_denied(self):
-        self.tx['evidence']['validate']['authorizationReviewRequired']=True
-        with self.assertRaisesRegex(RuntimeError,'EVIDENCE_SCOPE'):self.build()
-    def test_wrong_policy_denied(self):
-        self.tx['evidence']['validate']['authorizationAfterDispatch']['observedPolicyGeneration']='0'*64
-        with self.assertRaisesRegex(RuntimeError,'AUTHORITY_SCOPE'):self.build()
-    def test_recovery_already_present_denied(self):
-        self.tx['validationRequalification']={}
-        with self.assertRaisesRegex(RuntimeError,'RECEIPT_SCOPE'):self.build()
-    def test_exact_new_cas_pin(self):
-        # Historical incident helper must never silently accept new bytes.
-        import ast
-        actual=A.digest((ROOT/'release-policy-cas.py').read_bytes())
-        if actual==A.NEW_CAS:return
-        tree=ast.parse(P.with_name('failed-validation-owner-retirement-regression.py').read_text())
-        versions={n.targets[0].id:ast.literal_eval(n.value) for n in tree.body
-                  if isinstance(n,ast.Assign) and len(n.targets)==1 and isinstance(n.targets[0],ast.Name)
-                  and n.targets[0].id in ('PREVIOUS_CAS','CURRENT_CAS')}
-        self.assertEqual(A.NEW_CAS,versions['PREVIOUS_CAS'])
-        self.assertEqual(actual,versions['CURRENT_CAS'])
-        self.assertNotEqual(actual,A.NEW_CAS)
-class Resume(unittest.TestCase):
-    def test_watchdog_natural_completion_full_observation(self):
-        from unittest.mock import Mock
-        fn=Mock(side_effect=[ValueError('PAIR_WATCHDOG_IN_FLIGHT'),ValueError('PAIR_WATCHDOG_IN_FLIGHT'),'full-pass'])
-        ticks=[0.0]
-        sleeps=[]
-        def sleep(n):sleeps.append(n);ticks[0]+=n
-        self.assertEqual(A.wait_prepared_successor(fn,deadline=3,clock=lambda:ticks[0],sleep=sleep),'full-pass')
-        self.assertEqual(fn.call_count,3)
-        self.assertEqual(sleeps,[0.5,0.5])
-    def test_watchdog_timeout_never_grants(self):
-        ticks=[0.0]
-        def check():raise ValueError('PAIR_WATCHDOG_IN_FLIGHT')
-        def sleep(n):ticks[0]+=n
-        with self.assertRaisesRegex(RuntimeError,'WATCHDOG_OBSERVATION_TIMEOUT'):
-            A.wait_prepared_successor(check,deadline=1,clock=lambda:ticks[0],sleep=sleep)
-    def test_other_errors_not_resampled(self):
-        from unittest.mock import Mock
-        for err in (ValueError('PAIR_RUNTIME_PLAN_DRIFT'),RuntimeError('SUCCESSOR_VALIDATE_ARCHIVE_DRIFT'),ValueError('PAIR_WATCHDOG_IN_FLIGHT_EXTRA')):
-            fn=Mock(side_effect=err);sleep=Mock()
-            with self.assertRaises(type(err)):A.wait_prepared_successor(fn,deadline=1,clock=lambda:0,sleep=sleep)
-            self.assertEqual(fn.call_count,1);sleep.assert_not_called()
-    def test_late_success_denied(self):
-        ticks=[0.]
-        def check():ticks[0]=2;return True
-        with self.assertRaisesRegex(RuntimeError,'WATCHDOG_OBSERVATION_TIMEOUT'):
-            A.wait_prepared_successor(check,deadline=1,clock=lambda:ticks[0])
-    def test_exact_installed_successor_resume(self):
-        from types import SimpleNamespace
-        prior=b'fixture old';new=b'fixture new';receipt=b'original validated';policy=b'expired policy';rp=A.digest(receipt)
-        with patch.object(A,'OLD_CAS',A.digest(prior)),patch.object(A,'NEW_CAS',A.digest(new)):
-            members={'pr559-prior-cas-'+A.OLD_CAS+'.bin':prior,
-                     'pr559-original-validated-'+rp+'.json':receipt,
-                     'pr559-expired-policy-'+A.GEN+'.json':policy}
-            cas=SimpleNamespace(_read_regular_at=lambda fd,n,uid:members[n])
-            self.assertEqual(A.prior_cas_bytes(cas,0,new,new,rp,receipt,policy),prior)
-            self.assertEqual(A.prior_cas_bytes(cas,0,prior,new,rp,receipt,policy),prior)
-            for n in list(members):
-                old=members[n];members[n]=b'corrupt'
-                with self.subTest(n=n),self.assertRaisesRegex(RuntimeError,'ARCHIVE_DRIFT'):
-                    A.prior_cas_bytes(cas,0,new,new,rp,receipt,policy)
-                members[n]=old
-            with self.assertRaisesRegex(RuntimeError,'CAS_INSTALL_DRIFT'):
-                A.prior_cas_bytes(cas,0,b'foreign',new,rp,receipt,policy)
-if __name__=='__main__':unittest.main(verbosity=2)
+if __name__=="__main__":unittest.main(verbosity=2)
