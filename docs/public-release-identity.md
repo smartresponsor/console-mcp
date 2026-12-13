@@ -107,7 +107,7 @@ This does not qualify native packages, consumer staging or restoration.
 Public version and digest answer **what was built and published**. They do
 not confer admission or activation authority. Internal
 [premerge admission](m7-premerge-admission.md) is exact-source evidence, not a
-deployment approval. The [release broker](../ops/ubuntu/deployment/RELEASE-BROKER.md)
+deployment approval. The [release broker](https://github.com/smartresponsor/infrastructure/blob/5c682c244ae85588fe5462142d513147863b4a27/documentation/deployment/RELEASE-BROKER.md)
 retains its signed source, protected policy, transaction and rollback
 checkpoint gates. A version label, manifest signature, or prior public
 artifact never substitutes for an authorized internal transaction.
