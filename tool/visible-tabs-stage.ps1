@@ -9,7 +9,6 @@ if ($ManifestOnly) {
     if (-not (Test-Path -LiteralPath (Join-Path $stage 'dist/service/visible-browser-session.js'))) { throw 'Compiled candidate missing' }
     $files = @()
     $files += Get-ChildItem -LiteralPath (Join-Path $stage 'dist') -Recurse -File -Filter '*.js' | Sort-Object FullName
-    $files += Get-Item -LiteralPath (Join-Path $root 'ops/ubuntu/script/install-visible-runtime.sh')
     $files += Get-ChildItem -LiteralPath (Join-Path $root 'ops/ubuntu/systemd') -Recurse -File | Sort-Object FullName
     $files += Get-Item -LiteralPath (Join-Path $root 'ops/ubuntu/config/console-mcp-desktop.tmpfiles')
     $files += Get-ChildItem -LiteralPath (Join-Path $root 'ops/ubuntu/script') -File -Filter '*.py' | Sort-Object FullName
