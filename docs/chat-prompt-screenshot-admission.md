@@ -150,6 +150,8 @@ separate mandatory prerequisites. A successful fixture is not activation
 permission.
 
 Run `pwsh -NoProfile -File tool/browsing-pair-admission-regression.ps1`
-for isolated inventory, policy, transaction-binding and legacy broker
-regression fixtures. These do not establish independent Browsing build
+for isolated inventory, policy and transaction-binding fixtures. Run the
+canonical Deployment broker regression separately; see
+[cross-platform qualification](m3-release-cross-platform-cluster.md).
+These do not establish independent Browsing build
 provenance, runtime dispatch, drain, shared inode or live PNG acceptance.

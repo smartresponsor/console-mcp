@@ -45,12 +45,18 @@ replay the operation or replace a journal to get a passing result.
 
 For [#195](https://github.com/smartresponsor/console-mcp/issues/195), use the
 existing authority code with its injected fixture operations, not a live
-controller. Run in a disposable checkout:
+controller. Run each test from its own repository, at the reviewed source revision:
 
 ```text
-python3 -I -B ops/ubuntu/deployment/release-broker-regression.py
+# Deployment
+python3 -I -B broker/release-broker-regression.py
+# Console MCP
 pwsh -NoProfile -File tool/runtime-release-v3-regression.ps1
 ```
+
+The broker fixture is maintained in [Deployment](https://github.com/smartresponsor/deployment/blob/33fd84e2d13306ab216d96e0c6285eacf55c8fce/broker/release-broker-regression.py). The CAS fixture is maintained in [Infrastructure](https://github.com/smartresponsor/infrastructure/blob/719771bfc2c249fd580bd5a2e9c152d06bc64d18/policy/release-policy-cas-regression.py); run `python3 -I -B policy/release-policy-cas-regression.py` there. These independent fixture results do not establish a combined M7/M8 receipt or authorize host operations.
+
+Historical Console runbooks `tool/m8-managed-activation-check.ps1`, `tool/release-broker-validation.ps1` and `tool/validate-release-broker-sealed-prepare.ps1` are preserved at [f3af9629](https://github.com/smartresponsor/console-mcp/tree/f3af9629bef6d51d40eb3768ebaa2ed0f24fafc4/tool) for review only. Their old composite results and source-hash sets are not reproduced by the separate fixture commands. Console admission tooling remains available separately; do not replay historical activation or automatically regenerate admission policy as part of these tests.
 
 The Ubuntu fixture checks the observed incumbent versus selected registry and
 refuses stale transactions. The PowerShell model checks interrupted transitions,
