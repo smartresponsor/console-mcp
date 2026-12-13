@@ -208,6 +208,7 @@ tool/m7-premerge-regression.ps1 runs focused regression, including real SSH
 signing and unprivileged Git extraction, independent oracle comparison against
 real Git, kernel seccomp fixture, cache/inventory negatives, simulated systemd
 and controller timeout, durable journal recovery and PID-reuse negatives.
+The Console runner no longer invokes the duplicate broker fixture; run the canonical Deployment broker regression separately as described in [cross-platform qualification](m3-release-cross-platform-cluster.md). A Console-only result is not combined deployment acceptance.
 Privileged root-owned Bubblewrap acceptance is not established by these
 fixtures. The published candidate must remain draft until live evidence and
 full exact-commit regression/CI are available.
