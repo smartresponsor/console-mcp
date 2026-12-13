@@ -24,7 +24,7 @@ try {
   const handlers = new Map();
   registerGitWorktreeTools({ registerTool(name, _schema, handler) { handlers.set(name, handler); } },
     { workspaceRoot: path.join(root, "unrelated"), allowedRoots: [root] }, { mode: "bearer" });
-  const result = JSON.parse((await handlers.get("read_.repo.git.worktree.list")({ workspacePath: repo })).content[0].text);
+  const result = JSON.parse((await handlers.get("read_.git.worktree.list")({ workspacePath: repo })).content[0].text);
   assert.equal(result.status, "GIT_WORKTREES_LISTED");
   assert.equal(result.worktrees.length, 3);
   const found = result.worktrees.find(item => item.locked);

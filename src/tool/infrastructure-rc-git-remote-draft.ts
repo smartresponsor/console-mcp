@@ -127,7 +127,7 @@ export async function addGuardedGitRemote(policy: ConsolePolicy, input: unknown)
 }
 
 export function registerGitRemoteAddDraft(server: McpServer, policy: ConsolePolicy, authConfig: ConsoleAuthConfig): void {
-  server.registerTool("write.repo.git.remote.add", {
+  server.registerTool("write.git.remote.add", {
     description: "Add a GitHub HTTPS origin explicitly authorized for this repository workspace by Console policy.",
     inputSchema: gitRemoteAddInput,
     ...buildConsoleMutationToolRegistration(authConfig),

@@ -69,9 +69,9 @@ exec "$GIT_EXECUTABLE" -c safe.directory= "$@"
  result=await buildGitBranchStatus(policy,repo);
  assert.equal(result.ok,false);assert.equal(result.isDirty,null);
  assert.ok(result.failures.some(f=>f.exitCode===37&&f.stderr.includes('status inspection denied')));
- const sync=await call('read_.repo.git.sync.plan',{workspacePath:repo});
+ const sync=await call('read_.git.sync.plan',{workspacePath:repo});
  assert.equal(sync.ok,false);assert.equal(sync.status,'GIT_STATUS_UNAVAILABLE');assert.notEqual(sync.nextAction,'already_synced');
- const push=await call('write.repo.git.push.current.set.upstream',{workspacePath:repo,confirmPush:true});
+ const push=await call('write.git.push.current.set.upstream',{workspacePath:repo,confirmPush:true});
  assert.equal(push.ok,false);assert.ok(push.blocks.includes('git_status_unavailable'));
  select('missing-upstream');
  result=await buildGitBranchStatus(policy,repo);
@@ -91,7 +91,7 @@ exec "$GIT_EXECUTABLE" -c safe.directory= "$@"
  process.env.GIT_EXECUTABLE=realGit;
  const linked=path.join(temp,'linked');git(repo,'worktree','add','--detach',linked,'HEAD');
  select('pass');
- assert.equal((await call('read_.repo.git.diff',{workspacePath:linked})).ok,true);
+ assert.equal((await call('read_.git.diff',{workspacePath:linked})).ok,true);
  assert.equal((await buildGitBranchStatus(policy,linked)).ok,true);
  const file=path.join(linked,'.git'),gitdir=path.resolve(linked,(await readFile(file,'utf8')).trim().slice('gitdir: '.length));
  const backlink=path.join(gitdir,'gitdir');
@@ -102,7 +102,7 @@ exec "$GIT_EXECUTABLE" -c safe.directory= "$@"
   assertNoGrant(cwd,['diff']);assertNoGrant(cwd,['status','--porcelain=v1']);
   const native=spawnSync(realGit,['-c','safe.directory=','diff'],{cwd,encoding:'utf8',timeout:10000});
   assert.ok(native.status!==null,'native probe must complete');
-  const response=await call('read_.repo.git.diff',{workspacePath:cwd});
+  const response=await call('read_.git.diff',{workspacePath:cwd});
   assert.equal(response.ok,native.status===0,'Console must preserve native Git result');
   select('ownership');const denied=await buildGitBranchStatus(policy,cwd);
   assert.equal(denied.ok,false);assert.equal(denied.status,'GIT_OWNERSHIP_UNSAFE');select('pass');

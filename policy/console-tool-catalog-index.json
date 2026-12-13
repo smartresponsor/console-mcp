@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "rootNamespace": "none",
-  "canonicalPattern": "<read_|write>.<domain>.<technology>.<subject>.<action>",
+  "canonicalPattern": "<read_|write>.<domain>.<technology>.<subject>.<action> | <read_|write>.git.<operation>[.<operation>]",
   "legacyPublicNames": "retired",
   "canonicalPublicAliases": "primary_registered",
   "runtimeBehaviorChange": true,

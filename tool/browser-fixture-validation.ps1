@@ -6,7 +6,7 @@ import { registerGitInspectionTools } from './dist/tool/git-inspection.js';
 import { loadConsolePolicy } from './dist/Policy/ConsolePolicy.js';
 const handlers = new Map();
 registerGitInspectionTools({registerTool(n,c,h){handlers.set(n,h)}}, await loadConsolePolicy(process.cwd()), {mode:'bearer',bearerTokens:[]});
-const result = await handlers.get('write.repo.git.safe.directory.add')({workspacePath:process.cwd(),confirmAdd:true});
+const result = await handlers.get('write.git.safe.directory.add')({workspacePath:process.cwd(),confirmAdd:true});
 for (const item of result.content ?? []) if (item.type === 'text') console.log(item.text);
 if (result.isError) process.exit(1);
 '@ | node --input-type=module

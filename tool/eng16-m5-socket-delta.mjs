@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { mkdtemp, mkdir, chmod, lstat, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { OWNER_REPO_FACADE_TOOL_NAMES } from "../dist/engine/repo-facade-tools.js";
+import { GIT_FACADE_OWNER_TOOL_NAMES } from "../dist/engine/repo-facade-tools.js";
 
 function post(socketPath, route, method = "tools/list", id = 1) {
   return new Promise((resolve, reject) => {
@@ -69,7 +69,7 @@ try {
   assert.equal(names.length, 32, "owner routing must remove 37 owner Repo capabilities from existing 69");
   assert.equal(new Set(names).size, 32, "canonical Repo projection must not contain duplicates");
   assert.ok(names.every((name) => /^(?:read_|write)\.repo\./.test(name)), "Repo projection contains a foreign tool");
-  for (const name of OWNER_REPO_FACADE_TOOL_NAMES) assert.ok(!names.includes(name), "owner capability leaked to socket: "+name);
+  for (const name of GIT_FACADE_OWNER_TOOL_NAMES) assert.ok(!names.includes(name), "owner capability leaked to socket: "+name);
   const tcp = await fetch(`http://127.0.0.1:${listenPort}/mcp/repo`, { method: "POST",
     headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 4, method: "tools/list" }) });
   assert.equal(tcp.status, 401);

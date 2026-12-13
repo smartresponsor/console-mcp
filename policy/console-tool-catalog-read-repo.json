@@ -3,7 +3,13 @@
   "catalogFragment": "read-repo",
   "rootNamespace": "none",
   "tools": [
-    {"canonicalName":"read_.repo.git.worktree.list","risk":"read_","domain":"repo","technology":"git","mixedRisk":false},
+    {
+      "canonicalName": "read_.git.worktree.list",
+      "risk": "read_",
+      "domain": "git",
+      "technology": "worktree",
+      "mixedRisk": false
+    },
     {
       "canonicalName": "read_.repo.workspace.status",
       "risk": "read_",
@@ -61,73 +67,73 @@
       "mixedRisk": false
     },
     {
-      "canonicalName": "read_.repo.git.diff.stat",
-      "risk": "read_",
-      "domain": "repo",
-      "technology": "git",
-      "mixedRisk": false
-    },
-    {
-      "canonicalName": "read_.repo.git.branch.status",
-      "risk": "read_",
-      "domain": "repo",
-      "technology": "git",
-      "mixedRisk": false
-    },
-    {
-      "canonicalName": "read_.repo.git.remote.summary",
-      "risk": "read_",
-      "domain": "repo",
-      "technology": "git",
-      "mixedRisk": false
-    },
-    {
-      "canonicalName": "read_.repo.git.sync.plan",
-      "risk": "read_",
-      "domain": "repo",
-      "technology": "git",
-      "mixedRisk": false
-    },
-    {
-      "canonicalName": "read_.repo.git.grep",
-      "risk": "read_",
-      "domain": "repo",
-      "technology": "git",
-      "mixedRisk": false
-    },
-    {
-      "canonicalName": "read_.repo.git.file.log",
-      "risk": "read_",
-      "domain": "repo",
-      "technology": "git",
-      "mixedRisk": false
-    },
-    {
-      "canonicalName": "read_.repo.git.file.show",
-      "risk": "read_",
-      "domain": "repo",
-      "technology": "git",
-      "mixedRisk": false
-    },
-    {
-      "canonicalName": "read_.repo.git.reflog.search",
-      "risk": "read_",
-      "domain": "repo",
-      "technology": "git",
-      "mixedRisk": false
-    },
-    {
-      "canonicalName": "read_.git.repo.inspect",
+      "canonicalName": "read_.git.diff.stat",
       "risk": "read_",
       "domain": "git",
-      "technology": "repo",
+      "technology": "diff",
       "mixedRisk": false
     },
     {
-      "canonicalName": "read_.git.repo.compare",
+      "canonicalName": "read_.git.branch.status",
       "risk": "read_",
       "domain": "git",
-      "technology": "repo",
+      "technology": "branch",
+      "mixedRisk": false
+    },
+    {
+      "canonicalName": "read_.git.remote.summary",
+      "risk": "read_",
+      "domain": "git",
+      "technology": "remote",
+      "mixedRisk": false
+    },
+    {
+      "canonicalName": "read_.git.sync.plan",
+      "risk": "read_",
+      "domain": "git",
+      "technology": "sync",
+      "mixedRisk": false
+    },
+    {
+      "canonicalName": "read_.git.grep",
+      "risk": "read_",
+      "domain": "git",
+      "technology": "grep",
+      "mixedRisk": false
+    },
+    {
+      "canonicalName": "read_.git.file.log",
+      "risk": "read_",
+      "domain": "git",
+      "technology": "file",
+      "mixedRisk": false
+    },
+    {
+      "canonicalName": "read_.git.file.show",
+      "risk": "read_",
+      "domain": "git",
+      "technology": "file",
+      "mixedRisk": false
+    },
+    {
+      "canonicalName": "read_.git.reflog.search",
+      "risk": "read_",
+      "domain": "git",
+      "technology": "reflog",
+      "mixedRisk": false
+    },
+    {
+      "canonicalName": "read_.git.inspect",
+      "risk": "read_",
+      "domain": "git",
+      "technology": "inspect",
+      "mixedRisk": false
+    },
+    {
+      "canonicalName": "read_.git.compare",
+      "risk": "read_",
+      "domain": "git",
+      "technology": "compare",
       "mixedRisk": false
     },
     {

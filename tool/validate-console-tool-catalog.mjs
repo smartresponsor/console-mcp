@@ -21,7 +21,8 @@ const shortWindowNames = new Set(["read_.window.inventory", "read_.window.inspec
 // These three existing registered read-only capabilities intentionally use the
 // two-segment canonical shape. Keep the exception exact, not generic.
 const shortInspectionNames = new Set(["read_.archive.inspect", "read_.archive.verify", "read_.file.inspect"]);
-const isValidCanonicalName = (name) => canonicalPattern.test(name) || isolatedDatabaseNames.has(name) || shortWindowNames.has(name) || shortInspectionNames.has(name);
+const gitCanonicalPattern = /^(read_|write)\.git\.[a-z][a-z0-9]*(?:\.[a-z][a-z0-9]*)*$/;
+const isValidCanonicalName = (name) => (/^(read_|write)\.(?:git\.repo|repo\.git)\./.test(name) ? false : gitCanonicalPattern.test(name) || canonicalPattern.test(name)) || isolatedDatabaseNames.has(name) || shortWindowNames.has(name) || shortInspectionNames.has(name);
 const isCanonical = (name) => /^(read_|write)\./.test(name);
 const addError = (message) => errors.push(message);
 

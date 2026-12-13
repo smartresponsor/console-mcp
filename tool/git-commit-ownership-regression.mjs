@@ -45,7 +45,7 @@ try {
         { mode: "bearer", bearerTokens: ["fixture-only-not-a-deployed-credential"] });
       await server.connect(serverTransport);
       await client.connect(clientTransport);
-      const result = await client.callTool({ name: "write.repo.git.commit.signed",
+      const result = await client.callTool({ name: "write.git.commit.signed",
         arguments: { workspacePath: workspace, files: ["fixture.txt"], message: "fixture only" } });
       const body = JSON.parse(result.content.find(item => item.type === "text").text);
       assert.equal(body.ok, false);

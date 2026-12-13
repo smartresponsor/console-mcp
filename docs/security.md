@@ -69,7 +69,7 @@ or token, secret, or private path that is unnecessary to the report.
 
 - Patch writes go through `write.repo.patch.apply`.
 - Text replacement writes go through `write.repo.file.replace.text`.
-- Signed commits go through `write.repo.git.commit.signed`; the git path uses `git commit -S` and no unsigned fallback is provided.
+- Signed commits go through `write.git.commit.signed`; the git path uses `git commit -S` and no unsigned fallback is provided.
 - Symfony maintenance writes go through guarded cache/var maintenance aliases.
 - Package and runtime restart writes are allowlisted and registered as mutation tools.
 - RC repair writes go through `write.release.rc.repair` and preserve the explicit `repairApplyApproved=true` approval gate before apply.

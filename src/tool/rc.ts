@@ -1507,7 +1507,7 @@ function buildRepairVcsGate(loop: Record<string, unknown>): Record<string, unkno
     eligible,
     execute_automatically: false,
     requires_explicit_user_action: true,
-    tool: "write.repo.git.commit.signed",
+    tool: "write.git.commit.signed",
     reason: eligible ? "green_after_repair_recheck" : "not_green_after_repair_recheck",
     request: buildRepairVcsRequest(loop, applyRecord, eligible),
   };

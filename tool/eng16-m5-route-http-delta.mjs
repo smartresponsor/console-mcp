@@ -1,5 +1,5 @@
 import { createServer } from "node:http";
-import { REPO_FACADE_TOOL_NAMES, OWNER_REPO_FACADE_TOOL_NAMES } from "../dist/engine/repo-facade-tools.js";
+import { GIT_FACADE_TOOL_NAMES, GIT_FACADE_OWNER_TOOL_NAMES } from "../dist/engine/repo-facade-tools.js";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
@@ -120,9 +120,9 @@ async function denied(origin,route,access,expected) {
 try {
  await waitForMetadata(consoleOrigin+"/.well-known/oauth-protected-resource");
  const access=await token(consoleOrigin,"console:read console:write");
- assert(JSON.stringify(await list(consoleOrigin,"/repo/mcp",access))===JSON.stringify([...REPO_FACADE_TOOL_NAMES].sort()),"legacy eight exact");
+ assert(JSON.stringify(await list(consoleOrigin,"/repo/mcp",access))===JSON.stringify([...GIT_FACADE_TOOL_NAMES].sort()),"legacy eight exact");
  const main=await list(consoleOrigin,"/mcp",access);
- assert(REPO_FACADE_TOOL_NAMES.every(n=>!main.includes(n)),"legacy tools excluded from main");
+ assert(GIT_FACADE_TOOL_NAMES.every(n=>!main.includes(n)),"legacy tools excluded from main");
  await denied(consoleOrigin,"/repo/mcp",await token(consoleOrigin,"console:read"),401);
  console.log("ENG16_M5_LEGACY_EXCLUSIVE_HTTP_PASS");
  const port=await getFreePort(),origin="http://127.0.0.1:"+port;
@@ -136,7 +136,7 @@ try {
   await denied(origin,"/repo/mcp",auth,404);
   for(const route of ["/mcp","/mcp/repo"]){
    const names=await list(origin,route,auth);
-   assert(OWNER_REPO_FACADE_TOOL_NAMES.every(n=>!names.includes(n)),"no owner tool leak "+route);
+   assert(GIT_FACADE_OWNER_TOOL_NAMES.every(n=>!names.includes(n)),"no owner tool leak "+route);
   }
   console.log("ENG16_M5_OWNER_EXCLUSION_HTTP_PASS");
  } finally {if(child.exitCode===null&&child.signalCode===null){child.kill("SIGTERM");await once(child,"exit")}}

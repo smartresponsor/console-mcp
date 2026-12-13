@@ -18,7 +18,7 @@ export function registerGitRepoPeerTools(server: McpServer, policy: ConsolePolic
   const writeRegistration = buildConsoleMutationToolRegistration(authConfig);
 
   server.registerTool(
-    "read_.git.repo.inspect",
+    "read_.git.inspect",
     {
       description: "Inspect one Git repo HEAD, branch, cleanliness, upstream, and configured remotes without mutation.",
       inputSchema: z.object({ workspacePath: z.string().min(1) }).strict(),
@@ -28,7 +28,7 @@ export function registerGitRepoPeerTools(server: McpServer, policy: ConsolePolic
   );
 
   server.registerTool(
-    "read_.git.repo.compare",
+    "read_.git.compare",
     {
       description: "Compare local HEAD with one configured remote-tracking branch using Git ancestry and ahead/behind counts without mutation.",
       inputSchema: z.object({
@@ -42,21 +42,22 @@ export function registerGitRepoPeerTools(server: McpServer, policy: ConsolePolic
   );
 
   server.registerTool(
-    "write.git.repo.fetch",
+    "write.git.fetch",
     {
-      description: "Fetch refs and missing Git objects from one already-configured remote. It never merges, prunes, resets, deletes refs, or force-updates branches.",
+      description: "Fetch refs and objects from a configured remote (default origin), without merging or changing the checkout. Prune is false by default; explicit prune is restricted to origin.",
       inputSchema: z.object({
         workspacePath: z.string().min(1),
-        remote: remoteNameSchema,
+        remote: remoteNameSchema.default("origin"),
+        prune: z.boolean().default(false),
         confirmFetch: z.boolean().default(false),
       }).strict(),
       ...writeRegistration,
     },
-    async ({ workspacePath, remote, confirmFetch }) => textResult(await fetchRepo(policy, workspacePath, remote, Boolean(confirmFetch))),
+    async ({ workspacePath, remote, prune, confirmFetch }) => textResult(await fetchRepo(policy, workspacePath, remote, Boolean(prune), Boolean(confirmFetch))),
   );
 
   server.registerTool(
-    "write.git.repo.fast_forward",
+    "write.git.fast.forward",
     {
       description: "Fast-forward the current clean local branch to an existing remote-tracking branch after ancestry verification. Merge commits, reset, rebase, delete, and force are forbidden.",
       inputSchema: z.object({
@@ -133,10 +134,11 @@ async function compareRepo(policy: ConsolePolicy, workspacePath: string, remote:
   return { ok: true, status: `GIT_REPO_${relation.toUpperCase()}`, relation, cwd, remote, branch, localHead: localHead.value, remoteHead: remoteHead.value, ahead, behind, clean };
 }
 
-async function fetchRepo(policy: ConsolePolicy, workspacePath: string, remote: string, confirmFetch: boolean): Promise<Record<string, unknown>> {
+async function fetchRepo(policy: ConsolePolicy, workspacePath: string, remote: string, prune: boolean, confirmFetch: boolean): Promise<Record<string, unknown>> {
   const cwd = guardedRepo(policy, workspacePath, "git.repo.fetch");
+  if (prune && remote !== "origin") return { ok: false, status: "GIT_FETCH_PRUNE_ORIGIN_ONLY", cwd, remote };
   const remoteUrl = await assertConfiguredRemote(cwd, remote);
-  const args = ["fetch", "--no-prune", remote];
+  const args = ["fetch", prune ? "--prune" : "--no-prune", remote];
   if (!confirmFetch) {
     return {
       ok: false,
@@ -145,12 +147,12 @@ async function fetchRepo(policy: ConsolePolicy, workspacePath: string, remote: s
       remote,
       remoteUrl,
       command: ["git", ...args].join(" "),
-      requires: { workspacePath: cwd, remote, confirmFetch: true },
-      policy: { deleteRefs: false, prune: false, merge: false, reset: false, force: false },
+      requires: { workspacePath: cwd, remote, prune, confirmFetch: true },
+      policy: { deleteRefs: prune, prune, merge: false, reset: false, force: false },
     };
   }
   const result = await gitCommand(cwd, args, 120000);
-  return { ...result, status: result.ok === true ? "GIT_REPO_FETCHED" : "GIT_REPO_FETCH_FAILED", remote, remoteUrl, policy: { deleteRefs: false, prune: false, merge: false, reset: false, force: false } };
+  return { ...result, status: result.ok === true ? "GIT_REPO_FETCHED" : "GIT_REPO_FETCH_FAILED", remote, remoteUrl, policy: { deleteRefs: prune, prune, merge: false, reset: false, force: false } };
 }
 
 async function fastForwardRepo(policy: ConsolePolicy, workspacePath: string, remote: string, branch: string, confirmFastForward: boolean): Promise<Record<string, unknown>> {

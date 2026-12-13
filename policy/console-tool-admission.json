@@ -704,7 +704,7 @@
       "source": "policy/console-tool-catalog-read-infra.json"
     },
     {
-      "name": "read_.git.repo.compare",
+      "name": "read_.git.branch.status",
       "kind": "atomic",
       "risk": "read_",
       "consumers": [
@@ -716,7 +716,127 @@
       "source": "policy/console-tool-catalog-read-repo.json"
     },
     {
-      "name": "read_.git.repo.inspect",
+      "name": "read_.git.compare",
+      "kind": "atomic",
+      "risk": "read_",
+      "consumers": [
+        "chatgpt",
+        "codex",
+        "runner"
+      ],
+      "lifecycle": "admitted",
+      "source": "policy/console-tool-catalog-read-repo.json"
+    },
+    {
+      "name": "read_.git.diff",
+      "kind": "atomic",
+      "risk": "read_",
+      "consumers": [
+        "chatgpt",
+        "codex",
+        "runner"
+      ],
+      "lifecycle": "admitted",
+      "source": "policy/console-tool-catalog.json"
+    },
+    {
+      "name": "read_.git.diff.stat",
+      "kind": "atomic",
+      "risk": "read_",
+      "consumers": [
+        "chatgpt",
+        "codex",
+        "runner"
+      ],
+      "lifecycle": "admitted",
+      "source": "policy/console-tool-catalog-read-repo.json"
+    },
+    {
+      "name": "read_.git.file.log",
+      "kind": "atomic",
+      "risk": "read_",
+      "consumers": [
+        "chatgpt",
+        "codex",
+        "runner"
+      ],
+      "lifecycle": "admitted",
+      "source": "policy/console-tool-catalog-read-repo.json"
+    },
+    {
+      "name": "read_.git.file.show",
+      "kind": "atomic",
+      "risk": "read_",
+      "consumers": [
+        "chatgpt",
+        "codex",
+        "runner"
+      ],
+      "lifecycle": "admitted",
+      "source": "policy/console-tool-catalog-read-repo.json"
+    },
+    {
+      "name": "read_.git.grep",
+      "kind": "atomic",
+      "risk": "read_",
+      "consumers": [
+        "chatgpt",
+        "codex",
+        "runner"
+      ],
+      "lifecycle": "admitted",
+      "source": "policy/console-tool-catalog-read-repo.json"
+    },
+    {
+      "name": "read_.git.inspect",
+      "kind": "atomic",
+      "risk": "read_",
+      "consumers": [
+        "chatgpt",
+        "codex",
+        "runner"
+      ],
+      "lifecycle": "admitted",
+      "source": "policy/console-tool-catalog-read-repo.json"
+    },
+    {
+      "name": "read_.git.reflog.search",
+      "kind": "atomic",
+      "risk": "read_",
+      "consumers": [
+        "chatgpt",
+        "codex",
+        "runner"
+      ],
+      "lifecycle": "admitted",
+      "source": "policy/console-tool-catalog-read-repo.json"
+    },
+    {
+      "name": "read_.git.remote.summary",
+      "kind": "atomic",
+      "risk": "read_",
+      "consumers": [
+        "chatgpt",
+        "codex",
+        "runner"
+      ],
+      "lifecycle": "admitted",
+      "source": "policy/console-tool-catalog-read-repo.json"
+    },
+    {
+      "name": "read_.git.sync.plan",
+      "kind": "atomic",
+      "risk": "read_",
+      "consumers": [
+        "chatgpt",
+        "codex",
+        "runner"
+      ],
+      "lifecycle": "admitted",
+      "source": "policy/console-tool-catalog-read-repo.json"
+    },
+    {
+      "name": "read_.git.worktree.list",
       "kind": "atomic",
       "risk": "read_",
       "consumers": [
@@ -1414,126 +1534,6 @@
       ],
       "lifecycle": "admitted",
       "source": "policy/console-tool-catalog-maintenance.json"
-    },
-    {
-      "name": "read_.repo.git.branch.status",
-      "kind": "atomic",
-      "risk": "read_",
-      "consumers": [
-        "chatgpt",
-        "codex",
-        "runner"
-      ],
-      "lifecycle": "admitted",
-      "source": "policy/console-tool-catalog-read-repo.json"
-    },
-    {
-      "name": "read_.repo.git.diff",
-      "kind": "atomic",
-      "risk": "read_",
-      "consumers": [
-        "chatgpt",
-        "codex",
-        "runner"
-      ],
-      "lifecycle": "admitted",
-      "source": "policy/console-tool-catalog.json"
-    },
-    {
-      "name": "read_.repo.git.diff.stat",
-      "kind": "atomic",
-      "risk": "read_",
-      "consumers": [
-        "chatgpt",
-        "codex",
-        "runner"
-      ],
-      "lifecycle": "admitted",
-      "source": "policy/console-tool-catalog-read-repo.json"
-    },
-    {
-      "name": "read_.repo.git.file.log",
-      "kind": "atomic",
-      "risk": "read_",
-      "consumers": [
-        "chatgpt",
-        "codex",
-        "runner"
-      ],
-      "lifecycle": "admitted",
-      "source": "policy/console-tool-catalog-read-repo.json"
-    },
-    {
-      "name": "read_.repo.git.file.show",
-      "kind": "atomic",
-      "risk": "read_",
-      "consumers": [
-        "chatgpt",
-        "codex",
-        "runner"
-      ],
-      "lifecycle": "admitted",
-      "source": "policy/console-tool-catalog-read-repo.json"
-    },
-    {
-      "name": "read_.repo.git.grep",
-      "kind": "atomic",
-      "risk": "read_",
-      "consumers": [
-        "chatgpt",
-        "codex",
-        "runner"
-      ],
-      "lifecycle": "admitted",
-      "source": "policy/console-tool-catalog-read-repo.json"
-    },
-    {
-      "name": "read_.repo.git.reflog.search",
-      "kind": "atomic",
-      "risk": "read_",
-      "consumers": [
-        "chatgpt",
-        "codex",
-        "runner"
-      ],
-      "lifecycle": "admitted",
-      "source": "policy/console-tool-catalog-read-repo.json"
-    },
-    {
-      "name": "read_.repo.git.remote.summary",
-      "kind": "atomic",
-      "risk": "read_",
-      "consumers": [
-        "chatgpt",
-        "codex",
-        "runner"
-      ],
-      "lifecycle": "admitted",
-      "source": "policy/console-tool-catalog-read-repo.json"
-    },
-    {
-      "name": "read_.repo.git.sync.plan",
-      "kind": "atomic",
-      "risk": "read_",
-      "consumers": [
-        "chatgpt",
-        "codex",
-        "runner"
-      ],
-      "lifecycle": "admitted",
-      "source": "policy/console-tool-catalog-read-repo.json"
-    },
-    {
-      "name": "read_.repo.git.worktree.list",
-      "kind": "atomic",
-      "risk": "read_",
-      "consumers": [
-        "chatgpt",
-        "codex",
-        "runner"
-      ],
-      "lifecycle": "admitted",
-      "source": "policy/console-tool-catalog-read-repo.json"
     },
     {
       "name": "read_.repo.implementation.run.capture",
@@ -2792,9 +2792,7 @@
       "source": "policy/console-tool-catalog-write-repo.json"
     },
     {
-      "name": "write.git.repo.fast_forward",
-      "lexicalException": true,
-      "justification": "Git fast-forward is a stable peer-repo operation name introduced with the git.repo tool family; preserve the existing registered name during admission projection.",
+      "name": "write.git.archive.ref.push",
       "kind": "atomic",
       "risk": "write",
       "consumers": [
@@ -2806,7 +2804,223 @@
       "source": "policy/console-tool-catalog-write-repo.json"
     },
     {
-      "name": "write.git.repo.fetch",
+      "name": "write.git.branch.create",
+      "kind": "atomic",
+      "risk": "write",
+      "consumers": [
+        "chatgpt",
+        "codex",
+        "runner"
+      ],
+      "lifecycle": "admitted",
+      "source": "policy/console-tool-catalog-write-repo.json"
+    },
+    {
+      "name": "write.git.branch.push",
+      "kind": "atomic",
+      "risk": "write",
+      "consumers": [
+        "chatgpt",
+        "codex",
+        "runner"
+      ],
+      "lifecycle": "admitted",
+      "source": "policy/console-tool-catalog-write-repo.json"
+    },
+    {
+      "name": "write.git.branch.switch",
+      "kind": "atomic",
+      "risk": "write",
+      "consumers": [
+        "chatgpt",
+        "codex",
+        "runner"
+      ],
+      "lifecycle": "admitted",
+      "source": "policy/console-tool-catalog-write-repo.json"
+    },
+    {
+      "name": "write.git.checkout.file",
+      "kind": "atomic",
+      "risk": "write",
+      "consumers": [
+        "chatgpt",
+        "codex",
+        "runner"
+      ],
+      "lifecycle": "admitted",
+      "source": "policy/console-tool-catalog-write-repo.json"
+    },
+    {
+      "name": "write.git.commit.signed",
+      "kind": "atomic",
+      "risk": "write",
+      "consumers": [
+        "chatgpt",
+        "codex",
+        "runner"
+      ],
+      "lifecycle": "admitted",
+      "source": "policy/console-tool-catalog-write-repo.json"
+    },
+    {
+      "name": "write.git.fast.forward",
+      "kind": "atomic",
+      "risk": "write",
+      "consumers": [
+        "chatgpt",
+        "codex",
+        "runner"
+      ],
+      "lifecycle": "admitted",
+      "source": "policy/console-tool-catalog-write-repo.json"
+    },
+    {
+      "name": "write.git.fetch",
+      "kind": "atomic",
+      "risk": "write",
+      "consumers": [
+        "chatgpt",
+        "codex",
+        "runner"
+      ],
+      "lifecycle": "admitted",
+      "source": "policy/console-tool-catalog-write-repo.json"
+    },
+    {
+      "name": "write.git.init",
+      "kind": "atomic",
+      "risk": "write",
+      "consumers": [
+        "chatgpt",
+        "codex",
+        "runner"
+      ],
+      "lifecycle": "admitted",
+      "source": "policy/console-tool-catalog-write-repo.json"
+    },
+    {
+      "name": "write.git.merge.reviewed",
+      "kind": "atomic",
+      "risk": "write",
+      "consumers": [
+        "chatgpt",
+        "codex",
+        "runner"
+      ],
+      "lifecycle": "admitted",
+      "source": "policy/console-tool-catalog-write-repo.json"
+    },
+    {
+      "name": "write.git.pull.ff.only",
+      "kind": "atomic",
+      "risk": "write",
+      "consumers": [
+        "chatgpt",
+        "codex",
+        "runner"
+      ],
+      "lifecycle": "admitted",
+      "source": "policy/console-tool-catalog-write-repo.json"
+    },
+    {
+      "name": "write.git.push.current.branch",
+      "kind": "atomic",
+      "risk": "write",
+      "consumers": [
+        "chatgpt",
+        "codex",
+        "runner"
+      ],
+      "lifecycle": "admitted",
+      "source": "policy/console-tool-catalog-write-repo.json"
+    },
+    {
+      "name": "write.git.push.current.set.upstream",
+      "kind": "atomic",
+      "risk": "write",
+      "consumers": [
+        "chatgpt",
+        "codex",
+        "runner"
+      ],
+      "lifecycle": "admitted",
+      "source": "policy/console-tool-catalog-write-repo.json"
+    },
+    {
+      "name": "write.git.rebase",
+      "kind": "atomic",
+      "risk": "write",
+      "consumers": [
+        "chatgpt",
+        "codex",
+        "runner"
+      ],
+      "lifecycle": "admitted",
+      "source": "policy/console-tool-catalog-write-repo.json"
+    },
+    {
+      "name": "write.git.remote.add",
+      "kind": "atomic",
+      "risk": "write",
+      "consumers": [
+        "chatgpt",
+        "codex",
+        "runner"
+      ],
+      "lifecycle": "admitted",
+      "source": "policy/console-tool-catalog-write-repo.json"
+    },
+    {
+      "name": "write.git.safe.directory.add",
+      "kind": "atomic",
+      "risk": "write",
+      "consumers": [
+        "chatgpt",
+        "codex",
+        "runner"
+      ],
+      "lifecycle": "admitted",
+      "source": "policy/console-tool-catalog-write-repo.json"
+    },
+    {
+      "name": "write.git.stage",
+      "kind": "atomic",
+      "risk": "write",
+      "consumers": [
+        "chatgpt",
+        "codex",
+        "runner"
+      ],
+      "lifecycle": "admitted",
+      "source": "policy/console-tool-catalog-write-repo.json"
+    },
+    {
+      "name": "write.git.untrack",
+      "kind": "atomic",
+      "risk": "write",
+      "consumers": [
+        "chatgpt",
+        "codex",
+        "runner"
+      ],
+      "lifecycle": "admitted",
+      "source": "policy/console-tool-catalog-write-repo.json"
+    },
+    {
+      "name": "write.git.worktree.create",
+      "kind": "atomic",
+      "risk": "write",
+      "consumers": [
+        "chatgpt",
+        "codex",
+        "runner"
+      ],
+      "lifecycle": "admitted",
+      "source": "policy/console-tool-catalog-write-repo.json"
+    },
+    {
+      "name": "write.git.worktree.remove",
       "kind": "atomic",
       "risk": "write",
       "consumers": [
@@ -3260,246 +3474,6 @@
       ],
       "lifecycle": "admitted",
       "source": "policy/console-tool-catalog-maintenance.json"
-    },
-    {
-      "name": "write.repo.git.archive.ref.push",
-      "kind": "atomic",
-      "risk": "write",
-      "consumers": [
-        "chatgpt",
-        "codex",
-        "runner"
-      ],
-      "lifecycle": "admitted",
-      "source": "policy/console-tool-catalog-write-repo.json"
-    },
-    {
-      "name": "write.repo.git.branch.create",
-      "kind": "atomic",
-      "risk": "write",
-      "consumers": [
-        "chatgpt",
-        "codex",
-        "runner"
-      ],
-      "lifecycle": "admitted",
-      "source": "policy/console-tool-catalog-write-repo.json"
-    },
-    {
-      "name": "write.repo.git.branch.push",
-      "kind": "atomic",
-      "risk": "write",
-      "consumers": [
-        "chatgpt",
-        "codex",
-        "runner"
-      ],
-      "lifecycle": "admitted",
-      "source": "policy/console-tool-catalog-write-repo.json"
-    },
-    {
-      "name": "write.repo.git.branch.switch",
-      "kind": "atomic",
-      "risk": "write",
-      "consumers": [
-        "chatgpt",
-        "codex",
-        "runner"
-      ],
-      "lifecycle": "admitted",
-      "source": "policy/console-tool-catalog-write-repo.json"
-    },
-    {
-      "name": "write.repo.git.checkout.file",
-      "kind": "atomic",
-      "risk": "write",
-      "consumers": [
-        "chatgpt",
-        "codex",
-        "runner"
-      ],
-      "lifecycle": "admitted",
-      "source": "policy/console-tool-catalog-write-repo.json"
-    },
-    {
-      "name": "write.repo.git.commit.signed",
-      "kind": "atomic",
-      "risk": "write",
-      "consumers": [
-        "chatgpt",
-        "codex",
-        "runner"
-      ],
-      "lifecycle": "admitted",
-      "source": "policy/console-tool-catalog-write-repo.json"
-    },
-    {
-      "name": "write.repo.git.fetch",
-      "kind": "atomic",
-      "risk": "write",
-      "consumers": [
-        "chatgpt",
-        "codex",
-        "runner"
-      ],
-      "lifecycle": "admitted",
-      "source": "policy/console-tool-catalog-write-repo.json"
-    },
-    {
-      "name": "write.repo.git.init",
-      "kind": "atomic",
-      "risk": "write",
-      "consumers": [
-        "chatgpt",
-        "codex",
-        "runner"
-      ],
-      "lifecycle": "admitted",
-      "source": "policy/console-tool-catalog-write-repo.json"
-    },
-    {
-      "name": "write.repo.git.merge.reviewed",
-      "kind": "atomic",
-      "risk": "write",
-      "consumers": [
-        "chatgpt",
-        "codex",
-        "runner"
-      ],
-      "lifecycle": "admitted",
-      "source": "policy/console-tool-catalog-write-repo.json"
-    },
-    {
-      "name": "write.repo.git.pull.ff.only",
-      "kind": "atomic",
-      "risk": "write",
-      "consumers": [
-        "chatgpt",
-        "codex",
-        "runner"
-      ],
-      "lifecycle": "admitted",
-      "source": "policy/console-tool-catalog-write-repo.json"
-    },
-    {
-      "name": "write.repo.git.push.current",
-      "kind": "atomic",
-      "risk": "write",
-      "consumers": [
-        "chatgpt",
-        "codex",
-        "runner"
-      ],
-      "lifecycle": "admitted",
-      "source": "policy/console-tool-catalog-write-repo.json"
-    },
-    {
-      "name": "write.repo.git.push.current.branch",
-      "kind": "atomic",
-      "risk": "write",
-      "consumers": [
-        "chatgpt",
-        "codex",
-        "runner"
-      ],
-      "lifecycle": "admitted",
-      "source": "policy/console-tool-catalog-write-repo.json"
-    },
-    {
-      "name": "write.repo.git.push.current.set.upstream",
-      "kind": "atomic",
-      "risk": "write",
-      "consumers": [
-        "chatgpt",
-        "codex",
-        "runner"
-      ],
-      "lifecycle": "admitted",
-      "source": "policy/console-tool-catalog-write-repo.json"
-    },
-    {
-      "name": "write.repo.git.rebase",
-      "kind": "atomic",
-      "risk": "write",
-      "consumers": [
-        "chatgpt",
-        "codex",
-        "runner"
-      ],
-      "lifecycle": "admitted",
-      "source": "policy/console-tool-catalog-write-repo.json"
-    },
-    {
-      "name": "write.repo.git.remote.add",
-      "kind": "atomic",
-      "risk": "write",
-      "consumers": [
-        "chatgpt",
-        "codex",
-        "runner"
-      ],
-      "lifecycle": "admitted",
-      "source": "policy/console-tool-catalog-write-repo.json"
-    },
-    {
-      "name": "write.repo.git.safe.directory.add",
-      "kind": "atomic",
-      "risk": "write",
-      "consumers": [
-        "chatgpt",
-        "codex",
-        "runner"
-      ],
-      "lifecycle": "admitted",
-      "source": "policy/console-tool-catalog-write-repo.json"
-    },
-    {
-      "name": "write.repo.git.stage",
-      "kind": "atomic",
-      "risk": "write",
-      "consumers": [
-        "chatgpt",
-        "codex",
-        "runner"
-      ],
-      "lifecycle": "admitted",
-      "source": "policy/console-tool-catalog-write-repo.json"
-    },
-    {
-      "name": "write.repo.git.untrack",
-      "kind": "atomic",
-      "risk": "write",
-      "consumers": [
-        "chatgpt",
-        "codex",
-        "runner"
-      ],
-      "lifecycle": "admitted",
-      "source": "policy/console-tool-catalog-write-repo.json"
-    },
-    {
-      "name": "write.repo.git.worktree.create",
-      "kind": "atomic",
-      "risk": "write",
-      "consumers": [
-        "chatgpt",
-        "codex",
-        "runner"
-      ],
-      "lifecycle": "admitted",
-      "source": "policy/console-tool-catalog-write-repo.json"
-    },
-    {
-      "name": "write.repo.git.worktree.remove",
-      "kind": "atomic",
-      "risk": "write",
-      "consumers": [
-        "chatgpt",
-        "codex",
-        "runner"
-      ],
-      "lifecycle": "admitted",
-      "source": "policy/console-tool-catalog-write-repo.json"
     },
     {
       "name": "write.repo.patch.apply",

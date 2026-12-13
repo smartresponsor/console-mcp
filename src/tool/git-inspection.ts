@@ -26,33 +26,31 @@ export function registerGitInspectionTools(server: McpServer, policy: ConsolePol
   const registration = buildConsoleToolRegistration(authConfig);
   const mutationRegistration = buildConsoleMutationToolRegistration(authConfig);
 
-  registerGitDiffTool(server, policy, registration, "read_.repo.git.diff", "Show git diff for a workspace, optionally limited to one repository path.");
-  registerGitDiffStatTool(server, policy, registration, "read_.repo.git.diff.stat", "Show git diff --stat for a workspace.");
-  registerGitGrepTool(server, policy, registration, "read_.repo.git.grep", "Run git grep with an optional repository pathspec.");
-  registerGitLogFileTool(server, policy, registration, "read_.repo.git.file.log", "Show recent git log entries for a repository file.");
-  registerGitReflogSearchTool(server, policy, registration, "read_.repo.git.reflog.search", "Search recent git reflog entries for a text fragment.");
-  registerGitShowFileTool(server, policy, registration, "read_.repo.git.file.show", "Show file content from a specific git commit using commit:path syntax.");
-  registerGitInitTool(server, policy, mutationRegistration, "write.repo.git.init", "Initialize Git in an existing workspace directory under the allowed root.");
-  registerGitCommitTool(server, policy, mutationRegistration, "write.repo.git.commit.signed", "Stage explicit repository files and create a signed git commit with the provided message.");
-  registerGitBranchCreateTool(server, policy, mutationRegistration, "write.repo.git.branch.create", "Create a guarded checkpoint branch at an explicit start point.");
-  registerGitBranchSwitchTool(server, policy, mutationRegistration, "write.repo.git.branch.switch", "Create and switch to a guarded feature branch, switch to an existing safe local branch including master, or explicitly realign existing local master to origin/master after preservation checks by using startPoint=origin/master.");
-  registerGitRebaseTool(server, policy, mutationRegistration, "write.repo.git.rebase", "Run a guarded Git rebase lifecycle action: start, continue, abort, or skip.");
-  registerGitMergeTool(server, policy, mutationRegistration, "write.repo.git.merge.reviewed", "Guarded two-parent Git merge with exact SHA checks, explicit conflict review, and no automatic resolution.");
-  registerGitStageTool(server, policy, mutationRegistration, "write.repo.git.stage", "Stage only explicitly listed repository file paths.");
-  registerGitUntrackTool(server, policy, mutationRegistration, "write.repo.git.untrack", "Remove explicit repository paths from the Git index while preserving working-tree content.");
-  registerGitCheckoutFileTool(server, policy, mutationRegistration, "write.repo.git.checkout.file", "Resolve one conflicted file using Git ours or theirs after semantic analysis.");
-  registerGitBranchStatusTool(server, policy, registration, "read_.repo.git.branch.status", "Inspect current Git branch, upstream, cleanliness, and ahead/behind status.");
-  registerGitRemoteSummaryTool(server, policy, registration, "read_.repo.git.remote.summary", "Inspect Git remotes and current branch upstream mapping.");
-  registerGitSyncPlanTool(server, policy, registration, "read_.repo.git.sync.plan", "Plan the safest Git synchronization action without mutating repository state.");
+  registerGitDiffTool(server, policy, registration, "read_.git.diff", "Show git diff for a workspace, optionally limited to one repository path.");
+  registerGitDiffStatTool(server, policy, registration, "read_.git.diff.stat", "Show git diff --stat for a workspace.");
+  registerGitGrepTool(server, policy, registration, "read_.git.grep", "Run git grep with an optional repository pathspec.");
+  registerGitLogFileTool(server, policy, registration, "read_.git.file.log", "Show recent git log entries for a repository file.");
+  registerGitReflogSearchTool(server, policy, registration, "read_.git.reflog.search", "Search recent git reflog entries for a text fragment.");
+  registerGitShowFileTool(server, policy, registration, "read_.git.file.show", "Show file content from a specific git commit using commit:path syntax.");
+  registerGitInitTool(server, policy, mutationRegistration, "write.git.init", "Initialize Git in an existing workspace directory under the allowed root.");
+  registerGitCommitTool(server, policy, mutationRegistration, "write.git.commit.signed", "Stage explicit repository files and create a signed git commit with the provided message.");
+  registerGitBranchCreateTool(server, policy, mutationRegistration, "write.git.branch.create", "Create a guarded checkpoint branch at an explicit start point.");
+  registerGitBranchSwitchTool(server, policy, mutationRegistration, "write.git.branch.switch", "Create and switch to a guarded feature branch, switch to an existing safe local branch including master, or explicitly realign existing local master to origin/master after preservation checks by using startPoint=origin/master.");
+  registerGitRebaseTool(server, policy, mutationRegistration, "write.git.rebase", "Run a guarded Git rebase lifecycle action: start, continue, abort, or skip.");
+  registerGitMergeTool(server, policy, mutationRegistration, "write.git.merge.reviewed", "Guarded two-parent Git merge with exact SHA checks, explicit conflict review, and no automatic resolution.");
+  registerGitStageTool(server, policy, mutationRegistration, "write.git.stage", "Stage only explicitly listed repository file paths.");
+  registerGitUntrackTool(server, policy, mutationRegistration, "write.git.untrack", "Remove explicit repository paths from the Git index while preserving working-tree content.");
+  registerGitCheckoutFileTool(server, policy, mutationRegistration, "write.git.checkout.file", "Resolve one conflicted file using Git ours or theirs after semantic analysis.");
+  registerGitBranchStatusTool(server, policy, registration, "read_.git.branch.status", "Inspect current Git branch, upstream, cleanliness, and ahead/behind status.");
+  registerGitRemoteSummaryTool(server, policy, registration, "read_.git.remote.summary", "Inspect Git remotes and current branch upstream mapping.");
+  registerGitSyncPlanTool(server, policy, registration, "read_.git.sync.plan", "Plan the safest Git synchronization action without mutating repository state.");
   registerGitRemoteAddDraft(server, policy, authConfig);
-  registerGitFetchTool(server, policy, mutationRegistration, "write.repo.git.fetch", "Run guarded git fetch for the selected remote after confirmation.");
-  registerGitPullFastForwardOnlyTool(server, policy, mutationRegistration, "write.repo.git.pull.ff.only", "Run guarded git pull --ff-only for the current branch after confirmation.");
+  registerGitPullFastForwardOnlyTool(server, policy, mutationRegistration, "write.git.pull.ff.only", "Run guarded git pull --ff-only for the current branch after confirmation.");
   registerGitArchiveRefPushTool(server, policy, authConfig);
-  registerGitPushCurrentTool(server, policy, mutationRegistration, "write.repo.git.push.current.branch", "Push the currently checked-out Git branch to its configured upstream after confirmation.");
-  registerGitPushCurrentTool(server, policy, mutationRegistration, "write.repo.git.push.current", "Compatibility alias: push the currently checked-out branch to its configured upstream after confirmation.");
+  registerGitPushCurrentTool(server, policy, mutationRegistration, "write.git.push.current.branch", "Push the currently checked-out Git branch to its configured upstream after confirmation.");
   registerGitPushNamedBranchTool(server, policy, authConfig);
-  registerGitPushCurrentSetUpstreamTool(server, policy, mutationRegistration, "write.repo.git.push.current.set.upstream", "Push the current branch to origin HEAD and set upstream after confirmation.");
-  registerGitSafeDirectoryAddTool(server, policy, mutationRegistration, "write.repo.git.safe.directory.add", "Add one existing repository under the allowed workspace root to Git global safe.directory after confirmation.");
+  registerGitPushCurrentSetUpstreamTool(server, policy, mutationRegistration, "write.git.push.current.set.upstream", "Push the current branch to origin HEAD and set upstream after confirmation.");
+  registerGitSafeDirectoryAddTool(server, policy, mutationRegistration, "write.git.safe.directory.add", "Add one existing repository under the allowed workspace root to Git global safe.directory after confirmation.");
 
 }
 
@@ -400,18 +398,6 @@ function registerGitSyncPlanTool(server: McpServer, policy: ConsolePolicy, regis
   );
 }
 
-function registerGitFetchTool(server: McpServer, policy: ConsolePolicy, registration: Record<string, unknown>, name: string, description: string): void {
-  server.registerTool(
-    name,
-    {
-      description,
-      inputSchema: z.object({ workspacePath: z.string().min(1), remote: z.literal(defaultRemoteName).optional(), prune: z.boolean().optional(), confirmFetch: z.boolean().default(false) }).strict(),
-      ...registration,
-    },
-    async ({ workspacePath, remote, prune, confirmFetch }) => textResult(await gitFetch(policy, workspacePath, remote ?? defaultRemoteName, Boolean(prune), Boolean(confirmFetch)))
-  );
-}
-
 function registerGitPullFastForwardOnlyTool(server: McpServer, policy: ConsolePolicy, registration: Record<string, unknown>, name: string, description: string): void {
   server.registerTool(
     name,
@@ -426,7 +412,7 @@ function registerGitPullFastForwardOnlyTool(server: McpServer, policy: ConsolePo
 
 function registerGitArchiveRefPushTool(server: McpServer, policy: ConsolePolicy, authConfig: ConsoleAuthConfig): void {
   server.registerTool(
-    "write.repo.git.archive.ref.push",
+    "write.git.archive.ref.push",
     {
       description: "Publish an existing checkpoint ref at a verified commit to origin without switching checkout. No force push or overwrite.",
       inputSchema: z.object({
@@ -473,7 +459,7 @@ function registerGitPushCurrentTool(server: McpServer, policy: ConsolePolicy, re
 
 function registerGitPushNamedBranchTool(server: McpServer, policy: ConsolePolicy, authConfig: ConsoleAuthConfig): void {
   server.registerTool(
-    "write.repo.git.branch.push",
+    "write.git.branch.push",
     {
       description: "Push an explicitly named existing local Git branch to the same named branch on origin without switching checkout. Requires exact expected commit SHA and explicit confirmation; no force push.",
       inputSchema: z.object({
@@ -1205,17 +1191,17 @@ async function buildGitSyncPlan(policy: ConsolePolicy, workspacePath: string): P
 
   if (branchStatus.upstream === null) {
     nextAction = "push_current_set_upstream";
-    executeTool = "write.repo.git.push.current.set.upstream";
+    executeTool = "write.git.push.current.set.upstream";
   } else if ((branchStatus.behind ?? 0) > 0 && (branchStatus.ahead ?? 0) > 0) {
     if (branchStatus.branch === "master" && branchStatus.upstream === "origin/master") {
       masterRealignCandidates = await findMasterRealignPreservationBranches(branchStatus.cwd);
       if (masterRealignCandidates.length > 0) {
         nextAction = "post_squash_master_realign";
-        executeTool = "write.repo.git.branch.switch";
+        executeTool = "write.git.branch.switch";
         const preservationBranch = masterRealignCandidates[0];
         recommendedSteps = [
-          { tool: "write.repo.git.branch.switch", args: { workspacePath: branchStatus.cwd, branchName: preservationBranch, create: false, startPoint: "HEAD", confirmSwitch: true } },
-          { tool: "write.repo.git.branch.switch", args: { workspacePath: branchStatus.cwd, branchName: "master", create: false, startPoint: "origin/master", confirmSwitch: true } },
+          { tool: "write.git.branch.switch", args: { workspacePath: branchStatus.cwd, branchName: preservationBranch, create: false, startPoint: "HEAD", confirmSwitch: true } },
+          { tool: "write.git.branch.switch", args: { workspacePath: branchStatus.cwd, branchName: "master", create: false, startPoint: "origin/master", confirmSwitch: true } },
         ];
       } else {
         nextAction = "manual_divergence_resolution_required";
@@ -1230,10 +1216,10 @@ async function buildGitSyncPlan(policy: ConsolePolicy, workspacePath: string): P
     }
   } else if ((branchStatus.behind ?? 0) > 0) {
     nextAction = "pull_ff_only";
-    executeTool = "write.repo.git.pull.ff.only";
+    executeTool = "write.git.pull.ff.only";
   } else if ((branchStatus.ahead ?? 0) > 0) {
     nextAction = "push_current";
-    executeTool = "write.repo.git.push.current.branch";
+    executeTool = "write.git.push.current.branch";
   } else {
     nextAction = "already_synced";
   }
@@ -1262,17 +1248,8 @@ async function buildGitSyncPlan(policy: ConsolePolicy, workspacePath: string): P
 }
 
 function executeRequirementsForSyncTool(tool: string, workspacePath: string): Record<string, unknown> {
-  if (tool === "write.repo.git.pull.ff.only") return { workspacePath, confirmPull: true };
+  if (tool === "write.git.pull.ff.only") return { workspacePath, confirmPull: true };
   return { workspacePath, confirmPush: true };
-}
-
-async function gitFetch(policy: ConsolePolicy, workspacePath: string, remote: string, prune: boolean, confirmFetch: boolean): Promise<Record<string, unknown>> {
-  const cwd = assertGitDeliveryWorkspace(policy, workspacePath, "git.fetch");
-  assertSafeRemoteName(remote);
-  const args = ["fetch", remote];
-  if (prune) args.push("--prune");
-  if (!confirmFetch) return { ok: false, status: "CONFIRM_GIT_FETCH_REQUIRED", command: ["git", ...args].join(" "), cwd, requires: { workspacePath: cwd, remote, prune, confirmFetch: true } };
-  return gitDeliveryCommand(cwd, args, 120000);
 }
 
 async function gitPullFastForwardOnly(policy: ConsolePolicy, workspacePath: string, confirmPull: boolean): Promise<Record<string, unknown>> {

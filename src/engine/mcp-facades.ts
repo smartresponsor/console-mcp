@@ -59,7 +59,10 @@ export function buildChatGptFacadeProjections(
   for (const group of CHATGPT_FACADE_GROUPS) {
     const route = `${base}/${group}`;
     if (projections.has(route)) throw new Error(`Duplicate MCP facade route: ${route}`);
-    projections.set(route, registry.forSecondToken("chatgpt", group));
+    const projection = group === "repo"
+      ? registry.forConsumerIncluding("chatgpt", new Set([...registry.forSecondToken("chatgpt", "repo").toolNames, ...registry.forSecondToken("chatgpt", "git").toolNames]))
+      : registry.forSecondToken("chatgpt", group);
+    projections.set(route, projection);
   }
   // A stable explicit ownership manifest prevents accidental tool creep/overlap.
   // Keep canonical implementations; publish no Browser/Repo/Runtime tools here.

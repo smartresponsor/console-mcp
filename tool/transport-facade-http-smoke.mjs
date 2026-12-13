@@ -1,5 +1,5 @@
 import { createServer } from "node:http";
-import { REPO_FACADE_TOOL_NAMES, OWNER_REPO_FACADE_TOOL_NAMES } from "../dist/engine/repo-facade-tools.js";
+import { GIT_FACADE_TOOL_NAMES, GIT_FACADE_OWNER_TOOL_NAMES } from "../dist/engine/repo-facade-tools.js";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
@@ -181,7 +181,7 @@ try {
   ].sort();
   const excludedFacadeNames = [
     "write.transport.json.artifact",
-    ...REPO_FACADE_TOOL_NAMES,
+    ...GIT_FACADE_TOOL_NAMES,
     ...releaseExpected,
   ];
   for (const name of excludedFacadeNames) {
@@ -222,10 +222,10 @@ try {
   const repoClient = new Client({ name: "repo-facade-regression", version: "1.0.0" });
   await repoClient.connect(repoTransport);
   const repoTools = await repoClient.listTools();
-  const expectedRepoTools = [...REPO_FACADE_TOOL_NAMES].sort();
+  const expectedRepoTools = [...GIT_FACADE_TOOL_NAMES].sort();
   assert(JSON.stringify(repoTools.tools.map((tool) => tool.name).sort()) === JSON.stringify(expectedRepoTools), "exact repo facade tool projection");
   assert(repoTools.tools.filter((tool) => tool.name.startsWith("write.")).every((tool) => tool._meta?.securitySchemes?.[0]?.scopes?.includes(scope)), "repo mutation tools advertise write scope");
-  assert(repoTools.tools.find((tool) => tool.name === "read_.repo.git.worktree.list")?._meta?.securitySchemes?.[0]?.scopes?.includes("console:read"), "canonical read tool metadata retained; facade endpoint separately enforces write scope");
+  assert(repoTools.tools.find((tool) => tool.name === "read_.git.worktree.list")?._meta?.securitySchemes?.[0]?.scopes?.includes("console:read"), "canonical read tool metadata retained; facade endpoint separately enforces write scope");
   const forbiddenRepo = await repoClient.callTool({ name: "read_.system.console.describe", arguments: {} }).then(
     (result) => result.isError === true || /not found|unknown tool|not registered/i.test(JSON.stringify(result)),
     (error) => isAdmissionDenied(error),
@@ -323,7 +323,7 @@ try {
         try {
           await c.connect(t);
           const listed = await c.listTools();
-          assert(!listed.tools.some(tool => OWNER_REPO_FACADE_TOOL_NAMES.includes(tool.name)), "owner capabilities absent from " + route);
+          assert(!listed.tools.some(tool => GIT_FACADE_OWNER_TOOL_NAMES.includes(tool.name)), "owner capabilities absent from " + route);
           const denied = await c.callTool({name:"write.repo.workspace.create",arguments:{repositoryName:"must-not-run",initializeGit:true}}).then(r=>r.isError === true || /not found|unknown tool|not registered/i.test(JSON.stringify(r)),e=>isAdmissionDenied(e));
           assert(denied,"owner capability call denied on " + route);
         } finally { await t.close(); await c.close?.(); }

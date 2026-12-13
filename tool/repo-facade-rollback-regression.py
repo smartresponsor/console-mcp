@@ -1,10 +1,10 @@
 import argparse, hashlib, http.client, json, os, pathlib, platform, re, secrets, shutil, socket, stat, subprocess, sys, tarfile, tempfile, time
 
 EXPECTED = {
-    'write.repo.git.merge.reviewed', 'write.repo.git.archive.ref.push',
-    'write.repo.git.push.current.branch', 'write.repo.git.branch.push',
-    'write.repo.git.safe.directory.add', 'write.repo.git.worktree.create',
-    'read_.repo.git.worktree.list', 'write.repo.git.worktree.remove',
+    'write.git.merge.reviewed', 'write.git.archive.ref.push',
+    'write.git.push.current.branch', 'write.git.branch.push',
+    'write.git.safe.directory.add', 'write.git.worktree.create',
+    'read_.git.worktree.list', 'write.git.worktree.remove',
 }
 ENTRY = 'dist/engine/repo-standalone-runtime.js'
 PINS = {}
@@ -104,7 +104,7 @@ def atest(bundle, label, scratch, gitroot):
             assert init.get('protocolVersion')
             tools = [t['name'] for t in rpc(sock,token,'tools/list')['tools']]
             assert len(tools)==8 and set(tools)==EXPECTED
-            result = rpc(sock,token,'tools/call',{'name':'read_.repo.git.worktree.list','arguments':{'workspacePath':str(gitroot)}})
+            result = rpc(sock,token,'tools/call',{'name':'read_.git.worktree.list','arguments':{'workspacePath':str(gitroot)}})
             data = result.get('structuredContent')
             if not data:
                 data = json.loads(result['content'][0]['text'])
