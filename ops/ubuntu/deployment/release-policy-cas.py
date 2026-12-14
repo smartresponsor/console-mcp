@@ -235,6 +235,10 @@ def _replace_if_generation(path: Path, lock_path: Path, expected_generation: str
         raise PolicyConflict('RELEASE_POLICY_OWNER_ACQUISITION_RETIRED')
     if lifecycle in ('advance_validate','recover_validate','advance_activate','recover_validated'):
         raise PolicyConflict('RELEASE_POLICY_OWNER_PHASE_ISSUANCE_RETIRED')
+    if lifecycle=='renew':
+        raise PolicyConflict('RELEASE_POLICY_OWNER_RENEWAL_RETIRED')
+    if lifecycle!='release':
+        raise PolicyConflict('RELEASE_POLICY_MANAGED_LIFECYCLE_REQUIRED')
     if legacy_release is not False and (legacy_release is not True or lifecycle!='release'):
         raise ValueError('RELEASE_POLICY_LEGACY_RELEASE_SCOPE')
     if (not isinstance(owner, str) or not owner
@@ -244,6 +248,8 @@ def _replace_if_generation(path: Path, lock_path: Path, expected_generation: str
     if (not isinstance(expected_generation, str)
             or re.fullmatch(r"[0-9a-f]{64}", expected_generation) is None):
         raise ValueError("RELEASE_POLICY_GENERATION_INVALID")
+    if not callable(binding_check):
+        raise RuntimeError('RELEASE_POLICY_OWNER_ATTESTATION_REQUIRED')
     _validate_policy(new_policy)
     if (not path.is_absolute() or not lock_path.is_absolute()
             or Path(os.path.normpath(str(path.parent))) != Path(os.path.normpath(str(lock_path.parent)))):
@@ -291,51 +297,34 @@ def _replace_if_generation(path: Path, lock_path: Path, expected_generation: str
             if (isinstance(lease, dict) and lease.get("owner") != owner
                     and lease.get("expiresAt") > now):
                 raise PolicyConflict("RELEASE_POLICY_LEASE_HELD")
-            lifecycle_marker=old.get('ownerLifecycle')
-            if lifecycle is None and ('ownerLifecycle' in old or 'ownerLifecycle' in new_policy):
-                raise PolicyConflict('RELEASE_POLICY_MANAGED_LIFECYCLE_REQUIRED')
-            if lifecycle is not None:
-                if not callable(binding_check):
-                    raise RuntimeError('RELEASE_POLICY_OWNER_ATTESTATION_REQUIRED')
-                _check_owner_transition(old,new_policy,owner,lifecycle,now,legacy_release=legacy_release)
-            binding_pin=None
-            if binding_check is not None:
-                # Trusted in-process owner attestation, not a caller-supplied
-                # broker request, and never execute an external command here.
-                binding_pin=binding_check()
-                if not isinstance(binding_pin,str) or re.fullmatch(r'[0-9a-f]{64}',binding_pin) is None:
-                    raise RuntimeError("RELEASE_POLICY_BINDING_INVALID")
-                # A cooperating administrator can change the directory entry
-                # during attestation. Do not publish to a detached namespace.
-                reopened=_open_directory_chain(path.parent,trusted_uid)
-                try:
-                    x,y=os.fstat(reopened),os.fstat(directory_fd)
-                    if (x.st_dev,x.st_ino)!=(y.st_dev,y.st_ino):
-                        raise PolicyConflict("RELEASE_POLICY_PARENT_DRIFT")
-                finally:os.close(reopened)
-                if not _same_inode_at(directory_fd,lock_name,lock_fd) or os.fstat(lock_fd).st_nlink!=1:
-                    raise PolicyConflict("RELEASE_POLICY_LOCK_REPLACED")
-                stamp=lambda st:(st.st_dev,st.st_ino,st.st_mode,st.st_uid,st.st_gid,st.st_nlink,st.st_size,st.st_mtime_ns,st.st_ctime_ns)
-                if stamp(os.stat(policy_name,dir_fd=directory_fd,follow_symlinks=False))!=stamp(policy_metadata) or _read_regular_at(directory_fd,policy_name,trusted_uid)!=current:
-                    raise PolicyConflict("RELEASE_POLICY_GENERATION_CONFLICT")
-                # Lease starts after potentially expensive attestation, not
-                # from the original lock acquisition sample.
-                after=time.time() if fixed_now is None else fixed_now
-                if not math.isfinite(after+lease_seconds) or after<now:
-                    raise RuntimeError("RELEASE_POLICY_CLOCK_INVALID")
-                now=after
-            if lifecycle is not None:
-                _check_owner_transition(old,new_policy,owner,lifecycle,now,legacy_release=legacy_release)
-            updated = dict(new_policy)
-            expiry=now+lease_seconds
-            if lifecycle=='release':
-                updated=dict(old,enabledOperations=[])
-                updated.pop('authorizationLease',None)
-                expiry=None
-            if lifecycle!='release':
-                updated["authorizationLease"]={"owner":owner,"expiresAt":expiry}
-            if lifecycle is not None:
-                updated['ownerLifecycle']={'schemaVersion':1,'state':'released',
+            _check_owner_transition(old,new_policy,owner,lifecycle,now,legacy_release=legacy_release)
+            # Trusted in-process owner attestation, not a caller-supplied
+            # broker request, and never execute an external command here.
+            binding_pin=binding_check()
+            if not isinstance(binding_pin,str) or re.fullmatch(r'[0-9a-f]{64}',binding_pin) is None:
+                raise RuntimeError("RELEASE_POLICY_BINDING_INVALID")
+            # A cooperating administrator can change the directory entry
+            # during attestation. Do not publish to a detached namespace.
+            reopened=_open_directory_chain(path.parent,trusted_uid)
+            try:
+                x,y=os.fstat(reopened),os.fstat(directory_fd)
+                if (x.st_dev,x.st_ino)!=(y.st_dev,y.st_ino):
+                    raise PolicyConflict("RELEASE_POLICY_PARENT_DRIFT")
+            finally:os.close(reopened)
+            if not _same_inode_at(directory_fd,lock_name,lock_fd) or os.fstat(lock_fd).st_nlink!=1:
+                raise PolicyConflict("RELEASE_POLICY_LOCK_REPLACED")
+            stamp=lambda st:(st.st_dev,st.st_ino,st.st_mode,st.st_uid,st.st_gid,st.st_nlink,st.st_size,st.st_mtime_ns,st.st_ctime_ns)
+            if stamp(os.stat(policy_name,dir_fd=directory_fd,follow_symlinks=False))!=stamp(policy_metadata) or _read_regular_at(directory_fd,policy_name,trusted_uid)!=current:
+                raise PolicyConflict("RELEASE_POLICY_GENERATION_CONFLICT")
+            # Recheck the clock after potentially expensive attestation.
+            after=time.time() if fixed_now is None else fixed_now
+            if not math.isfinite(after+lease_seconds) or after<now:
+                raise RuntimeError("RELEASE_POLICY_CLOCK_INVALID")
+            now=after
+            _check_owner_transition(old,new_policy,owner,lifecycle,now,legacy_release=legacy_release)
+            updated=dict(old,enabledOperations=[])
+            updated.pop('authorizationLease',None)
+            updated['ownerLifecycle']={'schemaVersion':1,'state':'released',
                     'action':'release','owner':owner,'previousGeneration':expected_generation,
                     'transitionId':secrets.token_hex(16),'attestationSha256':binding_pin}
             encoded = (json.dumps(updated, indent=2, sort_keys=True, allow_nan=False) + "\n").encode()
@@ -343,9 +332,8 @@ def _replace_if_generation(path: Path, lock_path: Path, expected_generation: str
             _require_no_acl(lock_fd)
             _write_atomic_at(directory_fd, policy_name, encoded)
             receipt={"generation": generation(encoded), "owner": owner,
-                     "expiresAt": expiry}
-            if lifecycle is not None:receipt['ownerLifecycle']=updated['ownerLifecycle']
-            if binding_pin is not None:receipt["attestationSha256"]=binding_pin
+                     "expiresAt": None,'ownerLifecycle':updated['ownerLifecycle'],
+                     'attestationSha256':binding_pin}
             return receipt
         finally:
             os.close(lock_fd)
@@ -509,12 +497,3 @@ def release_owner_with_witness(expected_generation,owner,expected_witness_sha256
     base=Path('/opt/console-mcp-deploy')
     return _release_owner_with_witness(base/'broker-policy.json',base/'broker.lock',base/'lock',
         expected_generation,owner,expected_witness_sha256,witness,trusted_uid=0)
-
-
-def _replace_if_generation_for_test(path: Path, lock_path: Path, expected_generation: str,
-                                    owner: str, lease_seconds: int, new_policy: dict,
-                                    now: float | None, trusted_uid: int) -> dict:
-    """Test-only UID injection for private temporary directories."""
-    return _replace_if_generation(path, lock_path, expected_generation, owner,
-                                  lease_seconds, new_policy, now=now,
-                                  trusted_uid=trusted_uid)
