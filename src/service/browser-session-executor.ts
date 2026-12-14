@@ -1128,7 +1128,17 @@ export async function attachPromptFile(input: BrowserSessionOptions & { filePath
   const selected = await resolveTarget(input);
   const absolutePath = path.resolve(input.filePath);
   const fileName = path.basename(absolutePath);
-  const baseState = { filePath: absolutePath, fileName, sha256: input.fileSha256 ?? null, sizeBytes: input.fileSizeBytes ?? null };
+  let localBytes:Buffer;
+  try {
+    const st=await stat(absolutePath);
+    if(!st.isFile()||st.size<1||st.size>FILE_ATTACHMENT_MAX_BYTES)throw Error("ATTACHMENT_SIZE");
+    localBytes=await readFile(absolutePath);
+    if(localBytes.length!==st.size)throw Error("ATTACHMENT_DRIFT");
+  }catch{return {ok:false,status:"FILE_ATTACHMENT_LOCAL_IDENTITY_UNAVAILABLE",retryable:false,mutation_attempted:false};}
+  const localSha=createHash("sha256").update(localBytes).digest("hex");
+  const baseState = { filePath: absolutePath, fileName, sha256: localSha, sizeBytes: localBytes.length };
+  if((input.fileSha256!==undefined&&input.fileSha256!==localSha)||(input.fileSizeBytes!==undefined&&input.fileSizeBytes!==localBytes.length))
+    return {ok:false,status:"FILE_ATTACHMENT_LOCAL_IDENTITY_MISMATCH",retryable:false,mutation_attempted:false,prompt_transport_state:compactTransportState({...baseState,status:"FILE_ATTACHMENT_LOCAL_IDENTITY_MISMATCH",retryable:false})};
   if (!selected.ok || !selected.target) {
     const state = compactTransportState({ ...baseState, status: "FILE_ATTACHMENT_TARGET_NOT_READY", retryable: true, nextAction: "open a clean ChatGPT root target" });
     return { ...selected, ok: false, status: "CHATGPT_ATTACHMENT_TARGET_NOT_READY", prompt_transport_state: state };
@@ -1146,13 +1156,13 @@ export async function attachPromptFile(input: BrowserSessionOptions & { filePath
     return { ok: false, status: "CHATGPT_PROMPT_ATTACHMENT_MULTIPLE_PROMPT_FILES_VISIBLE", selected: compactChatGptTarget(target), cleanup: cleanupRecord, input_discovery: { cleanup: cleanupRecord }, prompt_transport_state: state };
   }
 
-  const duplicate = await safeEvaluateInTarget(target.web_socket_debugger_url, buildAttachmentComposerStateExpression(fileName, input.fileSha256 ?? null), Math.min(timeoutMs, 1000), "CHATGPT_ATTACHMENT_DUPLICATE_PROBE_FAILED");
+  const duplicate = await safeEvaluateInTarget(target.web_socket_debugger_url, buildAttachmentComposerStateExpression(fileName, localSha), Math.min(timeoutMs, 1000), "CHATGPT_ATTACHMENT_DUPLICATE_PROBE_FAILED");
   const duplicateRecord = asRecord(duplicate);
   if (duplicateRecord.multiple_prompt_files_visible === true) {
     const state = compactTransportState({ ...baseState, status: "FILE_ATTACHMENT_MULTIPLE_PROMPT_FILES_VISIBLE", attached: true, confirmed: false, retryable: true, nextAction: "open a fresh ChatGPT root or manually remove stale prompt attachment chips", cleanup: cleanupRecord });
     return { ok: false, status: "CHATGPT_PROMPT_ATTACHMENT_MULTIPLE_PROMPT_FILES_VISIBLE", selected: compactChatGptTarget(target), cleanup: cleanupRecord, input_discovery: { cleanup: cleanupRecord }, prompt_transport_state: state, duplicate_probe: duplicate };
   }
-  if (duplicateRecord.duplicate === true) {
+  if (duplicateRecord.duplicate === true && duplicateRecord.upload_error !== true) {
     const state = compactTransportState({ ...baseState, status: "FILE_ATTACHMENT_CONFIRMED", attached: true, confirmed: true, retryable: false, nextAction: "submit prompt", cleanup: cleanupRecord });
     return { ok: true, status: "CHATGPT_PROMPT_ATTACHMENT_ALREADY_CONFIRMED", selected: compactChatGptTarget(target), cleanup: cleanupRecord, prompt_transport_state: state, duplicate_probe: duplicate };
   }
@@ -1169,6 +1179,10 @@ export async function attachPromptFile(input: BrowserSessionOptions & { filePath
     const state = compactTransportState({ ...baseState, status: "FILE_ATTACHMENT_BROWSER_PATH_UNAVAILABLE", attached: false, confirmed: false, retryable: false, nextAction: "restore shared artifact visibility for the browser" });
     return { ok: false, status: "CHATGPT_ATTACHMENT_BROWSER_PATH_UNAVAILABLE", prompt_transport_state: state };
   }
+  try {
+    const again=await readFile(absolutePath);
+    if(again.length!==localBytes.length||createHash("sha256").update(again).digest("hex")!==localSha)throw Error("ATTACHMENT_DRIFT");
+  }catch{return {ok:false,status:"FILE_ATTACHMENT_LOCAL_IDENTITY_CHANGED",retryable:false,mutation_attempted:false};}
   const inputSession = await setFileInputFilesInDomSession(target.web_socket_debugger_url, browserPath, timeoutMs, input.requireComposerScopedFileInput === true);
   const inputDiscovery = { probe, cleanup: cleanupRecord, ...asRecord(inputSession.input_discovery) };
   if (inputSession.status === "CHATGPT_ATTACHMENT_DOM_ENABLE_FAILED") {
@@ -1188,12 +1202,12 @@ export async function attachPromptFile(input: BrowserSessionOptions & { filePath
     const state = compactTransportState({ ...baseState, status: "FILE_ATTACHMENT_SET_FILES_FAILED", retryable: true, nextAction: "retry DOM.setFileInputFiles" });
     return { ok: false, status: "CHATGPT_ATTACHMENT_SET_FILES_FAILED", selected: compactChatGptTarget(target), file_path: absolutePath, file_name: fileName, input_discovery: inputDiscovery, set_files: setFiles, prompt_transport_state: state };
   }
-  let confirmation = await waitForAttachmentConfirmation(target.web_socket_debugger_url, fileName, input.fileSha256 ?? null, Math.min(Math.max(timeoutMs, 3000), 15000));
+  let confirmation = await waitForAttachmentConfirmation(target.web_socket_debugger_url, fileName, localSha, Math.min(Math.max(timeoutMs, 3000), 15000));
   const confirmationSamples: Array<Record<string, unknown>> = [confirmation];
   if (confirmation.ok === true) {
     for (let stableSample = 1; stableSample < 3; stableSample++) {
       await delay(750);
-      const repeated = await waitForAttachmentConfirmation(target.web_socket_debugger_url, fileName, input.fileSha256 ?? null, Math.min(Math.max(timeoutMs, 3000), 5000));
+      const repeated = await waitForAttachmentConfirmation(target.web_socket_debugger_url, fileName, localSha, Math.min(Math.max(timeoutMs, 3000), 5000));
       confirmationSamples.push(repeated);
       confirmation = repeated;
       if (repeated.ok !== true) break;
@@ -2299,8 +2313,16 @@ async function cleanupStalePromptAttachments(webSocketUrl: string, fileName: str
 }
 
 function buildStalePromptAttachmentCleanupExpression(fileName: string): string {
-  const safeName = JSON.stringify(fileName);
-  return `(async () => { const currentFileName = ${safeName}; const promptFilePattern = /prompt-[a-f0-9]{64}\\.(?:txt|md|markdown)\\b/gi; const currentPromptFile = String(currentFileName || '').toLowerCase(); const clean = (value) => String(value || '').replace(/\\s+/g, ' ').trim(); const visible = (node) => { if (!node || !(node instanceof Element)) return false; const rect = node.getBoundingClientRect(); const style = getComputedStyle(node); return rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0'; }; const textOf = (node) => clean([node.innerText || node.textContent || '', node.getAttribute && node.getAttribute('aria-label') || '', node.getAttribute && node.getAttribute('title') || ''].join(' ')); const promptNamesFrom = (value) => Array.from(new Set((clean(value).match(promptFilePattern) || []).map((item) => item.toLowerCase()))); const collectPromptNames = () => { const nodes = Array.from(document.querySelectorAll('[data-testid*=attachment], [data-testid*=file], [class*=attachment], [class*=file], [aria-label*=file i], [aria-label*=attachment i], [role=alert], [data-testid*=toast], [class*=toast], [class*=banner]')).filter(visible); const joined = clean(nodes.map(textOf).join(' ')); return Array.from(new Set(promptNamesFrom(joined))); }; const beforeNames = collectPromptNames(); const staleNames = beforeNames.filter((name) => name !== currentPromptFile); const finish = (status, afterNames, clickedCount) => ({ status, before_prompt_file_count: staleNames.length, after_prompt_file_count: afterNames.filter((name) => name !== currentPromptFile).length, removed_prompt_file_count: Math.max(0, staleNames.length - afterNames.filter((name) => name !== currentPromptFile).length), cleanup_clicked_count: clickedCount, stale_prompt_file_names: staleNames.slice(0, 10), current_file_name: currentFileName, retryable: status !== 'FILE_ATTACHMENT_STALE_PROMPT_FILES_CLEANUP_DONE' && status !== 'FILE_ATTACHMENT_STALE_PROMPT_FILES_CLEANUP_NOT_NEEDED', next_action: status === 'FILE_ATTACHMENT_STALE_PROMPT_FILES_CLEANUP_NOT_NEEDED' || status === 'FILE_ATTACHMENT_STALE_PROMPT_FILES_CLEANUP_DONE' ? 'continue attach' : 'open a fresh ChatGPT root or manually remove stale prompt attachment chips' }); if (staleNames.length === 0) return finish('FILE_ATTACHMENT_STALE_PROMPT_FILES_CLEANUP_NOT_NEEDED', beforeNames, 0); const hasStaleName = (node) => { const text = textOf(node).toLowerCase(); return staleNames.some((name) => text.includes(name)); }; const isRemoveControl = (node) => { const text = textOf(node).toLowerCase(); return text.includes('remove file') || text.includes('remove attachment') || text === 'remove' || text === 'close' || text === 'delete' || text === 'x'; }; const candidateChips = Array.from(document.querySelectorAll('[data-testid*=attachment], [data-testid*=file], [class*=attachment], [class*=file], [aria-label*=file i], [aria-label*=attachment i], [role=alert], [data-testid*=toast], [class*=toast], [class*=banner], li, div')).filter((node) => visible(node) && hasStaleName(node)); const controls = []; const addControl = (control) => { if (!control || !(control instanceof Element) || !visible(control)) return; if (!controls.includes(control)) controls.push(control); }; for (const chip of candidateChips) { const directControls = Array.from(chip.querySelectorAll('button, [role=\"button\"], [aria-label*=Remove i], [aria-label*=\"Remove file\" i], [title*=Remove i]')).filter(visible); const removeControls = directControls.filter(isRemoveControl); for (const control of removeControls.length > 0 ? removeControls : directControls) addControl(control); let ancestor = chip.parentElement; for (let depth = 0; ancestor && depth < 4; depth += 1, ancestor = ancestor.parentElement) { if (!hasStaleName(ancestor)) continue; for (const control of Array.from(ancestor.querySelectorAll('button, [role=\"button\"], [aria-label*=Remove i], [title*=Remove i]')).filter((node) => visible(node) && isRemoveControl(node))) addControl(control); } } const globalRemoveControls = Array.from(document.querySelectorAll('button, [role=\"button\"], [aria-label*=Remove i], [title*=Remove i]')).filter((node) => visible(node) && isRemoveControl(node)); for (const control of globalRemoveControls) { if (hasStaleName(control)) addControl(control); const owner = control.closest('[data-testid*=attachment], [data-testid*=file], [class*=attachment], [class*=file], li, div'); if (owner && hasStaleName(owner)) addControl(control); } let clickedCount = 0; for (const control of controls.slice(0, staleNames.length + 4)) { try { control.click(); clickedCount += 1; } catch (_) {} } await new Promise((resolve) => setTimeout(resolve, clickedCount > 0 ? 500 : 150)); const afterNames = collectPromptNames(); const remaining = afterNames.filter((name) => name !== currentPromptFile).length; if (remaining === 0) return finish('FILE_ATTACHMENT_STALE_PROMPT_FILES_CLEANUP_DONE', afterNames, clickedCount); return finish(clickedCount > 0 ? 'FILE_ATTACHMENT_STALE_PROMPT_FILES_CLEANUP_PARTIAL' : 'FILE_ATTACHMENT_STALE_PROMPT_FILES_CLEANUP_FAILED', afterNames, clickedCount); })()`;
+  // Stale chips are foreign composer state, never an implicit permission to click remove.
+  return "(()=>{const observation="+buildScopedAttachmentObservationExpression(fileName)+";"+String.raw`
+    const stale=observation.prompt_file_names.filter(name=>name!==observation.file_name.toLowerCase());
+    const ok=observation.scope_verified&&stale.length===0;
+    return {status:ok?'FILE_ATTACHMENT_STALE_PROMPT_FILES_CLEANUP_NOT_NEEDED':'FILE_ATTACHMENT_STALE_PROMPT_FILES_CLEANUP_FAILED',
+      before_prompt_file_count:stale.length,after_prompt_file_count:stale.length,removed_prompt_file_count:0,cleanup_clicked_count:0,
+      stale_prompt_file_names:stale,current_file_name:observation.file_name,retryable:false,
+      next_action:ok?'continue attach':'inspect exact composer attachment state; no automatic removal'};
+  })()
+`;
 }
 
 async function waitForAttachmentConfirmation(webSocketUrl: string, fileName: string, sha256: string | null, timeoutMs: number): Promise<Record<string, unknown>> {
@@ -2315,16 +2337,29 @@ async function waitForAttachmentConfirmation(webSocketUrl: string, fileName: str
   return last ?? { ok: false, status: "CHATGPT_ATTACHMENT_CONFIRMATION_TIMEOUT", file_name: fileName };
 }
 
-function buildAttachmentComposerStateExpression(fileName: string, sha256: string | null): string {
-  const safeName = JSON.stringify(fileName);
-  const safeSha = JSON.stringify(sha256 ?? "");
-  return `(() => { const fileName = ${safeName}; const sha256 = ${safeSha}; const clean = (value) => String(value || '').replace(/\\s+/g, ' ').trim(); const bodyText = clean(document.body?.innerText || document.documentElement?.innerText || ''); const lower = bodyText.toLowerCase(); const uploadErrorPatterns = ['upload failed', 'error uploading', 'could not upload', "couldn't upload", 'unsupported file', 'file is too large', 'failed to upload', 'something went wrong uploading']; const uploadErrorMatches = uploadErrorPatterns.filter((pattern) => lower.includes(pattern)); const nodes = Array.from(document.querySelectorAll('[data-testid*=attachment], [data-testid*=file], [class*=attachment], [class*=file], [aria-label*=file i], [aria-label*=attachment i], [role=alert], [data-testid*=toast], [class*=toast], [class*=banner]')).map((node) => clean(node.innerText || node.textContent || node.getAttribute('aria-label') || '')).filter(Boolean).slice(0, 80); const joined = clean(nodes.join(' ')); const promptFilePattern = /prompt-[a-f0-9]{64}\\.(?:txt|md|markdown)\\b/gi; const promptFileNames = Array.from(new Set((joined.match(promptFilePattern) || []).map((value) => value.toLowerCase()))); const currentPromptFile = String(fileName || '').toLowerCase(); const multiplePromptFilesVisible = promptFileNames.length > 1 || (promptFileNames.length === 1 && promptFileNames[0] !== currentPromptFile); const duplicate = bodyText.includes(fileName) || nodes.some((value) => value.includes(fileName)) || (sha256 && (bodyText.includes(sha256) || joined.includes(sha256) || bodyText.includes(sha256.slice(0, 16)) || joined.includes(sha256.slice(0, 16)))); return { ok: true, status: multiplePromptFilesVisible ? 'FILE_ATTACHMENT_MULTIPLE_PROMPT_FILES_VISIBLE' : (duplicate ? 'CHATGPT_ATTACHMENT_DUPLICATE_FOUND' : (uploadErrorMatches.length > 0 ? 'CHATGPT_ATTACHMENT_UPLOAD_ERROR_VISIBLE' : 'CHATGPT_ATTACHMENT_COMPOSER_STATE_READY')), duplicate, upload_error: uploadErrorMatches.length > 0, upload_error_matches: uploadErrorMatches, multiple_prompt_files_visible: multiplePromptFilesVisible, prompt_file_names: promptFileNames, prompt_file_count: promptFileNames.length, file_name: fileName, sha256: sha256 || null, chip_text: nodes, href: location.href, title: document.title, readyState: document.readyState }; })()`;
+/** The current composer owns attachment receipts; prior conversation/sidebar text
+ * and a hash fragment are never proof of an attached file. */
+function buildScopedAttachmentObservationExpression(fileName:string):string {
+  return "(()=>{const fileName="+JSON.stringify(fileName)+";"+String.raw`
+    const visible=node=>{if(!node)return false;for(let n=node;n;n=n.parentElement){const s=getComputedStyle(n);if(n.hidden||n.getAttribute('aria-hidden')==='true'||s.display==='none'||s.visibility==='hidden'||s.visibility==='collapse'||Number(s.opacity)===0)return false;}const r=node.getBoundingClientRect();return r.width>0&&r.height>0;};
+    const editors=Array.from(document.querySelectorAll('#prompt-textarea,[data-testid="prompt-textarea"]')).filter(n=>visible(n)&&(n instanceof HTMLTextAreaElement||n.getAttribute('contenteditable')==='true'));
+    const composer=editors.length===1?editors[0]:null;
+    const scope=composer&&(composer.closest('form')||composer.closest('[data-testid*="composer" i],[class*="composer" i]'));
+    const clean=v=>String(v||'').replace(/\s+/g,' ').trim();
+    const chips=scope?Array.from(scope.querySelectorAll('[data-testid*="attachment" i],[data-testid*="file" i],[class*="attachment" i],[class*="file" i],[aria-label*="file" i],[aria-label*="attachment" i]')).filter(n=>visible(n)&&!n.matches('button,input,[role="button"]')&&!n.closest('[data-message-author-role]')).flatMap(n=>{const clone=n.cloneNode(true);for(const button of clone.querySelectorAll('button,[role="button"],input,[aria-hidden="true"],[hidden]'))button.remove();return [clean(clone.textContent),clean(n.getAttribute('aria-label')),clean(n.getAttribute('title'))]}).filter(Boolean):[];
+    const names=Array.from(new Set(chips.flatMap(value=>value.match(/prompt-[a-f0-9]{64}\.(?:txt|md|markdown)\b/gi)||[]).map(x=>x.toLowerCase())));
+    const found=!!scope&&(chips.includes(fileName)||names.includes(fileName.toLowerCase()));
+    const errors=scope?Array.from(scope.querySelectorAll('[role="alert"],[data-testid*="error" i],[data-testid*="upload" i]')).filter(visible).map(n=>clean(n.innerText||n.textContent).toLowerCase()):[];
+    const uploadError=errors.some(text=>/upload failed|error uploading|could not upload|unsupported file|file is too large|failed to upload/.test(text));
+    return {scope_verified:!!scope,duplicate:found,upload_error:uploadError,multiple_prompt_files_visible:names.length>1||(names.length===1&&names[0]!==fileName.toLowerCase()),prompt_file_names:names,prompt_file_count:names.length,file_name:fileName,chip_text:chips.slice(0,40),href:location.href,title:document.title,readyState:document.readyState};
+  })()
+`;
 }
-
-function buildAttachmentConfirmationExpression(fileName: string, sha256: string | null): string {
-  const safeName = JSON.stringify(fileName);
-  const safeSha = JSON.stringify(sha256 ?? "");
-  return `(() => { const fileName = ${safeName}; const sha256 = ${safeSha}; const clean = (value) => String(value || '').replace(/\\s+/g, ' ').trim(); const text = clean(document.body?.innerText || document.documentElement?.innerText || ''); const lower = text.toLowerCase(); const uploadErrorPatterns = ['upload failed', 'error uploading', 'could not upload', "couldn't upload", 'unsupported file', 'file is too large', 'failed to upload', 'something went wrong uploading']; const uploadErrorMatches = uploadErrorPatterns.filter((pattern) => lower.includes(pattern)); const chips = Array.from(document.querySelectorAll('[data-testid*=attachment], [data-testid*=file], [class*=attachment], [class*=file], [aria-label*=file i], [aria-label*=attachment i], [role=alert], [data-testid*=toast], [class*=toast], [class*=banner]')).map((node) => clean(node.innerText || node.textContent || node.getAttribute('aria-label') || '')).filter(Boolean).slice(0, 80); const joined = clean(chips.join(' ')); const promptFilePattern = /prompt-[a-f0-9]{64}\\.(?:txt|md|markdown)\\b/gi; const promptFileNames = Array.from(new Set((joined.match(promptFilePattern) || []).map((value) => value.toLowerCase()))); const currentPromptFile = String(fileName || '').toLowerCase(); const multiplePromptFilesVisible = promptFileNames.length > 1 || (promptFileNames.length === 1 && promptFileNames[0] !== currentPromptFile); const found = text.includes(fileName) || chips.some((value) => value.includes(fileName)) || (sha256 && (text.includes(sha256) || joined.includes(sha256) || text.includes(sha256.slice(0, 16)) || joined.includes(sha256.slice(0, 16)))); const ok = found && !multiplePromptFilesVisible; return { ok, status: multiplePromptFilesVisible ? 'FILE_ATTACHMENT_MULTIPLE_PROMPT_FILES_VISIBLE' : (found ? 'CHATGPT_ATTACHMENT_CONFIRMED' : (uploadErrorMatches.length > 0 ? 'CHATGPT_ATTACHMENT_UPLOAD_ERROR_VISIBLE' : 'CHATGPT_ATTACHMENT_PENDING')), upload_error: uploadErrorMatches.length > 0, upload_error_matches: uploadErrorMatches, file_name: fileName, sha256: sha256 || null, chip_text: chips, prompt_file_names: promptFileNames, prompt_file_count: promptFileNames.length, multiple_prompt_files_visible: multiplePromptFilesVisible, body_contains_file_name: text.includes(fileName), href: location.href, title: document.title, readyState: document.readyState }; })()`;
+function buildAttachmentComposerStateExpression(fileName:string,sha256:string|null):string {
+  return "(()=>{const v="+buildScopedAttachmentObservationExpression(fileName)+";return {...v,sha256:"+JSON.stringify(sha256)+",ok:v.scope_verified,status:v.duplicate?'CHATGPT_ATTACHMENT_DUPLICATE_FOUND':'CHATGPT_ATTACHMENT_COMPOSER_STATE_READY'};})()";
+}
+function buildAttachmentConfirmationExpression(fileName:string,sha256:string|null):string {
+  return "(()=>{const v="+buildScopedAttachmentObservationExpression(fileName)+";const ok=v.scope_verified&&v.duplicate&&!v.upload_error&&!v.multiple_prompt_files_visible;return {...v,sha256:"+JSON.stringify(sha256)+",ok,status:ok?'CHATGPT_ATTACHMENT_CONFIRMED':v.upload_error?'CHATGPT_ATTACHMENT_UPLOAD_ERROR_VISIBLE':'CHATGPT_ATTACHMENT_PENDING'};})()";
 }
 
 function buildResetPersistedComposerDraftExpression(): string {

@@ -1,0 +1,57 @@
+import assert from "node:assert/strict";
+import {spawn} from "node:child_process";
+import {createHash} from "node:crypto";
+import {mkdtemp,readFile,writeFile,mkdir,rm} from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import {chromium} from "playwright";
+import {attachPromptFile,draftInput} from "../dist/service/browser-session-executor.js";
+import {submitBrowserSession} from "../dist/tool/chatgpt-chat-open.js";
+import {hashChatGptArtifactText} from "../dist/Consumer/ChatGpt/ArtifactGuard/ChatGptArtifactGuard.js";
+const sharedRoot=process.env.CONSOLE_ATTACHMENT_FIXTURE_SHARED_ROOT;
+assert(sharedRoot&&path.isAbsolute(sharedRoot),"Provide an admitted shared filesystem root");
+const tmp=await mkdtemp(path.join(os.tmpdir(),"root-attachment-fixture-")),shared=await mkdtemp(path.join(sharedRoot,".mcpex-attachment-fixture-")),profile=path.join(tmp,"edge");
+await mkdir(profile,{mode:0o700});
+const edge=spawn("/usr/bin/microsoft-edge",["--headless=new","--no-sandbox","--disable-background-networking","--disable-component-update","--no-first-run","--remote-debugging-address=127.0.0.1","--remote-debugging-port=0","--user-data-dir="+profile,"about:blank"],{stdio:"ignore"});
+let browser;
+try{
+ let port;for(let i=0;i<100;i++){try{port=Number((await readFile(path.join(profile,"DevToolsActivePort"),"utf8")).split("\n")[0]);break}catch{await new Promise(r=>setTimeout(r,100))}}
+ assert.ok(port>1024);browser=await chromium.connectOverCDP("http://127.0.0.1:"+port);
+ const context=browser.contexts()[0],page=context.pages()[0];
+ const content="Synthetic attachment — проверка байтов\n";
+ const hash=createHash("sha256").update(content,"utf8").digest("hex");
+ const name="prompt-"+hash+".md",file=path.join(shared,name);await writeFile(file,content,"utf8");
+ await context.route("**/*",r=>r.fulfill({contentType:"text/html",body:'<main><form><textarea id="prompt-textarea" rows="4"></textarea><input type="file" accept="text/plain,.md" id="file"><button data-testid="send-button" type="submit">Send</button></form></main>'}));
+ await page.goto("https://chatgpt.com/");await page.bringToFront();
+ await page.evaluate(()=>{window.attaches=0;window.sent=0;const form=document.querySelector("form"),input=document.querySelector("#file"),composer=document.querySelector("textarea");input.onchange=()=>{window.attaches++;const c=document.createElement("div");c.dataset.testid="attachment-chip";c.textContent=input.files[0].name;form.append(c)};form.onsubmit=e=>{e.preventDefault();window.sent++;const node=document.createElement("div");node.setAttribute("data-message-author-role","user");node.textContent=composer.value;document.querySelector("main").insertBefore(node,form);composer.value="";history.pushState({},"","/c/11111111-1111-1111-1111-111111111111")};});
+ const t=(await(await fetch("http://127.0.0.1:"+port+"/json/list")).json()).find(x=>x.url==="https://chatgpt.com/");assert.ok(t);
+ const opts={ports:[port],targetId:t.id,timeoutMs:5000,filePath:file,fileSha256:hash,fileSizeBytes:Buffer.byteLength(content),requireComposerScopedFileInput:true};
+ const wrong=await attachPromptFile({...opts,fileSha256:"0".repeat(64)});assert.equal(wrong.status,"FILE_ATTACHMENT_LOCAL_IDENTITY_MISMATCH");assert.equal(await page.evaluate(()=>window.attaches),0);
+ const attachment=await attachPromptFile(opts);
+ console.log(JSON.stringify({attach:attachment.status,ok:attachment.ok,transport:attachment.prompt_transport_state?.status,stable:attachment.confirmation?.stable_samples,discovery:attachment.input_discovery?.metadata_probe?.selection_source}));
+ assert.equal(attachment.ok,true);
+ const observed=await page.evaluate(async()=>{const file=document.querySelector("#file").files[0];const bytes=await file.arrayBuffer();return {name:file.name,size:file.size,hash:Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),x=>x.toString(16).padStart(2,"0")).join("")}});
+ assert.deepEqual(observed,{name,size:Buffer.byteLength(content),hash});
+ assert.equal((await attachPromptFile(opts)).status,"CHATGPT_PROMPT_ATTACHMENT_ALREADY_CONFIRMED");
+ assert.equal(await page.evaluate(()=>window.attaches),1);
+ const prompt="Read synthetic attachment.";
+ const drafted=await draftInput({ports:[port],targetId:t.id,prompt,allowOverwrite:false,timeoutMs:5000});
+ assert.equal(drafted.ok,true,JSON.stringify(drafted));
+ const sent=await submitBrowserSession({ports:[port],expectedTargetId:t.id,expectedDraftHash:hashChatGptArtifactText(prompt),expectedDraftLength:prompt.length,confirmSubmit:true,timeoutMs:5000});
+ console.log(JSON.stringify({submit:sent.status,ok:sent.ok,chat:sent.post_submit?.chat_id,submitted:sent.submitted}));
+ assert.equal(sent.submitted,true,JSON.stringify(sent));assert.equal(sent.post_submit.chat_id,"11111111-1111-1111-1111-111111111111");assert.equal(await page.evaluate(()=>window.sent),1);
+ assert.equal((await(await fetch("http://127.0.0.1:"+port+"/json/list")).json()).find(x=>x.id===t.id).url,"https://chatgpt.com/c/11111111-1111-1111-1111-111111111111");
+ console.log("REAL_EDGE_FILE_SELECTION_AND_SYNTHETIC_ROOT_CHAT_TRANSITION_PASS");
+ await page.goto("https://chatgpt.com/c/22222222-2222-2222-2222-222222222222");
+ await page.evaluate(name=>{const n=document.createElement("div");n.setAttribute("data-message-author-role","user");n.textContent="Earlier text mentions "+name;document.querySelector("main").prepend(n)},name);
+ await page.evaluate(()=>{window.attaches=0;const form=document.querySelector("form"),input=document.querySelector("#file");input.onchange=()=>{window.attaches++;const c=document.createElement("div");c.dataset.testid="attachment-chip";c.textContent=input.files[0].name;form.append(c)}});
+ const fresh=await attachPromptFile(opts);
+ assert.equal(fresh.status,"CHATGPT_PROMPT_ATTACHMENT_READY",JSON.stringify(fresh));assert.equal(await page.evaluate(()=>window.attaches),1);
+ assert.equal(await page.evaluate(()=>document.querySelector("#file").files.length),1);
+ console.log("ATTACHMENT_PRIOR_MESSAGE_FALSE_POSITIVE_FIXED");
+ // A stale current composer attachment is blocked without a removal click.
+ await page.evaluate(()=>{const c=document.createElement("div");c.dataset.testid="attachment-chip";c.textContent="prompt-"+"a".repeat(64)+".md";const b=document.createElement("button");b.type="button";b.textContent="Remove file";b.onclick=()=>{window.removals=(window.removals||0)+1};c.append(b);document.querySelector("form").append(c)});
+ const stale=await attachPromptFile(opts);
+ assert.equal(stale.ok,false);assert.equal(await page.evaluate(()=>window.removals||0),0);
+ console.log("ATTACHMENT_STALE_COMPOSER_NO_REMOVAL_PASS");
+}finally{await browser?.close().catch(()=>{});edge.kill("SIGTERM");await new Promise(r=>setTimeout(r,500));await rm(tmp,{recursive:true,force:true});await rm(shared,{recursive:true,force:true})}
