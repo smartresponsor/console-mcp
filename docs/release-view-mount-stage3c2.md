@@ -37,3 +37,8 @@ automatic root-side mount installation is supplied at this stage.
 - Require real isolated mount tests and rollback proof before activating any
   deployment-generation changes.
 - Preserve physical sealed bytes, registry, systemd service, and rollback.
+
+
+M9 source location: the canonical plan and tests now reside in
+`mcp/deployment/release/`; the mount unit remains in
+`mcp/infrastructure/service/`. See [canonical qualification](m3-release-authority-disposition.md#m9-canonical-release-storage--view-qualification).

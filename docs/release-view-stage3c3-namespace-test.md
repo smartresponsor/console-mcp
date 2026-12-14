@@ -47,3 +47,8 @@ acceptable replacement. No unshare/sysctl policy change, mounting of real
 ## 2026-11-28 reconciliation
 
 The scratch namespace probe again returned Operation not permitted under the MCP account. Current cause has not been independently attributed to AppArmor in this run. Historical 2026-11-02 diagnostics above remain historical. Kernel isolation is not admitted. The test now requires a distinct mount namespace, EROFS on write, rename denial and successful scratch unmount. No storage migration or production authority change was performed.
+
+
+M9 source location: the canonical plan and tests now reside in
+`mcp/deployment/release/`; the mount unit remains in
+`mcp/infrastructure/service/`. See [canonical qualification](m3-release-authority-disposition.md#m9-canonical-release-storage--view-qualification).

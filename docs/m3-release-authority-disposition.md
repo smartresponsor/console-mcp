@@ -243,3 +243,31 @@ Console fixture and console_release_observer_regression allowed-check
 entry; no other check changes. The observer implementation and service
 copies remain pending migration of actual installation and assembly
 consumers. No installed service, historical evidence, or runtime changed.
+
+
+### M9: canonical Release Storage / View qualification
+
+The five storage/view regression scripts, the read-only mount plan, and
+the scratch namespace test are owned by Deployment/release. Remove the
+seven duplicate Console Python sources and eight obsolete Stage 2/3C
+PowerShell entrypoints (no tracked callers in the audited MCP repositories).
+Run the existing canonical tools directly, from the adjacent Deployment
+checkout, with its canonical Infrastructure checkout available:
+
+    python3 -I -B regression.py
+    python3 -I -B release/release-store-regression.py
+    python3 -I -B release/release-store-selector-regression.py
+    python3 -I -B release/release-view-regression.py
+    python3 -I -B release/release-view-mount-regression.py
+    python3 -I -B release/release-view-namespace-regression.py
+
+The read-only audit, admission and plan commands remain in Deployment/release
+(release-store-audit.py, release-view-admission.py, release-view-mount-plan.py).
+The mount plan reads the canonical Infrastructure service unit, not a
+duplicate in Deployment or Console. The actual release-view-namespace-test.py
+is a separate isolated scratch-host acceptance, not part of offline regressions;
+blocked namespace creation remains a failed gate, never a success.
+No native mount, storage migration, service enablement, or runtime cutover
+is authorized. Retain the operational storage/view implementation copies
+until their installation and sealed assembly consumers are migrated.
+Historical Console entrypoints remain at c059c26b.
