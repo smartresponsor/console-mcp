@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Installed root-only managed validate and explicit legacy retirement; never execute from checkout."""
+"""Installed root-only historical inspection and explicit legacy retirement; never execute from checkout."""
 import argparse
 import errno
 import fcntl
@@ -452,39 +452,6 @@ def expired_prepared_witness(cas,broker,fd,expected,owner,transaction,held,opera
                 continuousAuthorizationVerified=False)
 
 
-def recovery_approval(cas,fd,expected,owner,transaction,witness_pin,approval_pin):
-    name='prepared-recovery-approval-'+transaction+'.json'
-    raw=pinned_private(cas,fd,name,approval_pin)
-    value=cas._decode(raw)
-    if (type(value) is not dict or set(value)!={'schemaVersion','kind','policyGeneration','owner','transactionId','sha','witnessSha256','leaseSeconds','expiresAt'}
-            or type(value['schemaVersion']) is not int or value['schemaVersion']!=1 or value['kind']!='expired-prepared-validate-approval'
-            or value['policyGeneration']!=expected or value['owner']!=owner or value['transactionId']!=transaction
-            or value['witnessSha256']!=witness_pin or not re.fullmatch('[a-f0-9]{40}',str(value['sha']))
-            or type(value['leaseSeconds']) is not int or not 1<=value['leaseSeconds']<=3600
-            or type(value['expiresAt']) not in (int,float) or not math.isfinite(value['expiresAt'])
-            or not time.time()<value['expiresAt']<=time.time()+900):
-        raise RuntimeError('OWNER_EXPIRED_PREPARED_APPROVAL_INVALID')
-    return raw,value
-
-
-def archive_prepared_recovery(cas,fd,record,policy_raw,approval_raw):
-    raw=json.dumps(record,sort_keys=True,separators=(',',':'),allow_nan=False).encode()
-    digest=lambda x:hashlib.sha256(x).hexdigest()
-    members={
-        'owner-prepared-recovery-policy-'+digest(policy_raw)+'.json':policy_raw,
-        'owner-prepared-recovery-approval-'+digest(approval_raw)+'.json':approval_raw,
-        'owner-prepared-recovery-witness-'+digest(raw)+'.json':raw}
-    for name,data in members.items():
-        try:existing=cas._read_regular_at(fd,name,0)
-        except FileNotFoundError:
-            cas._write_atomic_at(fd,name,data);existing=cas._read_regular_at(fd,name,0)
-        if existing!=data:raise RuntimeError('OWNER_EXPIRED_PREPARED_ARCHIVE_CONFLICT')
-    os.fsync(fd)
-    if any(cas._read_regular_at(fd,name,0)!=data for name,data in members.items()):
-        raise RuntimeError('OWNER_EXPIRED_PREPARED_ARCHIVE_DRIFT')
-    return sorted(members)
-
-
 def inspect_validate(cas,broker,expected,owner,transaction):
     return inspect_witness(cas,broker.owner_validate_witness,expected,owner,transaction)
 
@@ -493,7 +460,7 @@ def main():
     if os.geteuid()!=0 or Path(__file__).resolve(strict=True)!=BASE/'release-owner-provision.py':
         raise RuntimeError('OWNER_PROVISION_INSTALLED_ROOT_REQUIRED')
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action',choices=('inspect-validate','apply-validate','inspect-recover-validate','apply-recover-validate','inspect-legacy-release','apply-legacy-release','inspect-terminal-release','apply-terminal-release','inspect-abandon-prepare','apply-abandon-prepare'))
+    parser.add_argument('action',choices=('inspect-validate','inspect-recover-validate','inspect-legacy-release','apply-legacy-release','inspect-terminal-release','apply-terminal-release','inspect-abandon-prepare','apply-abandon-prepare'))
     parser.add_argument('--generation',required=True)
     parser.add_argument('--owner',required=True)
     parser.add_argument('--transaction')
@@ -503,11 +470,7 @@ def main():
     parser.add_argument('--witness-sha256')
     parser.add_argument('--observer-sha256')
     parser.add_argument('--history-sha256',help='Exact installed private legacy history approval document')
-    parser.add_argument('--recovery-approval-sha256')
     args=parser.parse_args()
-    if ((args.action=='apply-recover-validate')!=(args.recovery_approval_sha256 is not None)
-            or (args.recovery_approval_sha256 is not None and not re.fullmatch('[a-f0-9]{64}',args.recovery_approval_sha256))):
-        raise ValueError('OWNER_EXPIRED_PREPARED_APPROVAL_SCOPE')
     legacy=args.action.endswith('legacy-release')
     terminal=args.action.endswith('terminal-release')
     abandon=args.action.endswith('abandon-prepare')
@@ -641,41 +604,16 @@ def main():
                 receipt=cas._release_owner_with_witness(BASE/'broker-policy.json',BASE/'broker.lock',BASE/'lock',
                     args.generation,args.owner,args.witness_sha256,witnessed_archive,trusted_uid=0,legacy_transaction_id=args.transaction)
                 result=dict(receipt=receipt,retirementArchive=archived,mutationPerformed=True,activationAuthorized=False)
-        elif args.action in ('inspect-recover-validate','apply-recover-validate'):
+        elif args.action=='inspect-recover-validate':
             operators={'release-broker.py':args.broker_sha256,'release-policy-cas.py':args.cas_sha256,
                        'release-owner-provision.py':hashlib.sha256(Path(__file__).read_bytes()).hexdigest()}
             def observed(generation,owner,transaction,held):
                 return expired_prepared_witness(cas,broker,fd,generation,owner,transaction,held,operators)
-            if args.action=='inspect-recover-validate':
-                result=inspect_witness(cas,observed,args.generation,args.owner,args.transaction,terminal=True)
-            else:
-                def approval():
-                    return recovery_approval(cas,fd,args.generation,args.owner,args.transaction,args.witness_sha256,args.recovery_approval_sha256)
-                approval_raw,approved=approval();archived=[]
-                def attest(generation,owner,transaction,held):
-                    w=observed(generation,owner,transaction,held)
-                    if (pin(w)!=args.witness_sha256 or w['sha']!=approved['sha'] or approval()!=(approval_raw,approved)):
-                        raise RuntimeError('OWNER_EXPIRED_PREPARED_APPROVAL_DRIFT')
-                    old=cas._read_regular_at(fd,'broker-policy.json',0)
-                    if hashlib.sha256(old).hexdigest()!=generation:raise RuntimeError('OWNER_EXPIRED_PREPARED_POLICY_DRIFT')
-                    record=dict(schemaVersion=1,kind='expired-prepared-validate-recovery',witness=w,
-                                approvalSha256=args.recovery_approval_sha256,approvalExpiresAt=approved['expiresAt'],
-                                leaseSeconds=approved['leaseSeconds'],activationAuthorized=False,continuousAuthorizationVerified=False)
-                    archived[:]=archive_prepared_recovery(cas,fd,record,old,approval_raw)
-                    if approval()!=(approval_raw,approved) or observed(generation,owner,transaction,held)!=w:
-                        raise RuntimeError('OWNER_EXPIRED_PREPARED_ARCHIVE_WITNESS_DRIFT')
-                    return record
-                receipt=cas._recover_owner_validate(BASE/'broker-policy.json',BASE/'broker.lock',BASE/'lock',
-                    args.generation,args.owner,args.transaction,args.witness_sha256,args.recovery_approval_sha256,
-                    approved['expiresAt'],approved['leaseSeconds'],attest,trusted_uid=0)
-                result=dict(receipt=receipt,recoveryArchive=archived,mutationPerformed=True,activationAuthorized=False,
-                            prepareRepeated=False,validateDispatched=False,continuousAuthorizationVerified=False)
+            result=inspect_witness(cas,observed,args.generation,args.owner,args.transaction,terminal=True)
         elif args.action=='inspect-validate':
             result=inspect_validate(cas,broker,args.generation,args.owner,args.transaction)
         else:
-            receipt=cas._advance_owner_validate(BASE/'broker-policy.json',BASE/'broker.lock',BASE/'lock',
-                args.generation,args.owner,args.transaction,args.witness_sha256,broker.owner_validate_witness,trusted_uid=0)
-            result=dict(receipt=receipt,mutationPerformed=True,activationAuthorized=False)
+            raise RuntimeError('OWNER_PROVISION_ACTION_INVALID')
         print(json.dumps(result,sort_keys=True,allow_nan=False))
     finally:os.close(fd)
 

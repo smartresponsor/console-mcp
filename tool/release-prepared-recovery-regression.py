@@ -35,96 +35,26 @@ def policy(expiry=EXPIRED):
                     previousGeneration='d'*64,transitionId='e'*32,attestationSha256='f'*64))
 
 class RecoveryCas(unittest.TestCase):
-    def setUp(self):
-        self.temp=tempfile.TemporaryDirectory(prefix='cmcp-expired-prepared-test-',dir='/tmp')
-        self.addCleanup(self.temp.cleanup)
-        self.base=Path(self.temp.name)
-        self.path=self.base/'broker-policy.json';self.bl=self.base/'broker.lock';self.dl=self.base/'lock'
-        for p in (self.bl,self.dl):p.touch(mode=0o600)
-        self.old=policy();self.write_policy()
-        self.receipt=self.base/'transaction-fixture.json'
-        self.receipt.write_bytes(b'{"state":"prepared"}')
-        self.before=self.receipt.read_bytes()
-        self.approval_expiry=NOW+600
-        self.witness=dict(schemaVersion=1,kind='expired-prepared-validate-witness',owner=OWNER,
-                          policyGeneration=self.gen,transactionId=TX,sha=SHA,phase='prepared',expiredAt=EXPIRED)
-        self.record=dict(schemaVersion=1,kind='expired-prepared-validate-recovery',witness=self.witness,
-                         approvalSha256=APP,approvalExpiresAt=self.approval_expiry,leaseSeconds=3600,
-                         activationAuthorized=False,continuousAuthorizationVerified=False)
-    def write_policy(self):
-        self.path.write_bytes(raw(self.old));self.path.chmod(0o600);self.gen=cas.generation(self.path.read_bytes())
-    def recover(self,**kw):
-        a=dict(path=self.path,broker_lock=self.bl,controller_lock=self.dl,expected_generation=self.gen,
-               owner=OWNER,transaction_id=TX,expected_witness_sha256=pin(self.witness),
-               approval_sha256=APP,approval_expires_at=self.approval_expiry,lease_seconds=3600,
-               witness=lambda *_:copy.deepcopy(self.record),trusted_uid=os.getuid(),now=NOW)
-        a.update(kw)
-        return cas._recover_owner_validate(**a)
-    def denied(self,regex,**kw):
-        before=self.path.read_bytes()
-        with self.assertRaisesRegex((RuntimeError,ValueError),regex):self.recover(**kw)
-        self.assertEqual(self.path.read_bytes(),before)
-        self.assertEqual(self.receipt.read_bytes(),self.before)
-    def test_success_exact_validate_only(self):
-        r=self.recover()
-        cfg=cas._decode(self.path.read_bytes())
-        self.assertEqual(cfg['enabledOperations'],['validate'])
-        self.assertEqual(cfg['authorizedTransactionId'],TX)
-        self.assertEqual(cfg['authorizedSha'],SHA)
-        self.assertEqual(cfg['authorizationLease'],dict(owner=OWNER,expiresAt=NOW+3600))
-        self.assertEqual(cfg['ownerLifecycle']['action'],'advance_validate')
-        self.assertEqual(cfg['ownerLifecycle']['previousGeneration'],self.gen)
-        self.assertEqual(cfg['ownerLifecycle']['attestationSha256'],pin(self.record))
-        self.assertTrue(r['recoveredExpiredLease'])
-        self.assertFalse(r['continuousAuthorizationVerified'])
-        self.assertEqual(self.receipt.read_bytes(),self.before)
-        self.denied('GENERATION_CONFLICT')
-    def test_ordinary_advance_denied(self):
-        before=self.path.read_bytes()
-        with self.assertRaisesRegex(RuntimeError,'LEASE_EXPIRED'):
-            cas._advance_owner_validate(self.path,self.bl,self.dl,self.gen,OWNER,TX,pin(self.witness),
-                   lambda *_:self.witness,trusted_uid=os.getuid(),now=NOW)
-        self.assertEqual(before,self.path.read_bytes())
-    def test_ordinary_renew_denied(self):
-        with self.assertRaisesRegex(RuntimeError,'OWNER_RENEWAL_RETIRED'):
-            cas._check_owner_transition(self.old,self.old,OWNER,'renew',NOW)
-    def test_live_lease_not_recoverable(self):
-        self.old=policy(NOW+1);self.write_policy();self.denied('EXPIRED_PREPARED_SCOPE')
-    def test_expired_approval(self):
-        self.approval_expiry=NOW;self.record['approvalExpiresAt']=NOW
-        self.denied('RECOVERY_APPROVAL_EXPIRED')
-    def test_wrong_witness_pin(self):self.denied('WITNESS_DRIFT',expected_witness_sha256='0'*64)
-    def test_wrong_approval_pin(self):self.denied('WITNESS_DRIFT',approval_sha256='0'*64)
-    def test_wrong_tx(self):self.denied('WITNESS_DRIFT',transaction_id='0'*32)
-    def test_wrong_owner(self):self.denied('OWNER_MISMATCH',owner='other')
-    def test_wrong_scope(self):
-        self.old['enabledOperations']=['validate'];self.write_policy();self.denied('OWNER_SCOPE_CHANGED')
-    def test_wrong_generation(self):self.denied('GENERATION_CONFLICT',expected_generation='0'*64)
-    def test_bad_phase(self):
-        self.witness['phase']='prepare_failed';self.denied('WITNESS_DRIFT')
-    def test_no_activation(self):
-        self.record['activationAuthorized']=True;self.denied('WITNESS_DRIFT')
-    def test_no_continuity_claim(self):
-        self.record['continuousAuthorizationVerified']=True;self.denied('WITNESS_DRIFT')
-    def test_controller_busy(self):
-        with self.dl.open('rb') as f:
-            fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
-            self.denied('CONTROLLER_BUSY')
-    def test_missing_broker_lock(self):
-        self.bl.unlink();before=self.path.read_bytes()
-        with self.assertRaises(FileNotFoundError):self.recover()
-        self.assertEqual(self.path.read_bytes(),before)
-    def test_bad_duration(self):self.denied('RECOVERY_REQUEST_INVALID',lease_seconds=3601)
-    def test_approval_expires_during_attestation(self):
-        with patch.object(cas.time,'time',side_effect=[NOW,self.approval_expiry+1]):
-            self.denied('RECOVERY_APPROVAL_EXPIRED',now=None)
-    def test_both_locks_held(self):
-        def witness(*args):
-            for p in (self.bl,self.dl):
-                with p.open('rb') as f:
-                    with self.assertRaises(BlockingIOError):fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
-            return self.record
-        self.assertTrue(self.recover(witness=witness)['recoveredExpiredLease'])
+    def test_historical_prepared_cannot_issue_new_authority(self):
+        self.assertFalse(hasattr(cas,'_advance_owner_validate'))
+        self.assertFalse(hasattr(cas,'_recover_owner_validate'))
+        self.assertFalse(hasattr(prov,'recovery_approval'))
+        self.assertFalse(hasattr(prov,'archive_prepared_recovery'))
+        with tempfile.TemporaryDirectory() as tmp:
+            base=Path(tmp);p=base/'broker-policy.json';lock=base/'broker.lock'
+            receipt=base/'transaction-fixture.json'
+            receipt.write_bytes(b'{"state":"prepared"}')
+            def witness():self.fail('retired issuance must not collect a witness')
+            for expiry in (EXPIRED,NOW+1):
+                old=policy(expiry);before=raw(old);p.write_bytes(before);p.chmod(0o600)
+                for action in ('advance_validate','recover_validate'):
+                    with self.subTest(action=action,expiry=expiry):
+                        with self.assertRaisesRegex(cas.PolicyConflict,'OWNER_PHASE_ISSUANCE_RETIRED'):
+                            cas._replace_if_generation(p,lock,cas.generation(before),OWNER,60,old,
+                                NOW,os.geteuid(),binding_check=witness,lifecycle=action)
+                        self.assertEqual(p.read_bytes(),before)
+                        self.assertEqual(receipt.read_bytes(),b'{"state":"prepared"}')
+                        self.assertFalse(lock.exists())
 
 class RecoveryWitness(unittest.TestCase):
     def setUp(self):
@@ -204,34 +134,5 @@ class RecoveryWitness(unittest.TestCase):
     def test_source_drift(self):
         self.source=dict(sha='0'*40)
         with self.assertRaisesRegex(RuntimeError,'SOURCE_OR_BROKER_DRIFT'):self.witness()
-
-class RecoveryApproval(unittest.TestCase):
-    def setUp(self):
-        self.gen='d'*64;self.witness='e'*64
-        self.approval=dict(schemaVersion=1,kind='expired-prepared-validate-approval',
-            policyGeneration=self.gen,owner=OWNER,transactionId=TX,sha=SHA,
-            witnessSha256=self.witness,leaseSeconds=3600,expiresAt=time.time()+120)
-    def read(self):
-        with patch.object(prov,'pinned_private',return_value=raw(self.approval)) as fn:
-            result=prov.recovery_approval(cas,0,self.gen,OWNER,TX,self.witness,pin(self.approval))
-            fn.assert_called_once_with(cas,0,'prepared-recovery-approval-'+TX+'.json',pin(self.approval))
-            return result
-    def test_exact_root_approval_scope(self):self.assertEqual(self.read(),(raw(self.approval),self.approval))
-    def test_expired(self):
-        self.approval['expiresAt']=time.time()-1
-        with self.assertRaisesRegex(RuntimeError,'APPROVAL_INVALID'):self.read()
-    def test_wrong_witness(self):
-        self.approval['witnessSha256']='0'*64
-        with self.assertRaisesRegex(RuntimeError,'APPROVAL_INVALID'):self.read()
-    def test_wrong_tx(self):
-        self.approval['transactionId']='0'*32
-        with self.assertRaisesRegex(RuntimeError,'APPROVAL_INVALID'):self.read()
-    def test_approval_deadline_bounded(self):
-        self.approval['expiresAt']=time.time()+901
-        with self.assertRaisesRegex(RuntimeError,'APPROVAL_INVALID'):self.read()
-    def test_missing_approval(self):
-        with patch.object(prov,'pinned_private',side_effect=FileNotFoundError):
-            with self.assertRaises(FileNotFoundError):
-                prov.recovery_approval(cas,0,self.gen,OWNER,TX,self.witness,'f'*64)
 
 if __name__=="__main__":unittest.main(verbosity=2)
