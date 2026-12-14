@@ -440,32 +440,15 @@ class ProvisionOperatorCustody(unittest.TestCase):
         for callback in callbacks:
             self.assertTrue(any(isinstance(n,ast.Call) and isinstance(n.func,ast.Name)
                     and n.func.id=='archive_retirement' for n in ast.walk(callback)))
-    def test_acquire_request_scope_and_operator_pins(self):
-        import types
+    def test_acquisition_cli_and_constructor_retired(self):
+        import ast
         provision=runpy.run_path(str(D/'release-owner-provision.py'))
-        fn=provision['acquire_request'];broker=types.SimpleNamespace(exact_json=B['exact_json'])
-        generation='a'*64;transaction='b'*32
-        pins={k:'c'*64 for k in ('release-broker.py','release-policy-cas.py','premerge-provision.py','release-owner-provision.py')}
-        request=dict(schemaVersion=1,purpose='independently_admitted_prepare_only_acquire',
-            policyGeneration=generation,owner='two',legacyTransactionId=transaction,
-            desiredPolicy=dict(schemaVersion=1,authorizedSha='d'*40,
-                sourcePath='/home/alex/smartresponse/mcp/.worktrees/successor',enabledOperations=['prepare']),
-            leaseSeconds=120,sourceTree='e'*40,originMaster='f'*40,sealerSha256='1'*64,
-            operators=pins,brokerProcessIdentity=dict(bootId='2'*36,pid='17',startTicks='100'),m7={})
-        def verify(r=request):return fn(json.dumps(r).encode(),broker,generation,'two',transaction,pins)
-        self.assertEqual(verify(),request)
-        with self.assertRaisesRegex(RuntimeError,'OWNER_ACQUIRE_REQUEST_INVALID'):
-            verify(dict(request,schemaVersion=4))
-        with self.assertRaisesRegex(RuntimeError,'OWNER_LEGACY_MIGRATION_RETIRED'):
-            provision['successor_witness'](None,None,None,None,generation,'two',transaction,dict(schemaVersion=4),'0'*64)
-        for change in ({'owner':'one'},{'leaseSeconds':3601},{'policyGeneration':'3'*64},
-                       {'operators':{}},{'legacyTransactionId':'4'*32},
-                       {'brokerProcessIdentity':dict(request['brokerProcessIdentity'],pid='0')}):
-            with self.assertRaises(RuntimeError):verify(dict(request,**change))
-        for change in ({'enabledOperations':['prepare','validate']},{'sourcePath':'/tmp/source'},
-                       {'sourcePath':'/home/alex/smartresponse/mcp/.worktrees/../unsafe'}):
-            with self.assertRaisesRegex(RuntimeError,'SCOPE_INVALID'):
-                verify(dict(request,desiredPolicy=dict(request['desiredPolicy'],**change)))
+        self.assertNotIn('acquire_request',provision)
+        self.assertNotIn('successor_witness',provision)
+        tree=ast.parse((D/'release-owner-provision.py').read_text())
+        literals={n.value for n in ast.walk(tree) if isinstance(n,ast.Constant) and isinstance(n.value,str)}
+        for retired in ('inspect-acquire','apply-acquire','--acquire-sha256','--abandonment-sha256'):
+            self.assertNotIn(retired,literals)
 
     def test_acquire_retirement_archive_binds_live_baseline_and_inventory(self):
         import types
@@ -568,25 +551,9 @@ class ProvisionOperatorCustody(unittest.TestCase):
                 (root/'premerge-inputs'/sha/'source.bundle').write_bytes(b'changed')
                 with self.assertRaisesRegex(RuntimeError,'M7_PIN_DRIFT'):fn(observer,broker,req,baseline)
 
-    def test_successor_witness_rechecks_every_observation(self):
-        import types
-        provision=runpy.run_path(str(D/'release-owner-provision.py'))
-        fn=provision['successor_witness'];g=fn.__globals__
-        generation='a'*64;marker={'state':'released'}
-        config=B['PolicySnapshot']({'ownerLifecycle':marker},generation)
-        request=dict(operators={'release-broker.py':'b'*64},desiredPolicy={'enabledOperations':['prepare']},leaseSeconds=120)
-        observer=types.SimpleNamespace(snapshot=Mock(return_value={'brokerSha256':'b'*64}))
-        broker=types.SimpleNamespace(policy=Mock(return_value=config),premerge_production_snapshot=Mock(return_value={'baseline':1}))
-        retirement=Mock(return_value={'retired':True});m7=Mock(return_value={'m7':True})
-        source=Mock(return_value={'source':1});process=Mock(return_value={'pid':'42'})
-        with patch.dict(g,retired_legacy_proof=retirement,m7_retired_admission=m7,source_witness=source,broker_process_witness=process):
-            record=fn(None,broker,observer,None,generation,'two','c'*32,request,'d'*64)
-            self.assertIs(record['activationEligible'],False)
-            self.assertEqual(record['releasedMarker'],marker)
-            for m in (retirement,m7,source,process):self.assertEqual(m.call_count,2)
-            source.side_effect=[{'source':1},{'source':2}]
-            with self.assertRaisesRegex(RuntimeError,'WITNESS_DRIFT'):
-                fn(None,broker,observer,None,generation,'two','c'*32,request,'d'*64)
+    def test_no_successor_cas_issuer(self):
+        cas=runpy.run_path(str(D/'release-policy-cas.py'))
+        self.assertNotIn('_acquire_owner_with_witness',cas)
 
     def test_both_pins_before_module_execution(self):
         import ast

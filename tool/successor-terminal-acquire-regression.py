@@ -48,31 +48,18 @@ class Fixture(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,'INCUMBENT_DRIFT'):self.proof_read(desired=dict(self.desired,authorizedSha=self.sha))
     def test_live_predecessor_drift(self):
         with self.assertRaisesRegex(RuntimeError,'RELEASE_PROOF_DRIFT'):self.proof_read(obs=dict(self.obs,terminalGuardedRollback=dict(self.proof,bridgeSHA='9'*40)))
-    def test_successor_still_requires_independent_m7(self):
-        f=O['successor_witness'];o=types.SimpleNamespace(seal_snapshot=lambda lock:dict(self.obs,brokerSha256='a'*64))
-        b=types.SimpleNamespace(policy=lambda:self.config,premerge_production_snapshot=lambda:self.base)
-        req=dict(schemaVersion=2,operators={'release-broker.py':'a'*64},terminalHistory=self.review,desiredPolicy=self.desired,leaseSeconds=60)
-        m7=Mock(side_effect=RuntimeError('INDEPENDENT_M7_REQUIRED'))
-        with patch.dict(f.__globals__,retired_terminal_proof=lambda *a:{},m7_retired_admission=m7):
-            with self.assertRaisesRegex(RuntimeError,'LOCK_REQUIRED'):f(None,b,o,None,self.config.generation,self.owner,self.tx,req,'a'*64)
-            with self.assertRaisesRegex(RuntimeError,'INDEPENDENT_M7_REQUIRED'):f(None,b,o,None,self.config.generation,self.owner,self.tx,req,'a'*64,held=object())
-            m7.assert_called_once()
-    def test_cas_prepare_only_under_existing_locks(self):
-        self.put('broker-policy.json',raw(self.config));self.put('broker.lock',b'');self.put('lock',b'')
-        p=self.root/'broker-policy.json';l=self.root/'broker.lock';c=self.root/'lock'
-        rec=dict(schemaVersion=1,kind='terminal-successor-prepare-only',automaticRetryAllowed=False,owner=self.owner,policyGeneration=self.config.generation,releasedMarker=self.config['ownerLifecycle'],desiredPolicy=self.desired,leaseSeconds=60,phase='released',activationEligible=False)
-        def witness(g,o,held):
-            self.assertEqual((g,o),(self.config.generation,self.owner))
-            self.assertEqual(os.fstat(held.fileno()).st_ino,c.stat().st_ino)
-            for path in (l,c):
-                with path.open('rb') as fd:
-                    with self.assertRaises(BlockingIOError):fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
-            return rec
-        def acquire():
-            return C['_acquire_owner_with_witness'](p,l,c,self.config.generation,self.owner,60,self.desired,pin(rec),witness,trusted_uid=os.getuid(),now=200,terminal=True)
-        rec['automaticRetryAllowed']=True
-        with self.assertRaisesRegex(RuntimeError,'TERMINAL_ACQUIRE_WITNESS_INVALID'):acquire()
+    def test_successor_constructor_retired(self):
+        self.assertNotIn('successor_witness',O)
+        self.assertNotIn('acquire_request',O)
+        self.assertNotIn('_acquire_owner_with_witness',C)
+    def test_terminal_release_cannot_issue_prepare_authority(self):
+        self.put('broker-policy.json',raw(self.config))
+        p=self.root/'broker-policy.json';l=self.root/'broker.lock'
+        witness=Mock()
+        with self.assertRaisesRegex(C['PolicyConflict'],'OWNER_ACQUISITION_RETIRED'):
+            C['_replace_if_generation'](p,l,self.config.generation,self.owner,60,self.desired,
+                200,os.geteuid(),binding_check=witness,lifecycle='acquire')
+        witness.assert_not_called()
+        self.assertFalse(l.exists())
         self.assertEqual(p.read_bytes(),raw(self.config))
-        rec['automaticRetryAllowed']=False;acquire()
-        current=json.loads(p.read_bytes());self.assertEqual(current['enabledOperations'],['prepare']);self.assertNotIn('activationAdmissionSha256',current);self.assertNotIn('authorizedTransactionId',current)
 if __name__=='__main__':unittest.main(verbosity=2)

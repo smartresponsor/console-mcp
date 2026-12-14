@@ -231,6 +231,8 @@ def _replace_if_generation(path: Path, lock_path: Path, expected_generation: str
                             owner: str, lease_seconds: int, new_policy: dict,
                             now: float | None, trusted_uid: int, *, binding_check=None, lifecycle=None, legacy_release=False, existing_lock_required=False, recovery_deadline=None) -> dict:
     """Update a root-owned policy atomically under a dirfd-anchored CAS lock."""
+    if lifecycle=='acquire':
+        raise PolicyConflict('RELEASE_POLICY_OWNER_ACQUISITION_RETIRED')
     if legacy_release is not False and (legacy_release is not True or lifecycle!='release'):
         raise ValueError('RELEASE_POLICY_LEGACY_RELEASE_SCOPE')
     if (not isinstance(owner, str) or not owner
@@ -360,10 +362,12 @@ def _replace_if_generation(path: Path, lock_path: Path, expected_generation: str
 
 
 def _check_owner_transition(old,desired,owner,action,now,*,legacy_release=False):
-    # Historical renew markers remain readable; no new renewal is authorized.
+    # Historical acquire/renew markers remain readable, never newly issued.
+    if action=='acquire':
+        raise PolicyConflict('RELEASE_POLICY_OWNER_ACQUISITION_RETIRED')
     if action=='renew':
         raise PolicyConflict('RELEASE_POLICY_OWNER_RENEWAL_RETIRED')
-    if action not in ('acquire','release','advance_validate','advance_activate','recover_validate','recover_validated') or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,128}',owner):
+    if action not in ('release','advance_validate','advance_activate','recover_validate','recover_validated') or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,128}',owner):
         raise ValueError('RELEASE_POLICY_OWNER_ACTION_INVALID')
     if 'premergeAuthorization' in old or 'premergeAuthorization' in desired:
         raise PolicyConflict('RELEASE_POLICY_PREMERGE_REVIEW_REQUIRED')
@@ -387,52 +391,40 @@ def _check_owner_transition(old,desired,owner,action,now,*,legacy_release=False)
                 or old.get('enabledOperations')!=['prepare','validate']):
             raise PolicyConflict('RELEASE_POLICY_LEGACY_RELEASE_DENIED')
         return
-    if action=='acquire':
-        if lease is not None or (marker is not None and marker['state']!='released'):
-            raise PolicyConflict('RELEASE_POLICY_EXPLICIT_RELEASE_REQUIRED')
-        if old.get('enabledOperations')!=[]:
-            raise PolicyConflict('RELEASE_POLICY_LEGACY_AUTHORIZATION_REVIEW_REQUIRED')
-        if (set(desired)!={'schemaVersion','authorizedSha','sourcePath','enabledOperations'}
-                or desired['enabledOperations']!=['prepare']
-                or not isinstance(desired['sourcePath'],str)
-                or not Path(desired['sourcePath']).is_absolute() or '..' in Path(desired['sourcePath']).parts
-                or str(Path(desired['sourcePath']))!=desired['sourcePath']):
-            raise ValueError('RELEASE_POLICY_ACQUIRE_SCOPE_INVALID')
-    else:
-        if marker is None or marker['state']!='held' or not isinstance(lease,dict) or lease['owner']!=owner:
-            raise PolicyConflict('RELEASE_POLICY_OWNER_MISMATCH')
-        if action in ('advance_validate','recover_validate'):
-            if action=='recover_validate' and (marker['action']!='acquire' or lease['expiresAt']>now
-                    or set(old)!={'schemaVersion','authorizedSha','sourcePath','enabledOperations','authorizationLease','ownerLifecycle'}):
-                raise PolicyConflict('RELEASE_POLICY_EXPIRED_PREPARED_SCOPE')
-            tx=desired.get('authorizedTransactionId')
-            if (old.get('enabledOperations')!=['prepare'] or 'authorizedTransactionId' in old
-                    or not isinstance(tx,str) or not re.fullmatch('[a-f0-9]{32}',tx)
-                    or desired!=dict(old,enabledOperations=['validate'],authorizedTransactionId=tx)):
-                raise PolicyConflict('RELEASE_POLICY_OWNER_SCOPE_CHANGED')
-        elif action=='recover_validated':
-            if (marker['action']!='advance_validate' or lease['expiresAt']>now
-                    or set(old)!={'schemaVersion','authorizedSha','sourcePath','enabledOperations','authorizationLease','ownerLifecycle','authorizedTransactionId'}
-                    or old.get('enabledOperations')!=['validate']
-                    or not re.fullmatch('[a-f0-9]{32}',str(old.get('authorizedTransactionId')))
-                    or desired!=old):
-                raise PolicyConflict('RELEASE_POLICY_EXPIRED_VALIDATED_SCOPE')
-        elif action=='advance_activate':
-            if lease['expiresAt']<=now:raise PolicyConflict('RELEASE_POLICY_LEASE_EXPIRED')
-            tx=old.get('authorizedTransactionId')
-            pin=desired.get('activationAdmissionSha256')
-            expiry=desired.get('activationAdmissionExpiresAt')
-            if (old.get('enabledOperations')!=['validate'] or marker.get('action')!='advance_validate'
-                    or not isinstance(tx,str) or not re.fullmatch('[a-f0-9]{32}',tx)
-                    or 'activationAdmissionSha256' in old or 'activationAdmissionExpiresAt' in old
-                    or not isinstance(pin,str) or not re.fullmatch('[a-f0-9]{64}',pin)
-                    or type(expiry) not in (int,float) or not math.isfinite(expiry) or not now<expiry<=min(now+900,lease['expiresAt'])
-                    or desired!=dict(old,enabledOperations=['activate'],activationAdmissionSha256=pin,activationAdmissionExpiresAt=expiry)):
-                raise PolicyConflict('RELEASE_POLICY_ACTIVATION_SCOPE_CHANGED')
-        elif desired!=old:
+    if marker is None or marker['state']!='held' or not isinstance(lease,dict) or lease['owner']!=owner:
+        raise PolicyConflict('RELEASE_POLICY_OWNER_MISMATCH')
+    if action in ('advance_validate','recover_validate'):
+        if action=='recover_validate' and (marker['action']!='acquire' or lease['expiresAt']>now
+                or set(old)!={'schemaVersion','authorizedSha','sourcePath','enabledOperations','authorizationLease','ownerLifecycle'}):
+            raise PolicyConflict('RELEASE_POLICY_EXPIRED_PREPARED_SCOPE')
+        tx=desired.get('authorizedTransactionId')
+        if (old.get('enabledOperations')!=['prepare'] or 'authorizedTransactionId' in old
+                or not isinstance(tx,str) or not re.fullmatch('[a-f0-9]{32}',tx)
+                or desired!=dict(old,enabledOperations=['validate'],authorizedTransactionId=tx)):
             raise PolicyConflict('RELEASE_POLICY_OWNER_SCOPE_CHANGED')
-        if action in ('advance_validate','advance_activate') and lease['expiresAt']<=now:
-            raise PolicyConflict('RELEASE_POLICY_LEASE_EXPIRED')
+    elif action=='recover_validated':
+        if (marker['action']!='advance_validate' or lease['expiresAt']>now
+                or set(old)!={'schemaVersion','authorizedSha','sourcePath','enabledOperations','authorizationLease','ownerLifecycle','authorizedTransactionId'}
+                or old.get('enabledOperations')!=['validate']
+                or not re.fullmatch('[a-f0-9]{32}',str(old.get('authorizedTransactionId')))
+                or desired!=old):
+            raise PolicyConflict('RELEASE_POLICY_EXPIRED_VALIDATED_SCOPE')
+    elif action=='advance_activate':
+        if lease['expiresAt']<=now:raise PolicyConflict('RELEASE_POLICY_LEASE_EXPIRED')
+        tx=old.get('authorizedTransactionId')
+        pin=desired.get('activationAdmissionSha256')
+        expiry=desired.get('activationAdmissionExpiresAt')
+        if (old.get('enabledOperations')!=['validate'] or marker.get('action')!='advance_validate'
+                or not isinstance(tx,str) or not re.fullmatch('[a-f0-9]{32}',tx)
+                or 'activationAdmissionSha256' in old or 'activationAdmissionExpiresAt' in old
+                or not isinstance(pin,str) or not re.fullmatch('[a-f0-9]{64}',pin)
+                or type(expiry) not in (int,float) or not math.isfinite(expiry) or not now<expiry<=min(now+900,lease['expiresAt'])
+                or desired!=dict(old,enabledOperations=['activate'],activationAdmissionSha256=pin,activationAdmissionExpiresAt=expiry)):
+            raise PolicyConflict('RELEASE_POLICY_ACTIVATION_SCOPE_CHANGED')
+    elif desired!=old:
+        raise PolicyConflict('RELEASE_POLICY_OWNER_SCOPE_CHANGED')
+    if action in ('advance_validate','advance_activate') and lease['expiresAt']<=now:
+        raise PolicyConflict('RELEASE_POLICY_LEASE_EXPIRED')
 
 
 def _release_owner_with_witness(path,broker_lock,controller_lock,expected_generation,owner,
@@ -553,52 +545,6 @@ def release_owner_with_witness(expected_generation,owner,expected_witness_sha256
     base=Path('/opt/console-mcp-deploy')
     return _release_owner_with_witness(base/'broker-policy.json',base/'broker.lock',base/'lock',
         expected_generation,owner,expected_witness_sha256,witness,trusted_uid=0)
-
-
-def _acquire_owner_with_witness(path,broker_lock,controller_lock,expected_generation,owner,
-                                lease_seconds,desired,expected_witness_sha256,witness,*,trusted_uid,now=None,terminal=False,after_abandonment=False):
-    """Only an explicit released generation may acquire prepare-only authority."""
-    if (not isinstance(expected_witness_sha256,str) or not re.fullmatch('[a-f0-9]{64}',expected_witness_sha256)
-            or not callable(witness) or controller_lock.parent!=path.parent
-            or controller_lock.name in (path.name,broker_lock.name)):
-        raise ValueError('RELEASE_POLICY_ACQUIRE_WITNESS_INVALID')
-    if after_abandonment and not terminal:raise ValueError('RELEASE_POLICY_ABANDON_ACQUIRE_LOCK_REQUIRED')
-    snapshot=_inspect(path,trusted_uid)
-    old=snapshot['policy'];marker=old.get('ownerLifecycle')
-    if (snapshot['generation']!=expected_generation or type(marker) is not dict
-            or marker.get('state')!='released' or marker.get('action')!='release'
-            or old.get('enabledOperations')!=[] or old.get('authorizationLease') is not None):
-        raise PolicyConflict('RELEASE_POLICY_EXPLICIT_RELEASE_REQUIRED')
-    directory_fd,lock_name=_open_parent(controller_lock,trusted_uid)
-    fd=None
-    try:
-        def attest():
-            nonlocal fd
-            fd=_open_controller_lock_at(directory_fd,lock_name,trusted_uid)
-            try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
-            except BlockingIOError as error:
-                raise PolicyConflict('RELEASE_POLICY_CONTROLLER_BUSY') from error
-            _check_controller_lock_at(directory_fd,lock_name,fd,trusted_uid)
-            if terminal:
-                with os.fdopen(os.dup(fd),'rb') as held:
-                    record=witness(expected_generation,owner,held)
-            else:record=witness(expected_generation,owner)
-            if terminal and (type(record) is not dict or record.get('kind')!=('abandoned-successor-prepare-only' if after_abandonment else 'terminal-successor-prepare-only') or record.get('automaticRetryAllowed') is not False):
-                raise RuntimeError('RELEASE_POLICY_TERMINAL_ACQUIRE_WITNESS_INVALID')
-            if (type(record) is not dict or record.get('schemaVersion')!=1 or record.get('owner')!=owner
-                    or record.get('policyGeneration')!=expected_generation or record.get('releasedMarker')!=marker
-                    or record.get('desiredPolicy')!=desired or record.get('leaseSeconds')!=lease_seconds
-                    or record.get('activationEligible') is not False or record.get('phase')!='released'):
-                raise RuntimeError('RELEASE_POLICY_ACQUIRE_WITNESS_INVALID')
-            pin=generation(json.dumps(record,sort_keys=True,separators=(',',':'),allow_nan=False).encode())
-            if pin!=expected_witness_sha256:raise PolicyConflict('RELEASE_POLICY_ACQUIRE_WITNESS_DRIFT')
-            _check_controller_lock_at(directory_fd,lock_name,fd,trusted_uid)
-            return pin
-        return _replace_if_generation(path,broker_lock,expected_generation,owner,lease_seconds,desired,
-            now,trusted_uid,binding_check=attest,lifecycle='acquire',existing_lock_required=True)
-    finally:
-        if fd is not None:os.close(fd)
-        os.close(directory_fd)
 
 
 def _advance_owner_validate(path,broker_lock,controller_lock,expected_generation,owner,transaction_id,
