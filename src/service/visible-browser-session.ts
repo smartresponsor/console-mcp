@@ -125,16 +125,40 @@ export async function visibleCdpCommand(url: string, method: string, params: Rec
     socket.addEventListener("message", event => { try { const data = JSON.parse(String(event.data)); if (nativeFocus && data.id === 0) { if (data.error) finish(new Error("Native focus evidence unavailable")); else socket.send(JSON.stringify({ id: 1, method, params })); } if (data.id === 1) finish(data.error ? new Error("CDP evidence unavailable") : undefined, data.result); } catch { finish(new Error("Invalid CDP evidence")); } });
   });
 }
+// The desktop agent already uses visible-session.py for its fresh logind
+// authority. Reuse that same resolver in its exact-target child rather than
+// starting a second, unbounded per-session loginctl subprocess scan.
+export function parseDesktopLocalGuiSession(raw: string): Record<string, string> {
+  const s = JSON.parse(raw);
+  if (!s || typeof s !== "object" || Array.isArray(s) ||
+      typeof s.Id !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(s.Id) ||
+      s.User !== "1000" || s.Name !== "alex" || s.Type !== "x11" ||
+      s.Class !== "user" || s.Remote !== "no" ||
+      !["yes", "no"].includes(s.Active) || !["yes", "no"].includes(s.LockedHint))
+    throw new Error("Canonical graphical session identity unavailable");
+  return { Id: s.Id, User: s.User, Name: s.Name, Type: s.Type, Class: s.Class,
+    Remote: s.Remote, Active: s.Active, LockedHint: s.LockedHint };
+}
 async function linuxEvidence(port: number, e: VisibleSessionEvidence, f: VisibleFacts, bounds: any, background = false, cdpOnly = false): Promise<void> {
   let guiSession: Record<string, string> | null = null;
   // CDP transport admission is independent of logind and desktop availability.
   // Native GUI admission retains the full logind/session checks below.
   if (!cdpOnly) {
-    const sessions = (await command("loginctl", ["list-sessions", "--no-legend"])).split("\n").map(line => line.trim().split(/\s+/)[0]).filter(id => /^[\w-]+$/.test(id));
     const eligible: Record<string, string>[] = [];
-    for (const id of sessions) {
-      const session = properties(await command("loginctl", ["show-session", id, "-p", "Id", "-p", "User", "-p", "Name", "-p", "Type", "-p", "Active", "-p", "Remote", "-p", "Class", "-p", "LockedHint"]));
-      if (session.Active === "yes" && session.Remote === "no" && session.Class === "user" && ["x11", "wayland"].includes(session.Type)) eligible.push(session);
+    if (port === 9224 && process.env.CONSOLE_MCP_DESKTOP_LOCAL === "1" && process.getuid?.() === 1000) {
+      e.verificationStage = "LOGIND_SESSION_DISCOVERY";
+      const script = fileURLToPath(new URL("../../ops/ubuntu/script/visible-session.py", import.meta.url));
+      const observed = await exec("/usr/bin/python3", ["-I", script], { timeout: 4000, maxBuffer: 8192 });
+      const session = parseDesktopLocalGuiSession(observed.stdout);
+      if (session.Active === "yes") eligible.push(session);
+      e.verificationStage = "LOGIND_SESSION_DISCOVERY_COMPLETED";
+      // No legacy fallback: a denied or failed canonical resolver cannot admit.
+    } else {
+      const sessions = (await command("loginctl", ["list-sessions", "--no-legend"])).split("\n").map(line => line.trim().split(/\s+/)[0]).filter(id => /^[\w-]+$/.test(id));
+      for (const id of sessions) {
+        const session = properties(await command("loginctl", ["show-session", id, "-p", "Id", "-p", "User", "-p", "Name", "-p", "Type", "-p", "Active", "-p", "Remote", "-p", "Class", "-p", "LockedHint"]));
+        if (session.Active === "yes" && session.Remote === "no" && session.Class === "user" && ["x11", "wayland"].includes(session.Type)) eligible.push(session);
+      }
     }
     const intended = process.env.CONSOLE_MCP_INTERACTIVE_USER;
     const selected = intended ? eligible.filter(session => session.Name === intended) : eligible;
