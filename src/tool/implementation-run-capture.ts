@@ -1,3 +1,4 @@
+import {legacyOrchestrationHeld,legacyOrchestrationDenied} from "../engine/legacy-orchestration-admission.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { appendFile, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -596,6 +597,7 @@ async function captureChatGptRunLoopAutoSummary(policy: ConsolePolicy, baseDir: 
 }
 
 export async function startChatGptRunLoopDaemon(policy: ConsolePolicy, baseDir: string, input: z.infer<typeof runLoopDaemonStartInputSchema>): Promise<Record<string, unknown>> {
+  if(legacyOrchestrationHeld())return legacyOrchestrationDenied();
   const runId = normalizeRunLoopDaemonId(input.runId);
   if (activeRunLoopDaemons.has(runId) && !input.replaceExisting) {
     return {
@@ -757,6 +759,7 @@ async function planChatGptRunLoopRecovery(baseDir: string, input: z.infer<typeof
 }
 
 async function stepChatGptRunLoopRecovery(policy: ConsolePolicy, baseDir: string, input: z.infer<typeof runLoopRecoverStepInputSchema>): Promise<Record<string, unknown>> {
+  if(legacyOrchestrationHeld())return legacyOrchestrationDenied();
   const runId = normalizeRunLoopDaemonId(input.runId);
   const paths = runLoopDaemonPaths(baseDir, runId);
   const state = await readRunLoopDaemonState(paths.state);

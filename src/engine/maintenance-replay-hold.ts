@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import {legacyOrchestrationHeld,legacyOrchestrationDenied} from "./legacy-orchestration-admission.js";
 const marker = "/var/lib/console-mcp-maintenance-replay-hold";
 const resume = "/var/lib/console-mcp-maintenance-replay-resume";
 type ReplayPolicy = { mode: "open" | "held" } | { mode: "fresh-only"; generation: string };
@@ -57,9 +58,10 @@ export function replayTaskAllowed(policy: ReplayPolicy, taskId?: string): boolea
 export function replayNewTaskSuffix(policy: ReplayPolicy): string | null {
   return policy.mode === "open" ? "" : policy.mode === "fresh-only" ? "-m" + policy.generation : null;
 }
-export function maintenanceReplayNewTaskSuffix(): string | null { return replayNewTaskSuffix(current()); }
-export function maintenanceReplayHeld(taskId?: string): boolean { return !replayTaskAllowed(current(), taskId); }
+export function maintenanceReplayNewTaskSuffix(): string | null { return legacyOrchestrationHeld()?null:replayNewTaskSuffix(current()); }
+export function maintenanceReplayHeld(taskId?: string): boolean { return legacyOrchestrationHeld()||!replayTaskAllowed(current(), taskId); }
 export function maintenanceReplayDenied(taskId?: string): Record<string, unknown> {
+  if(legacyOrchestrationHeld())return {...legacyOrchestrationDenied(),task_id:taskId??null};
   return { ok: false, status: "ENGINE_MAINTENANCE_REPLAY_HOLD", task_id: taskId ?? null,
     executed: false, automatic_retry_allowed: false, next_action: "owner reconciliation required; do not replay historical or unscoped work" };
 }

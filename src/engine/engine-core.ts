@@ -1,3 +1,4 @@
+import {legacyOrchestrationAdmission} from "./legacy-orchestration-admission.js";
 import { assertDeploymentProducerSupported, deploymentAdmissionRequired } from "../Infrastructure/Process/DeploymentCommissioning.js";
 import { assertEngineOwnedDirectory, durableEngineWrite, durableEngineAppend, readEngineRevision, acquireDurableEngineLock, releaseDurableEngineLock, syncEngineDirectory } from "./EngineDurablePublication.js";
 import { maintenanceReplayHeld, maintenanceReplayDenied, maintenanceReplayNewTaskSuffix } from "./maintenance-replay-hold.js";
@@ -1879,6 +1880,7 @@ export async function getEngineTaskHandoff(paths: EnginePaths, taskId: string): 
     ok: true,
     schema: "cmcp-engine-task-handoff-v1",
     grant_observation:grantObservation,
+    legacy_owner_admission:legacyOrchestrationAdmission(),
     task_id: task.task_id,
     handoff: context,
     recommended_reads: [
