@@ -1,0 +1,80 @@
+{
+  "schemaVersion": 1,
+  "identity": {
+    "name": "loop-facade",
+    "title": "Loop Facade"
+  },
+  "targetPath": "mcp/facade/loop",
+  "status": "source-only-unpublished",
+  "source": {
+    "repository": "smartresponsor/console-mcp",
+    "commit": "bf8fd99d1649a05140d4a506891a84f945233a09",
+    "policy": "policy/console-tool-admission.json",
+    "consumerRepository": "smartresponsor/looping",
+    "consumerCommit": "cb7c4e30b089501f67cca926c46b3c19ddb5d471",
+    "consumerEvidence": "tool/m5-scheduled-coordinator.mjs",
+    "loopMcpSeedCommit": "eb01d2fa223fa88975621fe99e27e5681f29fa02"
+  },
+  "legacy": {
+    "route": "/mcp/looping",
+    "change": "none"
+  },
+  "tools": [
+    {
+      "name": "read_.browser.chatgpt.composer.preflight",
+      "kind": "atomic",
+      "risk": "read_",
+      "catalog": "policy/console-tool-catalog-chatgpt-browser.json",
+      "scope": "existing-m5-atomic-seam"
+    },
+    {
+      "name": "write.browser.session.input.draft",
+      "kind": "atomic",
+      "risk": "write",
+      "catalog": "policy/console-tool-catalog-chatgpt-draft.json",
+      "scope": "existing-m5-atomic-seam"
+    },
+    {
+      "name": "write.browser.session.submit",
+      "kind": "atomic",
+      "risk": "write",
+      "catalog": "policy/console-tool-catalog-chatgpt-draft.json",
+      "scope": "existing-m5-atomic-seam"
+    },
+    {
+      "name": "read_.browser.chatgpt.message.capture",
+      "kind": "atomic",
+      "risk": "read_",
+      "catalog": "policy/console-tool-catalog-chatgpt-message.json",
+      "scope": "existing-m5-atomic-seam"
+    },
+    {
+      "name": "read_.browser.chatgpt.answer.settle",
+      "kind": "atomic",
+      "risk": "read_",
+      "catalog": "policy/console-tool-catalog-chatgpt-message.json",
+      "scope": "existing-m5-atomic-seam"
+    },
+    {
+      "name": "read_.browser.chatgpt.tab.bind",
+      "kind": "atomic",
+      "risk": "read_",
+      "catalog": "policy/console-tool-catalog-chatgpt-browser.json",
+      "scope": "binding-and-observation-candidate"
+    },
+    {
+      "name": "read_.browser.chatgpt.watch.probe",
+      "kind": "atomic",
+      "risk": "read_",
+      "catalog": "policy/console-tool-catalog-chatgpt-message.json",
+      "scope": "binding-and-observation-candidate"
+    }
+  ],
+  "authority": {
+    "newHandlers": false,
+    "publish": false,
+    "orchestration": false,
+    "transportChange": false,
+    "inheritExistingAuthorization": true
+  }
+}
