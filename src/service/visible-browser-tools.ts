@@ -343,8 +343,9 @@ export function enforceVisibleBrowserTools(server: McpServer, probes: {
             osLeasesRequired() && workerOwnsLease(name, "http://127.0.0.1:" + port));
           const capabilityAt = (port: number) => (isolatedDomAt(port) || isolatedPageScreenshot || name === "write.browser.tab.close" ||
             (process.platform === "win32" && cdpWebTools.has(name))) ? "cdp" as const : "native-gui" as const;
+          const exactVisibleDom = input.browserSession === "visible" && name === "read_.web.page.capture.dom" && Boolean(targetId);
           const backgroundAt = (port: number) => name === "write.browser.tab.close" ||
-            (input.browserSession === "visible" && backgroundWebTools.has(name)) ||
+            (input.browserSession === "visible" && backgroundWebTools.has(name) && !exactVisibleDom) ||
             (process.platform === "linux" && port === visibleCdpPort && !input.browserSession &&
               name === "read_.web.page.capture.dom" && Boolean(targetId));
           let capability = capabilityAt(ports[0]);
