@@ -18,6 +18,8 @@ export function excludeLoopingFromMainChatGpt(
   return result;
 }
 
+export const LOOP_FACADE_IDENTITY = { name: "loop-facade", title: "Loop Facade" } as const;
+
 export const CHATGPT_FACADE_GROUPS = ["repo", "runtime", "browser"] as const;
 
 export const LOOPING_OWNED_TOOL_NAMES: readonly string[] = [
