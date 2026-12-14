@@ -189,3 +189,16 @@ def session(timeout=3.0):
     finally:
         if logind is not None:
             logind.close()
+
+
+def main():
+    """Fixed, read-only CLI for the native verifier; never grants readiness."""
+    import json
+    import sys
+    if len(sys.argv) != 1:
+        raise SystemExit('Unexpected arguments')
+    print(json.dumps(session(), separators=(',', ':')))
+
+
+if __name__ == '__main__':
+    main()
