@@ -309,3 +309,24 @@ Remove the Console staging and regression duplicates; the runtime
 web-secret module remains in Console. Offline fixture qualification is
 not approval of the legacy worker for current production.
 No actual worker or service was started, deployed or enabled.
+
+
+### M9: independent systemd definitions
+
+Seven byte-identical service/socket/timer/mount definitions now have a
+single source in Infrastructure/service: background browser, preservation
+audit service and socket, release observer service and timer, optional
+read-only .releases mount and Release Broker service. The canonical units
+are unchanged, including their service relationships and hardening.
+The Broker remains KEEP & REFACTOR, not retired. Removing Console's
+copies neither uninstalls nor enables any unit. The optional mount is
+not a release authority. Historical source is retained at Console
+c0e4521a36654b7cdade80653be7a16e07382865.
+
+Retire the unreferenced October checkout-based visible-tabs-stage.ps1
+manifest/build helper, which enumerates the former Console systemd folder
+and uses mutable checkout paths. Use existing canonical Deployment
+source qualification and sealed release procedures instead; no new
+wrapper or installer. Retain the active core, browser, watchdog and
+other units with remaining installer/qualification consumers until those
+consumers migrate. No host service or native acceptance change.
