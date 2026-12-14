@@ -145,3 +145,19 @@ continuity, existing release, recovery and broker replay denials.
 No historical receipts were reconciled or deleted. Canonical Deployment
 direct CLI has offline coverage (Deployment #8); live release acceptance
 remains separate.
+
+
+### M9: retire managed activation and expired-validated requalification
+
+The legacy owner provisioner no longer issues activation authority.
+Its inspect/apply-activate commands, activation-only CLI flags and CAS
+activation transition are removed. The uncalled PR559 expired-validated
+requalification CAS issuer is also removed. Both retired lifecycle values
+are rejected before policy/lock I/O and witness execution. Previously
+issued activation markers and original receipt readers remain supported
+for historical retirement; no receipt is reinterpreted as successful.
+Existing direct Deployment activation admission, durable rollback,
+exclusion, and replay protections are unchanged. Prepare-to-validate
+and expired-prepared resolution still remain pending disposition.
+Exact original code and fixtures are archived at Infrastructure d61fada6
+and Console 648175f6. No runtime or protected historical state was changed.

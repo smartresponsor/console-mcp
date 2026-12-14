@@ -19,48 +19,18 @@ class Transition(unittest.TestCase):
         self.raw=json.dumps(self.old).encode();self.policy.write_bytes(self.raw);self.policy.chmod(0o600)
         self.generation=hashlib.sha256(self.raw).hexdigest()
         self.record=dict(schemaVersion=1,owner=self.owner,policyGeneration=self.generation,transactionId=self.tx,sha=self.sha,phase='validated',activationAdmissionSha256=self.ticket,activationAdmissionExpiresAt=160,activationAuthorized=False)
-    def witness(self,*args):
-        self.assertEqual(args,(self.generation,self.owner,self.tx))
-        for p in (self.lock,self.controller):
-            with p.open('rb') as f:
-                with self.assertRaises(BlockingIOError):fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        return self.record
-    def advance(self,**kw):
-        return C['_advance_owner_activate'](self.policy,self.lock,self.controller,kw.get('generation',self.generation),kw.get('owner',self.owner),kw.get('tx',self.tx),kw.get('witness_pin',pin(self.record)),kw.get('ticket',self.ticket),kw.get('expiry',160),self.witness,trusted_uid=os.geteuid(),now=kw.get('now',self.now))
-    def test_success_caps_lease_and_scope(self):
-        r=self.advance();self.assertEqual(r['expiresAt'],160)
-        p=json.loads(self.policy.read_bytes())
-        self.assertEqual(p['enabledOperations'],['activate']);self.assertEqual(p['authorizedTransactionId'],self.tx)
-        self.assertEqual(p['activationAdmissionSha256'],self.ticket)
-        self.assertEqual(p['ownerLifecycle']['action'],'advance_activate')
-        self.assertEqual(p['authorizedSha'],self.sha)
-        with self.assertRaisesRegex(C['PolicyConflict'],'GENERATION_CONFLICT'):self.advance()
+    def test_activation_issuance_retired_without_policy_change(self):
+        self.assertNotIn('_advance_owner_activate',C)
+        witness=Mock()
+        desired=dict(self.old,enabledOperations=['activate'],activationAdmissionSha256=self.ticket,
+                     activationAdmissionExpiresAt=160)
+        with self.assertRaisesRegex(C['PolicyConflict'],'OWNER_PHASE_ISSUANCE_RETIRED'):
+            C['_replace_if_generation'](self.policy,self.lock,self.generation,self.owner,60,desired,
+                self.now,os.geteuid(),binding_check=witness,lifecycle='advance_activate')
+        self.assertEqual(self.policy.read_bytes(),self.raw)
+        witness.assert_not_called()
         with self.assertRaisesRegex(C['PolicyConflict'],'OWNER_RENEWAL_RETIRED'):
-            C['_check_owner_transition'](p,p,self.owner,'renew',110)
-    def test_denies_wrong_witness_and_ticket(self):
-        with self.assertRaisesRegex(C['PolicyConflict'],'ACTIVATION_WITNESS_DRIFT'):self.advance(witness_pin='0'*64)
-        with self.assertRaisesRegex(RuntimeError,'ACTIVATION_WITNESS_INVALID'):self.advance(ticket='0'*64)
-        self.assertEqual(self.policy.read_bytes(),self.raw)
-    def test_denies_wrong_transaction_and_expiry(self):
-        with self.assertRaisesRegex(C['PolicyConflict'],'TRANSACTION_MISMATCH'):self.advance(tx='f'*32)
-        with self.assertRaisesRegex(C['PolicyConflict'],'ACTIVATION_SCOPE_CHANGED'):self.advance(now=161)
-        with self.assertRaisesRegex(C['PolicyConflict'],'LEASE_EXPIRED'):self.advance(now=181,expiry=200)
-        self.assertEqual(self.policy.read_bytes(),self.raw)
-    def test_ticket_cannot_outlive_existing_owner(self):
-        self.record['activationAdmissionExpiresAt']=181
-        with self.assertRaisesRegex(C['PolicyConflict'],'ACTIVATION_SCOPE_CHANGED'):
-            self.advance(expiry=181)
-        self.assertEqual(self.policy.read_bytes(),self.raw)
-    def test_denies_lock_contention(self):
-        with self.controller.open('rb') as f:
-            fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
-            with self.assertRaisesRegex(C['PolicyConflict'],'CONTROLLER_BUSY'):self.advance()
-        self.assertEqual(self.policy.read_bytes(),self.raw)
-    def test_denies_prepare_jump_and_wrong_owner(self):
-        desired=dict(self.old,enabledOperations=['activate'],activationAdmissionSha256=self.ticket,activationAdmissionExpiresAt=160)
-        with self.assertRaisesRegex(C['PolicyConflict'],'ACTIVATION_SCOPE_CHANGED'):
-            C['_check_owner_transition'](dict(self.old,enabledOperations=['prepare']),desired,self.owner,'advance_activate',100)
-        with self.assertRaisesRegex(C['PolicyConflict'],'OWNER_MISMATCH'):C['_check_owner_transition'](self.old,desired,'other','advance_activate',100)
+            C['_check_owner_transition'](self.old,self.old,self.owner,'renew',110)
     def test_broker_exact_phase_and_ticket(self):
         p=dict(self.old,enabledOperations=['activate'],activationAdmissionSha256=self.ticket,activationAdmissionExpiresAt=160,authorizationLease=dict(owner=self.owner,expiresAt=160),ownerLifecycle=dict(self.old['ownerLifecycle'],action='advance_activate'))
         with patch('time.time',return_value=100):

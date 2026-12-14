@@ -493,7 +493,7 @@ def main():
     if os.geteuid()!=0 or Path(__file__).resolve(strict=True)!=BASE/'release-owner-provision.py':
         raise RuntimeError('OWNER_PROVISION_INSTALLED_ROOT_REQUIRED')
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action',choices=('inspect-validate','apply-validate','inspect-recover-validate','apply-recover-validate','inspect-legacy-release','apply-legacy-release','inspect-activate','apply-activate','inspect-terminal-release','apply-terminal-release','inspect-abandon-prepare','apply-abandon-prepare'))
+    parser.add_argument('action',choices=('inspect-validate','apply-validate','inspect-recover-validate','apply-recover-validate','inspect-legacy-release','apply-legacy-release','inspect-terminal-release','apply-terminal-release','inspect-abandon-prepare','apply-abandon-prepare'))
     parser.add_argument('--generation',required=True)
     parser.add_argument('--owner',required=True)
     parser.add_argument('--transaction')
@@ -503,18 +503,11 @@ def main():
     parser.add_argument('--witness-sha256')
     parser.add_argument('--observer-sha256')
     parser.add_argument('--history-sha256',help='Exact installed private legacy history approval document')
-    parser.add_argument('--activation-admission-sha256')
-    parser.add_argument('--activation-expires-at',type=float)
     parser.add_argument('--recovery-approval-sha256')
     args=parser.parse_args()
     if ((args.action=='apply-recover-validate')!=(args.recovery_approval_sha256 is not None)
             or (args.recovery_approval_sha256 is not None and not re.fullmatch('[a-f0-9]{64}',args.recovery_approval_sha256))):
         raise ValueError('OWNER_EXPIRED_PREPARED_APPROVAL_SCOPE')
-    applying_activation=args.action=='apply-activate'
-    if (applying_activation!=(args.activation_admission_sha256 is not None)
-            or applying_activation!=(args.activation_expires_at is not None)
-            or (applying_activation and not re.fullmatch('[a-f0-9]{64}',args.activation_admission_sha256))):
-        raise ValueError('OWNER_PROVISION_ACTIVATION_REQUEST_INVALID')
     legacy=args.action.endswith('legacy-release')
     terminal=args.action.endswith('terminal-release')
     abandon=args.action.endswith('abandon-prepare')
@@ -648,23 +641,6 @@ def main():
                 receipt=cas._release_owner_with_witness(BASE/'broker-policy.json',BASE/'broker.lock',BASE/'lock',
                     args.generation,args.owner,args.witness_sha256,witnessed_archive,trusted_uid=0,legacy_transaction_id=args.transaction)
                 result=dict(receipt=receipt,retirementArchive=archived,mutationPerformed=True,activationAuthorized=False)
-        elif args.action in ('inspect-activate','apply-activate'):
-            def activation_witness(generation,owner,transaction):
-                if (read_pinned(fd,'release-broker.py',args.broker_sha256)!=broker_raw
-                        or read_pinned(fd,'release-policy-cas.py',args.cas_sha256)!=cas_raw):
-                    raise RuntimeError('OWNER_ACTIVATION_OPERATOR_DRIFT')
-                result=broker.owner_activate_witness(generation,owner,transaction)
-                if (read_pinned(fd,'release-broker.py',args.broker_sha256)!=broker_raw
-                        or read_pinned(fd,'release-policy-cas.py',args.cas_sha256)!=cas_raw):
-                    raise RuntimeError('OWNER_ACTIVATION_OPERATOR_DRIFT')
-                return result
-            if args.action=='inspect-activate':
-                result=inspect_witness(cas,activation_witness,args.generation,args.owner,args.transaction)
-            else:
-                receipt=cas._advance_owner_activate(BASE/'broker-policy.json',BASE/'broker.lock',BASE/'lock',
-                    args.generation,args.owner,args.transaction,args.witness_sha256,args.activation_admission_sha256,
-                    args.activation_expires_at,activation_witness,trusted_uid=0)
-                result=dict(receipt=receipt,mutationPerformed=True,activationAuthorized=True)
         elif args.action in ('inspect-recover-validate','apply-recover-validate'):
             operators={'release-broker.py':args.broker_sha256,'release-policy-cas.py':args.cas_sha256,
                        'release-owner-provision.py':hashlib.sha256(Path(__file__).read_bytes()).hexdigest()}
