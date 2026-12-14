@@ -31,22 +31,20 @@ class Transition(unittest.TestCase):
         witness.assert_not_called()
         with self.assertRaisesRegex(C['PolicyConflict'],'OWNER_RENEWAL_RETIRED'):
             C['_check_owner_transition'](self.old,self.old,self.owner,'renew',110)
-    def test_broker_exact_phase_and_ticket(self):
-        p=dict(self.old,enabledOperations=['activate'],activationAdmissionSha256=self.ticket,activationAdmissionExpiresAt=160,authorizationLease=dict(owner=self.owner,expiresAt=160),ownerLifecycle=dict(self.old['ownerLifecycle'],action='advance_activate'))
-        with patch('time.time',return_value=100):
-            f=B['managed_phase_failure'];self.assertIsNone(f(p,'activate',self.tx))
-            self.assertEqual(f(p,'activate','f'*32),'RELEASE_TRANSACTION_PHASE_PIN_MISMATCH')
-            self.assertEqual(f(dict(p,activationAdmissionSha256='bad'),'activate',self.tx),'RELEASE_TRANSACTION_ACTIVATION_TICKET_INVALID')
-            self.assertEqual(f(dict(p,activationAdmissionExpiresAt=99),'activate',self.tx),'RELEASE_TRANSACTION_ACTIVATION_TICKET_INVALID')
-            self.assertEqual(f(dict(p,authorizationLease=dict(owner=self.owner,expiresAt=159)),'activate',self.tx),'RELEASE_TRANSACTION_ACTIVATION_TICKET_INVALID')
-            self.assertEqual(f(dict(p,ownerLifecycle=self.old['ownerLifecycle']),'activate',self.tx),'RELEASE_TRANSACTION_MANAGED_PHASE_NOT_ADMITTED')
-            self.assertEqual(f(dict(p,enabledOperations=['rollback']),'rollback',self.tx),'RELEASE_TRANSACTION_MANAGED_PHASE_NOT_ADMITTED')
+    def test_broker_retired_policy_cannot_dispatch_activation(self):
+        p=dict(self.old,enabledOperations=['activate'],activationAdmissionSha256=self.ticket,
+               activationAdmissionExpiresAt=160,authorizationLease=dict(owner=self.owner,expiresAt=160),
+               ownerLifecycle=dict(self.old['ownerLifecycle'],action='advance_activate'))
         run=Mock(return_value={'ok':True});fn=B['execute_operation']
-        with patch.dict(fn.__globals__,registry_status=lambda:{'registry':{'sourceSHA':self.sha}},run=run):
-            self.assertFalse(fn('activate',self.sha,p,expected_binding={})['ok']);run.assert_not_called()
-            self.assertFalse(fn('rollback',self.sha,p,expected_binding={'browsingPair':{},'pairedJournalBinding':{},'registrySha256':'a'*64})['ok']);run.assert_not_called()
-            self.assertTrue(fn('activate',self.sha,p,expected_binding={'browsingPair':{},'pairedJournalBinding':{},'registrySha256':'a'*64})['ok'])
-            run.assert_called_once_with('deploy',['apply','--registry-sha256','a'*64,'--activation-admission-sha256',self.ticket])
+        registry=Mock(return_value={'registry':{'sourceSHA':self.sha}})
+        with patch('time.time',return_value=100),patch.dict(fn.__globals__,registry_status=registry,run=run):
+            for op in ('prepare','validate','activate','rollback'):
+                self.assertEqual(fn(op,self.sha,p)['status'],'RELEASE_OWNER_LIFECYCLE_RETIRED')
+            registry.assert_not_called();run.assert_not_called()
+            current=dict(schemaVersion=1,authorizedSha=self.sha,enabledOperations=['activate'])
+            binding={'browsingPair':{},'pairedJournalBinding':{},'registrySha256':'a'*64}
+            self.assertTrue(fn('activate',self.sha,current,expected_binding=binding)['ok'])
+            run.assert_called_once_with('deploy',['apply','--registry-sha256','a'*64])
 class Canonical(unittest.TestCase):
     def setUp(self):
         def git(s,c):return dict(signed=s,canonical=c,tree='7'*40,parents=['8'*40,s],pr=1,signedObjectSha256='9'*64,canonicalObjectSha256='a'*64)
