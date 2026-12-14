@@ -348,3 +348,20 @@ copies remain until remaining runtime-parity and installer callers migrate.
 Native install still contains legacy account/ACL provisioning and is
 not qualified for current deployment. No privileged installation,
 unit enablement, runtime changes or ownership mutation.
+
+
+### M9: canonical Grants provisioning
+
+Infrastructure owns both Grants installers, both Grants unit definitions
+and the administrative grants-service-preflight.ps1. Preserve the later
+Console argument and worker-entrypoint fixes in the canonical semantic
+installer; require explicit Console source for its preflight and reject
+mismatch with the canonical unit. Status remains independent of source
+selection. Consumer build/routing preflights select Infrastructure
+explicitly, preserving the separate 8797 occupied-port guard.
+Remove five Console duplicates, with historical source at 57f0b48c.
+The new canonical regression exercises scratch copies with mocked
+systemd/CDP and host-command sentinels. No actual Grants worker launch,
+browser writes, form submission, or root installation. The existing
+checkout-bound semantic unit requires native sealed-release qualification
+before any fresh installation; retain the current installed services.
