@@ -13,13 +13,24 @@ Stage an additional **independent Edge process**, not a replacement for existing
 - Neither existing browser runtime nor the Console MCP server is restarted to install this worker.
 
 ## Preflight and controlled deployment
-From the repository root:
+From the reviewed Infrastructure checkout:
 
 ```bash
-bash ops/ubuntu/script/install-grants-browser.sh --check
-sudo bash ops/ubuntu/script/install-grants-browser.sh --install
-bash ops/ubuntu/script/install-grants-browser.sh --status
+python3 -I -B qualification/grants-installer-source-regression.py
+bash provision/install-grants-browser.sh --status
+bash provision/install-grants-web-worker.sh --status
 ```
+
+The two existing installers and unit definitions are canonical in
+Infrastructure/provision and Infrastructure/service. Their --check
+paths remain host preflights for a new installation, not tests against
+an already active Grants worker. The semantic worker check requires
+explicit CONSOLE_MCP_SOURCE_ROOT for its selected Console build.
+The Console consumer preflight scripts require explicit
+CONSOLE_MCP_INFRASTRUCTURE_ROOT for installer/unit checks.
+The legacy semantic unit still references an engineering checkout;
+native install is held pending sealed release and owner-contract
+qualification. Do not run --install as part of this source migration.
 
 Install is **opt-in** and root-only, with no prompt in the script. It rejects an existing unit, a busy port 9230, unhealthy legacy CDP 9223/9224, and a failed systemd unit verification. Installation creates only its own service user, state path, and unit. After startup it checks 9223/9224 retain their original CDP browser-instance IDs. On a failure after unit installation, rollback stops/disables/removes only the new service. State is retained for inspection. No restart or cleanup of existing services.
 

@@ -1,9 +1,11 @@
 $ErrorActionPreference='Stop'
 if(-not $IsLinux){throw 'Linux only'}
 $root=Split-Path -Parent $PSScriptRoot
+if (-not $env:CONSOLE_MCP_INFRASTRUCTURE_ROOT -or -not [System.IO.Path]::IsPathRooted($env:CONSOLE_MCP_INFRASTRUCTURE_ROOT)) { throw 'Set CONSOLE_MCP_INFRASTRUCTURE_ROOT to reviewed Infrastructure checkout' }
+$infrastructure = (Resolve-Path -LiteralPath $env:CONSOLE_MCP_INFRASTRUCTURE_ROOT).Path
 Push-Location $root
 try {
-  & bash -n 'ops/ubuntu/script/install-grants-web-worker.sh'
+  & bash -n (Join-Path $infrastructure 'provision/install-grants-web-worker.sh')
   if($LASTEXITCODE -ne 0){throw 'INSTALLER_SYNTAX_FAILED'}
   & node --check '../browser-mcp/playwright-worker/src/worker.js'
   if($LASTEXITCODE -ne 0){throw 'WORKER_SYNTAX_FAILED'}
