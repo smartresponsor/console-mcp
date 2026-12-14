@@ -1,5 +1,7 @@
 # NETMCP — OpenAI Tunnel transport without a second OAuth layer
 
+> M9 source disposition: the tmpfiles and 60-network-tunnel.conf sources now reside in Infrastructure/service and Infrastructure/service/console-mcp.service.d respectively. The historical staged activation below is not current authorization. Requalify owner, transport and release contracts before installation. Original Console source: d6e95aa9.
+
 Status: candidate implementation. **Not deployed**. Keep ChatGPT cutover OFF until live connector tests pass.
 
 ## Security boundary
