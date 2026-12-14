@@ -55,12 +55,21 @@ const punctuatedM2EntrypointPlan = buildChatGptEntrypointPlan({
   maxAutoIterations: 2,
 });
 assert.match(punctuatedM2EntrypointPlan.enrichedPrompt, /Original user request: console-mcp Live soak verification only\./);
-assert.equal(punctuatedM2EntrypointPlan.daemon.maxAutoIterations, 5, "M1/M2/M3/M4 requests must be normalized upward to the CMCP minimum budget of five");
+assert.equal(punctuatedM2EntrypointPlan.daemon.maxAutoIterations, 2, "M2 must remain exact");
 assert.doesNotMatch(punctuatedM2EntrypointPlan.enrichedPrompt, /Original user request:[^\r\n]*\bM2\b|milestone/i);
 const m4EntrypointPlan = buildChatGptEntrypointPlan({ rawPrompt: "Cmcp go console-mcp M4", workspacePath: "D:\\PhpstormProjects\\www\\mcp\\console-mcp", componentName: "console-mcp", taskPreset: "repo_rc_implementation", maxAutoIterations: 4 });
-assert.equal(m4EntrypointPlan.daemon.maxAutoIterations, 5, "M4 must normalize upward to M5");
+assert.equal(m4EntrypointPlan.daemon.maxAutoIterations, 4, "M4 must remain exact");
 const defaultEntrypointPlan = buildChatGptEntrypointPlan({ rawPrompt: "Cmcp go console-mcp", workspacePath: "D:\\PhpstormProjects\\www\\mcp\\console-mcp", componentName: "console-mcp", taskPreset: "repo_rc_implementation" });
 assert.equal(defaultEntrypointPlan.daemon.maxAutoIterations, 5, "omitted M must default to M5");
+for (const executionMode of ["go", "adopt"]) {
+  const input = { rawPrompt: "repository implementation", taskPreset: "repo_rc_implementation", executionMode };
+  for (let budget = 1; budget <= 100; budget++) {
+    assert.equal(buildChatGptEntrypointPlan({ ...input, maxAutoIterations: budget }).daemon.maxAutoIterations, budget);
+  }
+  for (const invalid of [0, 101, -1, 1.5, NaN, Infinity, null]) {
+    assert.throws(() => buildChatGptEntrypointPlan({ ...input, maxAutoIterations: invalid }), RangeError);
+  }
+}
 const m6EntrypointPlan = buildChatGptEntrypointPlan({ rawPrompt: "Cmcp go console-mcp M6", workspacePath: "D:\\PhpstormProjects\\www\\mcp\\console-mcp", componentName: "console-mcp", taskPreset: "repo_rc_implementation", maxAutoIterations: 6 });
 assert.equal(m6EntrypointPlan.daemon.maxAutoIterations, 6, "M6+ must preserve the explicitly requested larger budget");
 assert.equal(/\{\{[^}]+\}\}/.test(m10EntrypointPlan.enrichedPrompt), false, "enriched prompt must not contain unresolved template variables");
