@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import { chromium } from '../playwright-worker/node_modules/@playwright/test/index.mjs';
 import { sessionIdentity } from '../playwright-worker/src/action-identity.js';
 import { assertFreshExpectation, observeExpectedOutcome } from '../playwright-worker/src/expected-outcome.js';
-import { settleSubmitPostcondition } from '../playwright-worker/src/submit-postcondition.js';
+import { observeBoundSubmitOutcome, settleSubmitPostcondition } from '../playwright-worker/src/submit-postcondition.js';
 
 const modes = ['visible', 'delayed', 'stale', 'hidden', 'hidden-ancestor', 'unrelated', 'validation', 'unbound'];
 const server = createServer((req, res) => {
@@ -35,10 +35,13 @@ try {
     const expectedOutcome = mode === 'unbound' ? null : {
       url, element: { selector: '#save-result[role="status"]', text: 'Changes saved' }
     };
-    const observe = async () => {
+    const readIdentity = async () => {
       const { targetInfo } = await cdp.send('Target.getTargetInfo');
+      return {targetId: targetInfo.targetId, browserSessionId: sessionIdentity(context)};
+    };
+    const observe = async () => {
       return {
-        targetId: targetInfo.targetId, browserSessionId: sessionIdentity(context), url: page.url(),
+        ...await readIdentity(), url: page.url(),
         visibleText: await page.locator('body').innerText(),
         expectedObservation: await observeExpectedOutcome(page, expectedOutcome),
       };
@@ -55,6 +58,11 @@ try {
       before, expectedOutcome, requireIdentity: true, maxAttempts: 3, intervalMs: 0,
       sleep: async () => { if (mode === 'delayed') await page.evaluate(() => window.showResult()); },
       readSnapshot: async () => {
+        if (expectedOutcome) return observeBoundSubmitOutcome({
+          target: page, before, expected: expectedOutcome, readIdentity,
+          // This local fixture contains no login/challenge boundary.
+          assertNoBoundary: async () => {}
+        });
         const after = await observe();
         return { after, visibleText: after.visibleText };
       }
@@ -62,12 +70,27 @@ try {
     const expected = mode === 'visible' || mode === 'delayed' ? 'WEB_SUBMIT_VERIFIED' :
       mode === 'validation' ? 'WEB_SUBMIT_VALIDATION_FAILED' : 'WEB_SUBMIT_POSTCONDITION_UNVERIFIED';
     assert.equal(result.status, expected, mode);
+    if (expectedOutcome && result.verified) {
+      assert.equal(result.after.targetId, before.targetId);
+      assert.equal('fields' in result.after, false, 'post-submit proof must not read or expose form values');
+    }
     assert.equal(result.retrySafe, false, mode);
     assert.equal(result.externalActionMayHaveOccurred, true, mode);
     assert.equal(page.url(), url, mode);
     assert.equal(await page.evaluate(() => window.saves), 1, mode);
     if (mode === 'delayed') assert.equal(result.observationAttempts, 2);
   }
+  const before = {targetId:'a'.repeat(32),browserSessionId:'original'};
+  await assert.rejects(observeBoundSubmitOutcome({
+    target: page, before, expected: {element:{selector:'#save-result',text:'Changes saved'}},
+    readIdentity: async()=>({...before,targetId:'b'.repeat(32)}),
+    assertNoBoundary: async()=>assert.fail('foreign target must not be observed')
+  }), {webStatus:'WEB_TARGET_STALE'});
+  await assert.rejects(observeBoundSubmitOutcome({
+    target: page, before, expected: {element:{selector:'#save-result',text:'Changes saved'}},
+    readIdentity: async()=>before,
+    assertNoBoundary: async()=>{throw Error('fixture human boundary');}
+  }), /fixture human boundary/);
   console.log(`WEB_SPA_SAVE_POSTCONDITION_PASS ${modes.length}/${modes.length}`);
 } finally {
   await browser?.close();

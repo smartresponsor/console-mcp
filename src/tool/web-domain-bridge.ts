@@ -102,7 +102,9 @@ export function registerWebDomainBridgeTools(server: McpServer, authConfig: Cons
     }
 
     server.registerTool(consoleName, {
-      description: definition.description + (["write.web.form.proposal.preview", "write.web.form.fill"].includes(consoleName)
+      description: definition.description + (consoleName === "read_.web.page.capture"
+        ? " To reconcile an existing action, send only actionEvidenceId and the browserSession returned by that action (isolated, visible, or grants). Do not include a target, screenshot, or workflow options. Never replay the action."
+        : "") + (["write.web.form.proposal.preview", "write.web.form.fill"].includes(consoleName)
         ? " Local secrets use one or two exact password fields sharing a secretRef in the visible session. Never pass credential values. Authorize the complete field set with one receipt; filling never submits and requires local quarantine cleanup afterward."
         : "") + (consoleName === "write.web.page.click" ? " Explicit optional-cookie rejection uses cookieConsentAction=reject_optional, approved=true, expectedUrl, exact target and revisions. Never accept all cookies or supply a click selector for this action." : ""),
       inputSchema: typeof (definition.inputSchema as z.ZodObject<z.ZodRawShape>).extend === "function"
@@ -127,9 +129,15 @@ export function registerWebDomainBridgeTools(server: McpServer, authConfig: Cons
         return textResult({ok:false,status:"WEB_WORKFLOW_DISPATCH_REQUIRED",automatic_retry_allowed:false});
       if (consoleName === "read_.web.page.capture" && "actionEvidenceId" in rawInput) {
         const session=rawInput.browserSession;
-        if (!["isolated","visible","grants"].includes(String(session)) || Object.keys(rawInput).some(k=>!["actionEvidenceId","browserSession"].includes(k)))
-          return textResult({ok:false,status:"WEB_ACTION_EVIDENCE_LOOKUP_DENIED",automatic_retry_allowed:false});
-        const observed=await callWebDomainWorker({...definition,route:"/action-evidence-status",access:"read"},{actionEvidenceId:rawInput.actionEvidenceId},session as "isolated"|"visible"|"grants");
+        const validSession = session === "isolated" || session === "visible" || session === "grants";
+        const mixedRequest = Object.keys(rawInput).some(k => !["actionEvidenceId", "browserSession"].includes(k));
+        if (!validSession || mixedRequest) return textResult({
+          ok:false,status:"WEB_ACTION_EVIDENCE_LOOKUP_DENIED",
+          reason: mixedRequest ? "MIXED_CAPTURE_AND_EVIDENCE_INPUT" : "ORIGINAL_BROWSER_SESSION_REQUIRED",
+          recommended_action:"Send only actionEvidenceId and the original action's browserSession. Do not repeat the action.",
+          automatic_retry_allowed:false
+        });
+        const observed=await callWebDomainWorker({...definition,route:"/action-evidence-status",access:"read"},{actionEvidenceId:rawInput.actionEvidenceId},session);
         return textResult({...observed,actionEvidenceScope:"worker",automatic_retry_allowed:false,manual_reconciliation_required:true});
       }
       const requestedSession = rawInput.browserSession === "grants" ? "grants" : rawInput.browserSession === "visible" || (!rawInput.browserSession && consoleName === "write.web.form.proposal.preview") || (!rawInput.browserSession && consoleName.startsWith("write.web.form.") && typeof rawInput.expectedTargetId === "string") ? "visible" : "isolated";
@@ -359,6 +367,12 @@ async function callWebDomainWorker(definition: WebDomainDefinition, payload: unk
 
   const timeoutMs = resolveWebWorkerTimeout(payload);
   const actionEvidenceId=isRecord(payload)&&typeof payload.actionEvidenceId==="string"?payload.actionEvidenceId:undefined;
+  // Emit the exact, session-scoped read request after an uncertain write.
+  // Clients must not guess a session, carry over capture options, or replay.
+  const evidenceRef = actionEvidenceId ? {actionEvidenceId,browserSession} : {};
+  const evidenceLookup = actionEvidenceId && definition.access === "write"
+    ? {actionEvidenceLookup:{tool:"read_.web.page.capture",arguments:{actionEvidenceId,browserSession}}}
+    : {};
   const body = JSON.stringify(payload ?? {});
   const token = process.env.BROWSER_MCP_BROWSER_WORKER_TOKEN || "";
 
@@ -374,25 +388,25 @@ async function callWebDomainWorker(definition: WebDomainDefinition, payload: unk
     const parsed = parseJsonObject(response.body);
     if (parsed) {
       if (actionEvidenceId && parsed.actionEvidenceId !== undefined && parsed.actionEvidenceId !== actionEvidenceId) {
-        return {ok:false,status:"WEB_ACTION_EVIDENCE_ID_MISMATCH",actionEvidenceId,browserSession,outcome_unknown:true,automatic_retry_allowed:false,manual_reconciliation_required:true};
+        return {ok:false,status:"WEB_ACTION_EVIDENCE_ID_MISMATCH",...evidenceRef,...evidenceLookup,outcome_unknown:true,automatic_retry_allowed:false,manual_reconciliation_required:true};
       }
       if (actionEvidenceId && definition.access === "write" && parsed.ok === true
           && (parsed.actionEvidenceId !== actionEvidenceId || parsed.actionEvidenceScope !== "worker"
             || typeof parsed.actionEvidenceSha256 !== "string" || !/^[a-f0-9]{64}$/.test(parsed.actionEvidenceSha256)
             || parsed.verified !== true || parsed.outcome_unknown === true || parsed.retrySafe !== false)) {
-        return {ok:false,status:"WEB_ACTION_EVIDENCE_TERMINAL_UNVERIFIED",actionEvidenceId,browserSession,outcome_unknown:true,automatic_retry_allowed:false,manual_reconciliation_required:true};
+        return {ok:false,status:"WEB_ACTION_EVIDENCE_TERMINAL_UNVERIFIED",...evidenceRef,...evidenceLookup,outcome_unknown:true,automatic_retry_allowed:false,manual_reconciliation_required:true};
       }
       if (typeof parsed.status === "number") {
-        return { ...parsed, http_status: parsed.status, status: parsed.ok === true ? "WEB_BROWSER_WORKER_RESPONSE" : "WEB_BROWSER_WORKER_ERROR", ...(actionEvidenceId?{actionEvidenceId,browserSession}:{}) };
+        return { ...parsed, http_status: parsed.status, status: parsed.ok === true ? "WEB_BROWSER_WORKER_RESPONSE" : "WEB_BROWSER_WORKER_ERROR", ...evidenceRef,...(parsed.ok === true ? {} : evidenceLookup) };
       }
       // Provider owns time-bounded rate limits. Never rotate or restart Edge on quota denial.
       const expected=isRecord(payload) ? (typeof payload.expectedTargetId==="string"?payload.expectedTargetId:typeof payload.targetId==="string"?payload.targetId:undefined) : undefined;
-      return {...parsed,...(actionEvidenceId?{actionEvidenceId,browserSession}: {}),
+      return {...parsed,...evidenceRef,...(parsed.ok === true && parsed.verified === true ? {} : evidenceLookup),
         console_outcome:classifyWebConsumerOutcome(parsed,expected)};
     }
 
     if(actionEvidenceId && definition.access === "write") {
-      return {ok:false,status:"WEB_ACTION_EVIDENCE_RESPONSE_UNVERIFIED",actionEvidenceId,browserSession,outcome_unknown:true,automatic_retry_allowed:false,manual_reconciliation_required:true};
+      return {ok:false,status:"WEB_ACTION_EVIDENCE_RESPONSE_UNVERIFIED",...evidenceRef,...evidenceLookup,outcome_unknown:true,automatic_retry_allowed:false,manual_reconciliation_required:true};
     }
     return {
       ok: response.statusCode >= 200 && response.statusCode < 300,
@@ -410,7 +424,7 @@ async function callWebDomainWorker(definition: WebDomainDefinition, payload: unk
       status: error instanceof Error && /request timed out/.test(error.message)
         ? "WEB_BROWSER_WORKER_TIMEOUT" : "WEB_BROWSER_WORKER_DOWN",
       outcome_unknown: definition.access === "write",
-      ...(actionEvidenceId?{actionEvidenceId,browserSession,manual_reconciliation_required:true}:{}),
+      ...evidenceRef,...evidenceLookup,...(actionEvidenceId && definition.access === "write" ? {manual_reconciliation_required:true} : {}),
       automatic_retry_allowed: false,
       capability: definition.capabilityName,
       route: definition.route,
