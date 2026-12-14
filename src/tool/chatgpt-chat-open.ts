@@ -2713,6 +2713,8 @@ export async function submitBrowserSession(input: z.infer<typeof browserSessionS
   const result = await executorSubmitDraft({
     ports: input.ports,
     targetId: input.expectedTargetId,
+    expectedDraftHash: input.expectedDraftHash,
+    expectedDraftLength: input.expectedDraftLength,
     confirmSubmit: true,
     timeoutMs: input.timeoutMs,
   });
