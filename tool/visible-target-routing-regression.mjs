@@ -26,25 +26,30 @@ assert.deepEqual(calls,expectedCalls,'An explicit new-tab target must resolve it
 
  // Exact unbound DOM capture must route to the independently verified owner.
  const domTarget = 'A'.repeat(32);
- async function captureDomFixture(owners, browserSession) {
+ async function captureDomFixture(owners, browserSession, nativeProof = true) {
    const inspected = [], dispatched = [];
    let handler;
-   const proof = port => ({
-     ok: owners.includes(port), status: 'VISIBLE_TARGET_BOUND',
-     reason: owners.includes(port) ? 'VERIFIED' : 'BROWSER_TARGET_STALE',
+   const probes = [];
+   const proof = (port, target, background) => {
+     probes.push({port, target, background});
+     const visible = nativeProof && !background && owners.includes(port);
+     return {
+     ok: owners.includes(port) && (background || visible), status: background ? 'BACKGROUND_TARGET_BOUND' : 'VISIBLE_TARGET_BOUND',
+     reason: !owners.includes(port) ? 'BROWSER_TARGET_STALE' : nativeProof || background ? 'VERIFIED' : 'VISIBILITY_UNKNOWN',
      states: ['CDP_CONNECTED'], evidence: {...evidence(port), targetId: domTarget},
-     visibility_verified: owners.includes(port), user_interaction_ready: owners.includes(port)
-   });
+     visibility_verified: visible, user_interaction_ready: visible
+     };
+   };
    const server = enforceVisibleBrowserTools({registerTool(_n,_c,h){handler=h;}}, {
-     select: async ports => { inspected.push(ports[0]); return proof(ports[0]); },
-     inspect: async ({port}) => proof(port)
+     select: async (ports, target, _id, background) => { inspected.push(ports[0]); return proof(ports[0], target, background); },
+     inspect: async ({port, targetId, background}) => proof(port, targetId, background)
    });
    server.registerTool('read_.web.page.capture.dom',{},async input => {
      dispatched.push(input);
      return {content:[{type:'text',text:JSON.stringify({ok:true,status:'PAGE_CAPTURED',targetId:input.targetId})}]};
    });
    const response = await handler({targetId:domTarget,...(browserSession ? {browserSession} : {})});
-   return {body:JSON.parse(response.content[0].text),inspected,dispatched};
+   return {body:JSON.parse(response.content[0].text),inspected,dispatched,probes};
  }
  for (const port of expectedCalls) {
    const result = await captureDomFixture([port]);
@@ -59,6 +64,21 @@ assert.deepEqual(calls,expectedCalls,'An explicit new-tab target must resolve it
  assert.equal(missing.body.ok,false);
  assert.equal(missing.dispatched.length,0);
  if (process.platform !== 'win32') {
+   const expected = {port:9224, target:domTarget, background:false};
+   const visible = await captureDomFixture([9224], 'visible');
+   assert.deepEqual(visible.probes, [expected, expected]);
+   assert.equal(visible.body.visible_session.visibility_verified, true);
+   assert.equal(visible.dispatched.length, 1);
+   const unknown = await captureDomFixture([9224], 'visible', false);
+   assert.deepEqual(unknown.probes, [expected]);
+   assert.equal(unknown.body.ok, false);
+   assert.equal(unknown.dispatched.length, 0);
+   const isolated = await captureDomFixture([9223], 'isolated');
+   assert.equal(isolated.body.ok, true);
+   assert.deepEqual(isolated.inspected, [9223]);
+   const passive = await captureDomFixture([9224]);
+   assert.equal(passive.body.visible_session.status, 'BACKGROUND_TARGET_BOUND');
+   assert.equal(passive.body.visible_session.visibility_verified, false);
    const mismatch = await captureDomFixture([9223],'visible');
    assert.equal(mismatch.body.ok,false);
    assert.deepEqual(mismatch.inspected,[9224]);
