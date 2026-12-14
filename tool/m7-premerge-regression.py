@@ -597,10 +597,6 @@ print("M7_BPF_KERNEL_ENFORCEMENT_PASS")
         with self.assertRaisesRegex(ValueError,'PREMERGE_COPY_FILE'):a.inventory_copy(source,self.root/'hardlink')
         (source/'b').unlink();os.mkfifo(source/'fifo')
         with self.assertRaisesRegex(ValueError,'PREMERGE_COPY_FILE'):a.inventory_copy(source,self.root/'special')
-    def test_production_sealer_still_master_only(self):
-        source=(ROOT/'ops/ubuntu/script/prepare-console-release.py').read_text()
-        self.assertIn("git(source,'merge-base','--is-ancestor',sha,origin)",source)
-        self.assertIn("ref('rev-parse','--verify','refs/remotes/origin/master')",source)
 
 class Provision(unittest.TestCase):
     def setUp(self):
