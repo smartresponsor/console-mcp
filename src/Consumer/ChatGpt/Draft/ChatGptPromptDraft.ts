@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { hashChatGptArtifactText } from "../ArtifactGuard/ChatGptArtifactGuard.js";
 import type { BrowserSessionOptions, ChatGptTarget } from "../../../service/browser-session-executor.js";
 import { verifyDraft } from "./ChatGptDraftVerifier.js";
@@ -30,6 +31,14 @@ export function createChatGptPromptDraft(deps: PromptDraftDependencies) {
     if (!target.web_socket_debugger_url) return { ok: false, status: "NEED_DEVTOOLS_WEBSOCKET", selected: deps.compactChatGptTarget(target), submitted: false };
     const before = await deps.readInputSnapshot(target, input.timeoutMs);
     const beforeText = typeof before.text === "string" ? before.text : "";
+    const exactHref=input.expectedChatId ? "https://chatgpt.com/c/"+input.expectedChatId : null;
+    const rawHash=(value:string)=>createHash("sha256").update(value,"utf8").digest("hex");
+    if(exactHref && (input.allowOverwrite===true || target.id!==input.targetId || target.chat_id!==input.expectedChatId || before.href!==exactHref || before.ok!==true || before.visibleCandidateCount!==1))
+      return {ok:false,status:"EXACT_DRAFT_BINDING_UNVERIFIED",submitted:false,mutation_attempted:false,automatic_retry_allowed:false};
+    if(exactHref && beforeText.length>0) {
+      if(beforeText!==input.prompt) return {ok:false,status:"EXACT_DRAFT_COMPOSER_NOT_EMPTY",submitted:false,mutation_attempted:false,automatic_retry_allowed:false};
+      return {ok:true,status:"EXACT_DRAFT_ALREADY_PRESENT",target_id:target.id,chat_id:target.chat_id,exact_draft_sha256:rawHash(beforeText),exact_draft_length:beforeText.length,submitted:false,mutation_attempted:false};
+    }
     const normalizedBeforeText = normalizeComposerOwnershipText(beforeText);
     const beforeHash = normalizedBeforeText.length > 0 ? hashChatGptArtifactText(normalizedBeforeText) : null;
     if (input.allowOverwrite === true && input.expectedExistingHash && beforeHash !== input.expectedExistingHash) {
@@ -73,6 +82,11 @@ export function createChatGptPromptDraft(deps: PromptDraftDependencies) {
     const focus = await deps.safeEvaluateInTarget(target.web_socket_debugger_url, deps.buildComposerFocusExpression(input.allowOverwrite === true), deps.normalizeTimeout(input.timeoutMs), "INPUT_FOCUS_EVALUATION_FAILED");
     if (asRecord(focus).ok !== true) {
       return { ok: false, status: "INPUT_FOCUS_BLOCKED", target_id: target.id ?? null, port: target.port, selected: deps.compactChatGptTarget(target), focus, submitted: false };
+    }
+    if(exactHref) {
+      const check=await deps.readInputSnapshot(target,input.timeoutMs);
+      if(asRecord(focus).href!==exactHref || check.href!==exactHref || check.ok!==true || check.visibleCandidateCount!==1 || check.text!=="")
+        return {ok:false,status:"EXACT_DRAFT_PREINSERT_CHANGED",submitted:false,mutation_attempted:false,automatic_retry_allowed:false};
     }
     const replacingSelection = input.allowOverwrite === true && beforeText.trim().length > 0;
     let clearResult: Record<string, unknown> | null = null;
@@ -135,6 +149,12 @@ export function createChatGptPromptDraft(deps: PromptDraftDependencies) {
     // Only the post-write DOM snapshot is authoritative. The draft object's activeText/afterText
     // fields echo the requested prompt and cannot prove where CDP Input.insertText actually landed.
     const actual = typeof after.text === "string" ? after.text : "";
+    if(exactHref) {
+      const ok=draftRecord.ok===true && after.href===exactHref && after.visibleCandidateCount===1 && actual===input.prompt;
+      return {ok,status:ok?"EXACT_DRAFT_WRITTEN":"EXACT_DRAFT_OUTCOME_UNVERIFIED",target_id:target.id,chat_id:target.chat_id,
+        exact_draft_sha256:ok?rawHash(actual):null,exact_draft_length:ok?actual.length:null,submitted:false,
+        mutation_attempted:true,outcome_unknown:!ok,automatic_retry_allowed:false};
+    }
     const verification = verifyDraft(input.prompt, actual);
     const ok = draftRecord.ok === true && actual.length > 0 && verification.draft_verification !== "MISMATCH";
     return {

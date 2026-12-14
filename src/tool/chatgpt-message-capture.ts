@@ -278,6 +278,61 @@ async function exactAssistantControl(input: ExactInput, mode: "copy"|"activate",
   } catch { return exactUnknown("EXACT_CONTROL_TRANSPORT_OUTCOME_UNKNOWN"); }
 }
 
+/** Opt-in text-only submit on an already bound conversation. Legacy submit is separate. */
+export async function submitExactBoundDraft(input:{ports:number[];targetId:string;chatId:string;hash:string;length:number;timeoutMs:number}):Promise<Record<string,unknown>> {
+  const bound=await findChatGptTarget({ports:input.ports,expectedTargetId:input.targetId,preferredChatId:input.chatId,requireChatId:true,maxMessages:100,timeoutMs:input.timeoutMs});
+  const t=bound.target, href="https://chatgpt.com/c/"+input.chatId;
+  if(!bound.ok||!t?.web_socket_debugger_url||t.id!==input.targetId||t.chat_id!==input.chatId||t.url!==href)
+    return {...exactDenied("EXACT_SUBMIT_TARGET_MISMATCH"),submitted:false};
+  try {
+    const raw=await callDevToolsRuntimeEvaluate(t.web_socket_debugger_url,buildExactBoundSubmitExpression(href,input.hash,input.length),input.timeoutMs,true);
+    const result=raw && typeof raw==="object"?raw as Record<string,unknown>:{};
+    if(result.ok===true&&result.submitted===true&&result.fresh_user_message===true&&result.user_message_hash===input.hash)
+      return {...result,target_id:t.id,chat_id:t.chat_id,automatic_retry_allowed:false};
+    if(result.mutation_attempted===false)return {...exactDenied(String(result.status??"EXACT_SUBMIT_BLOCKED")),submitted:false};
+    return {...exactUnknown(String(result.status??"EXACT_SUBMIT_OUTCOME_UNKNOWN")),submitted:false};
+  } catch {return {...exactUnknown("EXACT_SUBMIT_TRANSPORT_OUTCOME_UNKNOWN"),submitted:false};}
+}
+
+export function buildExactBoundSubmitExpression(href:string,hash:string,length:number):string {
+  return "(async()=>{const expected="+JSON.stringify({href,hash,length})+";const read=()=>"+buildConversationStateExpression(100,true)+";"+String.raw`
+  const deny=status=>({ok:false,status,submitted:false,mutation_attempted:false,outcome_unknown:false});
+  const unknown=status=>({ok:false,status,submitted:false,mutation_attempted:true,outcome_unknown:true});
+  const visible=node=>{if(!node)return false;for(let n=node;n;n=n.parentElement){const s=getComputedStyle(n);if(n.hidden||n.getAttribute('aria-hidden')==='true'||s.display==='none'||s.visibility==='hidden'||Number(s.opacity)===0)return false;}const r=node.getBoundingClientRect();return r.width>0&&r.height>0;};
+  const digest=async text=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text))),v=>v.toString(16).padStart(2,'0')).join('');
+  const ready=()=>{
+    if(location.href!==expected.href||document.visibilityState!=='visible'||!document.hasFocus())return null;
+    const state=read(),composer=state.internalComposer;
+    if(state.generating||state.toolBusy||state.composerActionMode!=='send'||state.clientStreamError.detected||!composer||
+       !visible(composer)||!composer.matches('#prompt-textarea,[data-testid="prompt-textarea"]')||state.messages.length>=100||
+       (state.messages.length>0&&state.messages.at(-1).role!=='assistant'))return null;
+    const form=composer.closest('form');if(!form||form.querySelector('[data-testid*="attachment" i],[data-testid*="file-chip" i],[aria-busy="true"]'))return null;
+    if(Array.from(document.querySelectorAll('[role="dialog"],[aria-modal="true"]')).some(visible))return null;
+    const candidates=Array.from(form.querySelectorAll('button[data-testid="send-button"],button[data-testid="composer-submit-button"],button[aria-label="Send prompt"],button[aria-label="Send message"],button[type="submit"]')).filter(visible);
+    if(candidates.length!==1)return null;
+    const button=candidates[0];if(button.disabled||button.getAttribute('aria-disabled')==='true'||button.closest('[inert]'))return null;
+    const r=button.getBoundingClientRect(),hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
+    if(!hit||(hit!==button&&!button.contains(hit)))return null;
+    return {composer,button,text:String(composer.value??composer.innerText??composer.textContent??''),messages:state.messages};
+  };
+  const before=ready();if(!before)return deny('EXACT_SUBMIT_NOT_READY');
+  if(before.text.length!==expected.length||await digest(before.text)!==expected.hash)return deny('EXACT_SUBMIT_DRAFT_MISMATCH');
+  const fresh=ready();
+  if(!fresh||fresh.composer!==before.composer||fresh.button!==before.button||fresh.text!==before.text||JSON.stringify(fresh.messages)!==JSON.stringify(before.messages))return deny('EXACT_SUBMIT_PRECLICK_CHANGED');
+  try{fresh.button.click();}catch{return unknown('EXACT_SUBMIT_CLICK_UNKNOWN');}
+  try{for(let i=0;i<25;i++){
+    await new Promise(resolve=>setTimeout(resolve,100));
+    if(location.href!==expected.href||!document.hasFocus())return unknown('EXACT_SUBMIT_CONTEXT_LOST');
+    const messages=read().messages,n=before.messages.length;
+    if(messages.length<=n)continue;
+    if(JSON.stringify(messages.slice(0,n))!==JSON.stringify(before.messages)||messages[n]?.role!=='user')return unknown('EXACT_SUBMIT_UNEXPECTED_MESSAGE');
+    if(messages[n].text!==before.text||await digest(messages[n].text)!==expected.hash)return unknown('EXACT_SUBMIT_USER_MESSAGE_MISMATCH');
+    return {ok:true,status:'EXACT_BOUND_DRAFT_SUBMITTED',submitted:true,fresh_user_message:true,user_message_hash:expected.hash,mutation_attempted:true,outcome_unknown:false};
+  }}catch{return unknown('EXACT_SUBMIT_POSTCONDITION_UNAVAILABLE');}
+  return unknown('EXACT_SUBMIT_POSTCONDITION_UNVERIFIED');})()
+`;
+}
+
 async function clickLatestAssistantMessageControl(input: z.infer<typeof messageControlClickInputSchema>): Promise<Record<string, unknown>> {
   const tabResult = await findChatGptTarget(input);
   if (!tabResult.ok || tabResult.target === null) {

@@ -41,6 +41,7 @@ export type BrowserSessionOptions = {
   title?: string;
   allowOverwrite?: boolean;
   expectedExistingHash?: string;
+  expectedChatId?: string;
   allowGuestRootSession?: boolean;
   requireComposerScopedFileInput?: boolean;
   profileDir?: string;
