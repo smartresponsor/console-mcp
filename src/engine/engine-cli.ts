@@ -1,3 +1,4 @@
+import {legacyOrchestrationHeld,legacyOrchestrationDenied} from "./legacy-orchestration-admission.js";
 import { resolveMcpSiblingRepository } from "../service/mcp-sibling-repository.js";
 import { mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
 import { durableEngineAppend } from "./EngineDurablePublication.js";
@@ -88,6 +89,9 @@ const COMPONENT_WORKSPACE: Record<string, string> = {
 
 async function main(): Promise<void> {
   const [command, ...args] = process.argv.slice(2);
+  if(legacyOrchestrationHeld()&&!["status","task-status","event-tail","control-status","help","--help","-h"].includes(command??"status")){
+    printJson(legacyOrchestrationDenied());process.exitCode=1;return;
+  }
   await ensureRuntime();
 
   try {

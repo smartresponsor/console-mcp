@@ -17,6 +17,7 @@ import { recordCmcpGoTrace } from "../Infrastructure/Diagnostics/RuntimeDiagnost
 import { assertAllowedRoot } from "../Policy/PathGuard.js";
 import { buildConsoleMutationToolRegistration, buildConsoleToolRegistration, textResult } from "./common.js";
 import { submitExactBoundDraft } from "./chatgpt-message-capture.js";
+import {legacyOrchestrationHeld,legacyOrchestrationDenied} from "../engine/legacy-orchestration-admission.js";
 import { startChatGptRunLoopDaemon } from "./implementation-run-capture.js";
 import { assertConsoleToolCatalogContains } from "./catalog.js";
 import { spawn } from "node:child_process";
@@ -602,6 +603,7 @@ async function adoptChatGptChatIntoTaskBank(policy: ConsolePolicy, baseDir: stri
     };
   }
 
+  if(legacyOrchestrationHeld())return legacyOrchestrationDenied();
   const resolved = input.locator
     ? await resolveChatGptAdoptionTargetByLocator(policy, input.ports, input.locator, input.componentName, input.workspacePath, input.timeoutMs)
     : await resolveChatGptAdoptionTarget(input.ports, input.preferredChatId, input.requireSingleChat, input.timeoutMs);
@@ -2788,6 +2790,7 @@ async function runBrowserSessionCmcpGo(policy: ConsolePolicy, baseDir: string, i
     };
   }
 
+  if(legacyOrchestrationHeld())return legacyOrchestrationDenied();
   if (input.executorMode === "browser") {
     return await executeBrowserSessionCmcpGo(policy, baseDir, input, workspacePath, componentName, plan, enrichedPrompt, enrichedPromptHash);
   }
@@ -3380,6 +3383,7 @@ async function startChatGptEntrypoint(policy: ConsolePolicy, baseDir: string, in
     };
   }
 
+  if(legacyOrchestrationHeld())return legacyOrchestrationDenied();
   const opened = await openChatGptChatDraft(policy, {
     ports: input.ports,
     url: input.url,
