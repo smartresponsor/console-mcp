@@ -52,6 +52,29 @@ class WorkerLayoutTest(unittest.TestCase):
             child.terminate.assert_called_once_with()
             child.wait.assert_called_once_with(timeout=10)
 
+    def test_transient_misses_and_confirmed_instance_changes(self):
+        def version(value):
+            return io.StringIO('{"webSocketDebuggerUrl":"' + value + '"}')
+        responses = [version('one'), OSError(), OSError(), version('one'),
+                     version('two'), OSError(), OSError(), OSError(), version('two')]
+        children = [Mock(), Mock(), Mock()]
+        for child in children:
+            child.poll.return_value = None
+        trace = []
+        with patch.dict(os.environ, dict(PAIR, BROWSER_MCP_BROWSER_WORKER_TOKEN='fixture'), clear=True), \
+                patch('os.path.isfile', return_value=True), patch('os.access', return_value=True), \
+                patch('signal.signal') as term, patch('urllib.request.urlopen', side_effect=responses), \
+                patch('subprocess.Popen', side_effect=children) as launch, patch('time.sleep') as sleep:
+            def step(_):
+                trace.append((launch.call_count, sum(c.terminate.call_count for c in children)))
+                if len(trace) == len(responses):
+                    term.call_args.args[1]()
+            sleep.side_effect = step
+            runpy.run_path(str(SOURCE))
+        self.assertEqual(trace, [(1, 0), (1, 0), (1, 0), (1, 0), (2, 1),
+                                 (2, 1), (2, 1), (2, 2), (3, 2)])
+        children[2].terminate.assert_called_once_with()
+
     def test_canonical(self):
         self.exercise()
 
