@@ -19,7 +19,11 @@ Review the intended Git diff first. Preserve unrelated working-tree changes. Bui
 
 The system Visible Worker installer and unit are owned by
 [Infrastructure](https://github.com/smartresponsor/infrastructure/tree/master).
-Do not run the historical checkout installer or exchange checkout dist.
+Do not run the historical checkout installer or exchange checkout dist. The old
+`tool/visible-tabs-stage.ps1` checkout manifest helper is archived at
+[c0e4521a](https://github.com/smartresponsor/console-mcp/blob/c0e4521a36654b7cdade80653be7a16e07382865/tool/visible-tabs-stage.ps1);
+use the canonical Deployment source qualification and sealed release
+procedures, not the retired checkout-wide systemd manifest.
 The wrapper in the reviewed Console release requires
 `BROWSER_MCP_CONSOLE_ROOT=/opt/console-mcp-deploy/releases/<console-sha>`
 and `BROWSER_MCP_VISIBLE_WORKER_ENTRY=/opt/console-mcp-deploy/browsing-releases/<console-sha>/<browser-sha>/playwright-worker/src/worker.js`.
