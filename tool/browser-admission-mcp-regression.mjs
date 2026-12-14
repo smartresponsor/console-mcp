@@ -64,7 +64,7 @@ const http = createServer((req, res) => {
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     const server = enforceVisibleBrowserTools(new McpServer({ name: "browser-admission-fixture", version: "1" }), probes);
     server.registerTool("write.web.browser.bind", { inputSchema: { targetId: z.string(), browserSession: z.literal("visible") }, outputSchema: consoleToolOutputSchema },
-      async () => text({ ok: true, status: "WEB_TARGET_BOUND" }));
+      async () => text({ ok: true, status: "WEB_TARGET_BOUND", bound: { targetId } }));
     server.registerTool("write.web.page.click", { inputSchema: { browserSession: z.literal("visible") }, outputSchema: consoleToolOutputSchema },
       async () => { executions++; if(failAfterDispatch) failure = {...admitted,ok:false,reason:"POST_OPERATION_VISIBILITY_UNKNOWN",status:"WEB_POST_OPERATION_PROOF_LOST",visibility_verified:false,user_interaction_ready:false}; return text({ ok: true, status: "FIXTURE_HANDLED" }); });
     res.once("close", () => { void server.close(); });

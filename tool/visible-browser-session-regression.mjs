@@ -52,6 +52,51 @@ const handlers=new Map();
 const guarded=enforceVisibleBrowserTools({registerTool(name,_config,h){handlers.set(name,h)}},{select:async()=>session(),inspect:async()=>({...session(),ok:postOk,reason:postOk?'VERIFIED':'VISIBILITY_UNKNOWN',visibility_verified:postOk,user_interaction_ready:postOk})});
 guarded.registerTool('write.web.form.submit',{},async input=>{calls++; assert.equal(input.approved,false); return {content:[{type:'text',text:JSON.stringify({ok:false,status:'WEB_APPROVAL_REQUIRED'})}]};});
 const parse=r=>JSON.parse(r.content[0].text);
+{
+ const bindHandlers = new Map();
+ const bindEvidence = {...evidence,endpoint:'http://127.0.0.1:9224',windowId:'0x123',cdpWindowId:123};
+ const proven = {...session(),ok:true,reason:'VERIFIED',visibility_verified:true,user_interaction_ready:true,evidence:bindEvidence};
+ const unknown = {...proven,ok:false,reason:'VISIBILITY_UNKNOWN',cdp_observation:'AVAILABLE',visibility_verified:false,user_interaction_ready:false};
+ let count = 0, bindCalls = 0, recovery = proven, first = unknown, workerTarget = bindEvidence.targetId, submitCalls=0;
+ const guard = enforceVisibleBrowserTools({registerTool(n,_c,h){bindHandlers.set(n,h)}},{
+  select:async()=>proven,
+  inspect:async options=>{
+   assert.equal(options.targetId,bindEvidence.targetId);
+   assert.equal(options.expected.windowId,bindEvidence.windowId);
+   if (++count === 1) return first;
+   assert.ok(options.signal,'Recovery observation must have a deadline');
+   return recovery;
+  },
+ });
+ guard.registerTool('write.web.browser.bind',{},async()=>{
+  bindCalls++;
+  return {content:[{type:'text',text:JSON.stringify({ok:true,status:'WEB_TARGET_BOUND',bound:{targetId:workerTarget}})}]};
+ });
+ guard.registerTool('write.web.page.click',{},async()=>{
+  submitCalls++;
+  return {content:[{type:'text',text:JSON.stringify({ok:true,status:'WEB_CLICKED'})}]};
+ });
+ const input={browserSession:'visible',targetId:bindEvidence.targetId};
+ const bind=async()=>{count=0;bindCalls=0;return parse(await bindHandlers.get('write.web.browser.bind')(input));};
+ count=0;first=unknown;
+ assert.equal(parse(await bindHandlers.get('write.web.page.click')(input)).ok,false);
+ assert.equal(count,1);assert.equal(submitCalls,1,'Never retry an external mutation');
+ assert.equal((await bind()).ok,true);
+ assert.equal(count,2);assert.equal(bindCalls,1);
+ recovery={...proven,evidence:{...bindEvidence,windowId:'0x456'}};
+ assert.equal((await bind()).reasonCode,'WEB_VISIBLE_TARGET_IDENTITY_CHANGED');
+ assert.equal(count,2);assert.equal(bindCalls,1);
+ recovery=unknown;
+ assert.equal((await bind()).ok,false);
+ assert.equal(count,2);assert.equal(bindCalls,1);
+ first={...unknown,reason:'SESSION_LOCKED'};
+ assert.equal((await bind()).ok,false);
+ assert.equal(count,1);assert.equal(bindCalls,1);
+ first=proven;workerTarget='other-target';
+ assert.equal((await bind()).reasonCode,'WEB_VISIBLE_TARGET_IDENTITY_CHANGED');
+ assert.equal(count,1);assert.equal(bindCalls,1);
+}
+
 assert.equal(parse(await handlers.get('write.web.form.submit')({approved:false})).status,'WEB_VISIBILITY_PROOF_UNDETERMINED');
 assert.equal(calls,0,'Invisible CDP must never invoke mutations');
 preOk=true;
@@ -192,6 +237,22 @@ if (process.platform === 'linux' && process.env.CONSOLE_MCP_DESKTOP_LOCAL !== '1
    assert.equal(denied.cdp_ready,false);
    assert.equal(denied.user_interaction_ready,false);
   }
+  const incomplete = {ok:false,status:'WEB_VISIBILITY_PROOF_UNDETERMINED',reason:'VISIBILITY_UNKNOWN',
+   states:['CDP_CONNECTED','BROWSER_TARGET_EXISTS'],
+   evidence:{endpoint:'http://127.0.0.1:9224',targetId,userId:null,windowId:'unverified',
+    x11Diagnostic:{stage:'socket_owner_unresolved',candidateCount:0},verificationStage:'CDP_OR_NATIVE_VERIFICATION_FAILED'}};
+  const diagnostic = await inspectVisibleTarget({port:9224,targetId}, async () => incomplete);
+  assert.equal(diagnostic.reason,'VISIBILITY_UNKNOWN');
+  assert.deepEqual(diagnostic.evidence.x11Diagnostic,{stage:'socket_owner_unresolved',candidateCount:0});
+  assert.equal(diagnostic.evidence.verificationStage,'CDP_OR_NATIVE_VERIFICATION_FAILED');
+  assert.equal(diagnostic.evidence.windowId,null);
+  assert.equal(diagnostic.cdp_observation,'AVAILABLE');
+  assert.equal(diagnostic.visibility_verified,false);
+  assert.equal(diagnostic.user_interaction_ready,false);
+  const wrongTarget = await inspectVisibleTarget({port:9224,targetId}, async () => ({
+   ...incomplete,evidence:{...incomplete.evidence,targetId:'C'.repeat(32)}}));
+  assert.equal(wrongTarget.reason,'DESKTOP_AGENT_IDENTITY_MISMATCH');
+  assert.equal(wrongTarget.evidence.x11Diagnostic,undefined);
   listed = 'B'.repeat(32);
   const mismatch = await inspectVisibleTarget({port:9224,targetId}, async () => ({ok:true,status:'VISIBLE_TARGET_BOUND',evidence:{targetId:listed}}));
   assert.equal(mismatch.reason,'DESKTOP_AGENT_IDENTITY_MISMATCH');
