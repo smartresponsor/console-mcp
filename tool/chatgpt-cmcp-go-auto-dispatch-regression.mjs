@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { resolveCmcpActiveTaskReuse, resolveCmcpGoAutoDispatch } from "../dist/tool/chatgpt-chat-open.js";
 import { runChatGptRunLoopPlan } from "../dist/tool/chatgpt-message-capture.js";
-import { authorizeEngineTaskExecution, bindEngineChatSession, buildEnginePhasePrompt, captureGitWorktreeFingerprint, createEnginePaths, detectEngineMutationPolicy, enqueueTask, findActiveEngineTaskByChatBinding, findActiveEngineTaskByComponentWorkspace, getEngineTaskStatus, setEngineManagementState, workerTick, isPreparedEngineAdoptionPromotable, promotePreparedEngineAdoption, recordEngineCycleCheckpoint, recordEngineExecutionSpecification, resolveEngineIterationMandate, resolveEngineWorkspacePath } from "../dist/engine/engine-core.js";
+import { authorizeEngineTaskExecution, bindEngineChatSession, buildEnginePhasePrompt, captureGitWorktreeFingerprint, createEnginePaths, detectEngineMutationPolicy, enqueueTask, findActiveEngineTaskByChatBinding, findActiveEngineTaskByComponentWorkspace, getEngineTaskStatus, getEngineTaskHandoff, projectLegacyGrantObservation, setEngineManagementState, workerTick, isPreparedEngineAdoptionPromotable, promotePreparedEngineAdoption, recordEngineCycleCheckpoint, recordEngineExecutionSpecification, resolveEngineIterationMandate, resolveEngineWorkspacePath } from "../dist/engine/engine-core.js";
 import { normalizeChatGptLocation, resolveRegisteredChatGptLocation } from "../dist/service/chatgpt-component-label.js";
 import { buildChatGptEntrypointPlan, detectEntrypointExecutionAuthority, stripExecutorControlSyntax } from "../dist/service/chatgpt-entrypoint-preset.js";
 import { acceptWhitespaceEquivalentEngineDraft, buildReplyBackText, classifyEngineDraftRetry, requiresEngineCompletionBaselineMatch, shouldSuppressEarlyEngineCompletion, summarizeEngineCycleStageReceipt } from "../dist/engine/engine-cycle-browser.js";
@@ -55,12 +55,21 @@ const punctuatedM2EntrypointPlan = buildChatGptEntrypointPlan({
   maxAutoIterations: 2,
 });
 assert.match(punctuatedM2EntrypointPlan.enrichedPrompt, /Original user request: console-mcp Live soak verification only\./);
-assert.equal(punctuatedM2EntrypointPlan.daemon.maxAutoIterations, 5, "M1/M2/M3/M4 requests must be normalized upward to the CMCP minimum budget of five");
+assert.equal(punctuatedM2EntrypointPlan.daemon.maxAutoIterations, 2, "M2 must remain exact");
 assert.doesNotMatch(punctuatedM2EntrypointPlan.enrichedPrompt, /Original user request:[^\r\n]*\bM2\b|milestone/i);
 const m4EntrypointPlan = buildChatGptEntrypointPlan({ rawPrompt: "Cmcp go console-mcp M4", workspacePath: "D:\\PhpstormProjects\\www\\mcp\\console-mcp", componentName: "console-mcp", taskPreset: "repo_rc_implementation", maxAutoIterations: 4 });
-assert.equal(m4EntrypointPlan.daemon.maxAutoIterations, 5, "M4 must normalize upward to M5");
+assert.equal(m4EntrypointPlan.daemon.maxAutoIterations, 4, "M4 must remain exact");
 const defaultEntrypointPlan = buildChatGptEntrypointPlan({ rawPrompt: "Cmcp go console-mcp", workspacePath: "D:\\PhpstormProjects\\www\\mcp\\console-mcp", componentName: "console-mcp", taskPreset: "repo_rc_implementation" });
 assert.equal(defaultEntrypointPlan.daemon.maxAutoIterations, 5, "omitted M must default to M5");
+for (const executionMode of ["go", "adopt"]) {
+  const input = { rawPrompt: "repository implementation", taskPreset: "repo_rc_implementation", executionMode };
+  for (let budget = 1; budget <= 100; budget++) {
+    assert.equal(buildChatGptEntrypointPlan({ ...input, maxAutoIterations: budget }).daemon.maxAutoIterations, budget);
+  }
+  for (const invalid of [0, 101, -1, 1.5, NaN, Infinity, null]) {
+    assert.throws(() => buildChatGptEntrypointPlan({ ...input, maxAutoIterations: invalid }), RangeError);
+  }
+}
 const m6EntrypointPlan = buildChatGptEntrypointPlan({ rawPrompt: "Cmcp go console-mcp M6", workspacePath: "D:\\PhpstormProjects\\www\\mcp\\console-mcp", componentName: "console-mcp", taskPreset: "repo_rc_implementation", maxAutoIterations: 6 });
 assert.equal(m6EntrypointPlan.daemon.maxAutoIterations, 6, "M6+ must preserve the explicitly requested larger budget");
 assert.equal(/\{\{[^}]+\}\}/.test(m10EntrypointPlan.enrichedPrompt), false, "enriched prompt must not contain unresolved template variables");
@@ -612,9 +621,29 @@ try {
   assert.equal(oneRoundAuthorization.max_auto_iterations, 1, "M1 must remain exactly one authorized round");
   const minimumBudgetAuthorization = await authorizeEngineTaskExecution(tempPaths, enqueued.task_id, { authorizedBy: "go", maxAutoIterations: 2 });
   assert.equal(minimumBudgetAuthorization.max_auto_iterations, 2, "engine authorization must preserve the explicitly requested M2 budget");
+  assert.equal(oneRoundAuthorization.grant_sequence,1);
+  assert.equal(minimumBudgetAuthorization.grant_sequence,2);
+  assert.notEqual(oneRoundAuthorization.event_id,minimumBudgetAuthorization.event_id);
+  const grantHandoff=await getEngineTaskHandoff(tempPaths,enqueued.task_id);
+  assert.equal(grantHandoff.grant_observation.status,"COMMITTED_GRANT_OBSERVED");
+  assert.equal(grantHandoff.grant_observation.grant_id,minimumBudgetAuthorization.event_id);
+  assert.equal(grantHandoff.grant_observation.grant_sequence,2);
+  assert.equal(grantHandoff.grant_observation.budget,2);
+  assert.equal(grantHandoff.grant_observation.dispatch_authorized,false);
+  const snapshot=await getEngineTaskStatus(tempPaths,enqueued.task_id);
+  const grants=snapshot.events.filter(e=>e.event==="engine_execution_authorized");
+  assert.equal(projectLegacyGrantObservation(snapshot.task,[...grants,{...grants.at(-1),event_id:"unpublished"}]).status,"GRANT_HISTORY_RECONCILIATION_REQUIRED");
+  assert.equal(projectLegacyGrantObservation({...snapshot.task,execution_grant_id:null},grants).dispatch_authorized,false);
+  for(const bad of [0,101,1.5,NaN])assert.equal((await authorizeEngineTaskExecution(tempPaths,enqueued.task_id,{authorizedBy:"go",maxAutoIterations:bad})).ok,false);
+
   const firstPrompt = await buildEnginePhasePrompt(tempPaths, enqueued.task_id);
   assert.equal(firstPrompt.prompt_transport, "FILE_ATTACHMENT");
   assert.equal(firstPrompt.prompt_attachment_path, specification.specification_path);
+  const attachmentBytes=await readFile(specification.specification_path);
+  assert.equal(firstPrompt.prompt_attachment_size_bytes,attachmentBytes.length);
+  assert.equal(firstPrompt.prompt_attachment_sha256,(await import("node:crypto")).createHash("sha256").update(attachmentBytes).digest("hex"));
+  assert.notEqual(firstPrompt.prompt_attachment_sha256,firstPrompt.execution_specification_hash,"raw file identity includes the canonical newline");
+
   assert.match(firstPrompt.prompt, /complete authoritative execution specification/i);
   assert.match(firstPrompt.prompt, /Execution authority: READ_ONLY/);
   assert.match(firstPrompt.prompt, /Console MCP is the mandatory execution plane for the target repository/i);

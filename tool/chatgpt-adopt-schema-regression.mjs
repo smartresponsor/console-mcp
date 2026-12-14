@@ -111,6 +111,15 @@ if (!goLive.success || goLive.data.locator !== "@Addressing1" || goLive.data.max
   throw new Error("Adopt schema regression failed: ADOPT GO M10 locator/authority inputs were not preserved.");
 }
 
+for (const schema of [inputSchema, goInputSchema]) {
+  for (const budget of [1, 2, 3, 4, 5, 99, 100]) {
+    const parsed = schema.safeParse({ componentName: "Addressing", maxAutoIterations: budget });
+    if (!parsed.success || parsed.data.maxAutoIterations !== budget) throw new Error("Exact budget admission failed: " + budget);
+  }
+  for (const invalid of [0, 101, -1, 1.5]) {
+    if (schema.safeParse({ componentName: "Addressing", maxAutoIterations: invalid }).success) throw new Error("Invalid budget admitted: " + invalid);
+  }
+}
 const defaults = inputSchema.safeParse({ componentName: "Addressing" });
 if (!defaults.success) {
   throw new Error(`Adopt schema regression failed: defaults did not parse: ${defaults.error.message}`);

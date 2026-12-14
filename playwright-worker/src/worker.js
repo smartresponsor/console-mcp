@@ -45,7 +45,7 @@ import { evaluateLocatorBatches } from './dom-capture-batches.js';
 import { classifyVisibleFailure, failureEnvelope } from './failure-envelope.js';
 import { classifyFinalActionCandidate } from './final-action-classifier.js';
 import { assertCookieAuthorization, bindCookieRejectControl } from './cookie-consent.js';
-import { isTargetedReadCapture, readPostconditionTargetId } from './targeted-capture-policy.js';
+import { isTargetedReadCapture, readPostconditionTargetId, withExactDomCaptureRecovery } from './targeted-capture-policy.js';
 
 import {
   buildChatGptHomeCleanupPlan,
@@ -2113,6 +2113,13 @@ app.use(async (req, res, next) => {
     }
     const background = port === 9224 && ['/page-capture', '/page-capture-dom', '/page-capture-form'].includes(req.path);
     const preserveActiveTarget = isTargetedReadCapture(req.path, req.body);
+    const isolatedDomRead = delegated && port === 9223 && preserveActiveTarget &&
+      req.body?.screenshot !== true &&
+      (req.path === '/page-capture-dom' || (req.path === '/page-capture' && req.body?.captureView === 'dom'));
+    const capability = isolatedDomRead ? 'cdp' : undefined;
+    const isolatedProof = isolatedDomRead
+      ? (await import(await resolveConsoleService('isolated-page-screenshot-policy.js'))).hasIsolatedCdpProof
+      : null;
     let targetId = req.body?.targetId || req.body?.expectedTargetId;
     const preflightTarget = delegated ? req.headers['x-console-browser-target'] : undefined;
     if (delegated && (preflightTarget !== undefined || req.headers['x-console-browser-instance'] !== undefined)) {
@@ -2126,13 +2133,15 @@ app.use(async (req, res, next) => {
     const observedBefore = grants
       ? await grantsPolicy.inspectGrantsTarget({ targetId, expected: preserveActiveTarget ? undefined : boundVisibleRuntime })
       : boundVisibleRuntime && targetId && !preserveActiveTarget
-        ? await inspectVisibleTarget({ port, targetId, correlationId, expected: boundVisibleRuntime, background })
-        : await selectVisibleTarget([port], targetId, correlationId, background);
+        ? await inspectVisibleTarget({ port, targetId, correlationId, expected: boundVisibleRuntime, background, capability })
+        : await selectVisibleTarget([port], targetId, correlationId, background, capability);
     const before = observedBefore.reason === 'VISIBILITY_UNKNOWN'
       && observedBefore.states?.includes('BROWSER_TARGET_EXISTS')
       ? { ...observedBefore, reason: 'NATIVE_WINDOW_EVIDENCE_UNAVAILABLE' }
       : observedBefore;
     if (!before.ok) return res.status(409).json({ ...before, ...failureEnvelope({ code: classifyVisibleFailure(before), message: before.reason || before.status, targetId, evidence: before }), mutation_attempted: false });
+    if (isolatedProof && !isolatedProof(before, targetId))
+      return res.status(409).json({ok:false,status:'WEB_VISIBILITY_PROOF_UNDETERMINED',mutation_attempted:false,automatic_retry_allowed:false});
     if (delegated) {
       const { endpoint, browserInstance } = before.evidence;
       if (endpoint !== delegatedAdmission.endpoint || browserInstance !== delegatedAdmission.browserInstance ||
@@ -2155,13 +2164,18 @@ app.use(async (req, res, next) => {
       try {
         let after;
         try {
-          const activeTargetId = page && !page.isClosed() ? await getPageTargetId(page) : null;
+          const activeTargetId = !preserveActiveTarget && page && !page.isClosed() ? await getPageTargetId(page) : null;
           const afterId = readPostconditionTargetId(preserveActiveTarget, before.evidence.targetId, activeTargetId);
           after = grants
             ? await grantsPolicy.inspectGrantsTarget({ targetId: afterId, expected: before.evidence })
-            : await inspectVisibleTarget({ port, targetId: afterId, expected: before.evidence, correlationId, background });
+            : await inspectVisibleTarget({ port, targetId: afterId, expected: before.evidence, correlationId, background, capability });
         } catch { after = { ...before, ok: false, status: 'WEB_VISIBLE_SESSION_REQUIRED', reason: 'POST_OPERATION_VISIBILITY_UNKNOWN', visibility_verified: false, user_interaction_ready: false }; }
         if (lease?.ok && !lease.isHeld()) after = { ...after, ok:false, status:'WEB_SHARED_LEASE_LOST', visibility_verified:false, user_interaction_ready:false };
+        if (isolatedProof && (!isolatedProof(after, before.evidence.targetId) ||
+            (body.ok === true && body.targetId !== before.evidence.targetId))) {
+          state.responseBody = {ok:false,status:'WEB_POST_OPERATION_PROOF_LOST',mutation_attempted:false,automatic_retry_allowed:false};
+          return;
+        }
         if (after.ok && !preserveActiveTarget) boundVisibleRuntime = after.evidence;
         state.responseBody = { ...body, ...(after.ok ? {} : { ok: false, status: 'WEB_VISIBLE_SESSION_REQUIRED', outcome_unknown: true, automatic_retry_allowed: false }), visible_session: after };
       } catch {
@@ -2508,8 +2522,15 @@ app.post(['/page-capture', '/page-capture-dom', '/page-capture-form'], guardedPo
   try {
     const captureView = req.path === '/page-capture-dom' ? 'dom'
       : req.path === '/page-capture-form' ? 'form' : req.body?.captureView;
-    const target = await ensurePage();
-    if (!visibleRequest.getStore()?.preserveActiveTarget) await target.bringToFront().catch(() => {});
+    const guard = visibleRequest.getStore();
+    const policy = getPolicy();
+    const exactId = req.body?.targetId;
+    const exactDomRead = captureView === 'dom' && req.body?.screenshot !== true && guard?.ok === true &&
+      guard.preserveActiveTarget === true && exactId === guard.evidence?.targetId &&
+      /^[a-f0-9]{32}$/i.test(exactId ?? '');
+    const eligible = process.platform === 'win32' && policy.externalVisibleChrome && exactDomRead;
+    const capture = async target => {
+    if (!guard?.preserveActiveTarget) await target.bringToFront().catch(() => {});
     const artifact = await capturePageArtifact(target, {
       screenshot: req.body?.screenshot === true,
       allowLoginInspection: true,
@@ -2547,13 +2568,52 @@ app.post(['/page-capture', '/page-capture-dom', '/page-capture-form'], guardedPo
           })).filter(item => item.text);
         return { links, identifiers, findControls, items };
       });
+      if (exactDomRead && (artifact.targetId !== exactId || target.isClosed() || await getPageTargetId(target) !== exactId))
+        throw revisionError('WEB_TARGET_STALE', 'Exact DOM target identity changed during capture.');
       const { fields: _fields, submitCandidates: _submitCandidates, ...pageIdentity } = artifact;
-      return res.json({ ...pageIdentity, captureView: 'dom', dom: { text: artifact.visibleText, ...dom } });
+      return { ...pageIdentity, captureView: 'dom', dom: { text: artifact.visibleText, ...dom } };
     }
-    if (captureView === 'form') {
-      return res.json({ ...artifact, captureView: 'form' });
-    }
-    res.json(artifact);
+    if (captureView === 'form') return { ...artifact, captureView: 'form' };
+    return artifact;
+    };
+    const result = await withExactDomCaptureRecovery({
+      enabled: eligible,
+      read: async () => capture(await ensurePage()),
+      recover: async () => {
+        const expected = guard.evidence;
+        const port = policy.remoteDebuggingPort;
+        if (expected.endpoint !== 'http://127.0.0.1:' + port ||
+            !/^\/devtools\/browser\/[a-zA-Z0-9-]{1,128}$/.test(expected.browserInstance ?? ''))
+          throw revisionError('WEB_TARGET_STALE', 'Exact DOM recovery endpoint is unverified.');
+        const proof = await inspectVisibleTarget({
+          port, targetId: exactId, expected, correlationId: guard.correlationId,
+          capability: 'cdp', signal: AbortSignal.timeout(8000)
+        });
+        if (!proof.ok || proof.cdp_ready !== true ||
+            proof.evidence.endpoint !== expected.endpoint ||
+            proof.evidence.browserInstance !== expected.browserInstance ||
+            proof.evidence.targetId !== exactId)
+          throw revisionError('WEB_TARGET_STALE', 'Exact DOM target could not be reverified.');
+        // A temporary connection pins the verified browser instance, not just the
+        // port. Do not replace the shared active page, navigate or launch Edge.
+        const fresh = await chromium.connectOverCDP('ws://127.0.0.1:' + port + expected.browserInstance, {timeout: 5000});
+        try {
+          const matches = [];
+          for (const context of fresh.contexts()) {
+            for (const candidate of context.pages()) {
+              if (!candidate.isClosed() && await getPageTargetId(candidate) === exactId) matches.push(candidate);
+            }
+          }
+          if (matches.length !== 1 || matches[0].isClosed())
+            throw revisionError('WEB_TARGET_STALE', 'Exact DOM target unavailable after CDP reattachment.');
+          return await capture(matches[0]);
+        } finally {
+          // Playwright disconnects a connected browser without closing its external process.
+          await fresh.close();
+        }
+      }
+    });
+    res.json(result);
   } catch (error) {
     sendWebError(res, error, 'WEB_PAGE_CAPTURE_FAILED');
   }

@@ -1,5 +1,7 @@
 # Ubuntu workspace write repair — 2026-10-12
 
+> The October commands below are historical evidence, not current deployment instructions. The source of 50-workspace-write.conf is now Infrastructure/service/console-mcp.service.d/. Do not replay the old trust exception or apply a workspace override without current owner and confinement qualification. The original Console source is archived at d6e95aa9.
+
 ## Result: activation blocked, not ready
 
 All operations targeted the actual Ubuntu host `alex-HP-Spectre-x360-Convertible-15-df1xxx` and canonical repositories under `/home/alex/smartresponse`. Host shell and connected Ubuntu MCP health both identify service PID `4162404`. No Windows paths, copied repositories, commits, pushes, or production-source write probes were used.
@@ -117,7 +119,7 @@ Return independent workspace/Git results and statuses `WORKSPACE_READY`, `WORKSP
 
 The operational collector and classification regressions are implemented now. **The new MCP capability is designed but not registered or admitted to consumer catalogs in this repair.** Implement its adapter through the existing read-only registration/admission/transcript infrastructure, without adding a general shell-execution capability. The CLI's PID argument is a host diagnostic feature and must not be copied into the MCP contract.
 
-Reproduce operational diagnostics with `python3 -B ops/ubuntu/script/workspace-diagnostics.py` from the canonical Console repository. Reproduce focused regressions with `npm run test:ubuntu-workspace`.
+From the canonical Infrastructure checkout, reproduce operational diagnostics with `python3 -I -B diagnostic/workspace-diagnostics.py` and classification regressions with `python3 -I -B diagnostic/workspace-diagnostics-regression.py`. From Console, run `npm run test:ubuntu-workspace` for its workspace policy and Git inspection regressions. The original Console paths listed in the historical changes above are archived at Console bf8fd99d.
 
 
 ## Activation continuation — administrative boundary

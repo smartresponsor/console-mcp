@@ -62,7 +62,7 @@ SHA, and operation-specific checks remain in force. No `safe.directory` entry is
 - File and bounded-write enforcement: `src/Infrastructure/FileSystem/SafeFileSystem.ts` and
   `src/Infrastructure/FileSystem/FileEdit.ts`.
 - Ubuntu source of truth: `ops/ubuntu/config/console-mcp.env.example` and
-  `ops/ubuntu/script/install-systemd.sh` already specify/derive `/home/alex/smartresponse`.
+  `mcp/infrastructure/provision/install-systemd.sh` specify/derive `/home/alex/smartresponse`.
 - Windows source of truth: the existing `defaultRoot` remains unchanged; no Windows path was
   invented by this change.
 - Conflicting live configuration: `/etc/systemd/system/repo-mcp.service` (readable through systemd

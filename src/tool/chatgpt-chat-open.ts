@@ -16,6 +16,8 @@ import { runSupervisedCommand } from "../Infrastructure/Process/SupervisedComman
 import { recordCmcpGoTrace } from "../Infrastructure/Diagnostics/RuntimeDiagnostics.js";
 import { assertAllowedRoot } from "../Policy/PathGuard.js";
 import { buildConsoleMutationToolRegistration, buildConsoleToolRegistration, textResult } from "./common.js";
+import { submitExactBoundDraft } from "./chatgpt-message-capture.js";
+import {legacyOrchestrationHeld,legacyOrchestrationDenied} from "../engine/legacy-orchestration-admission.js";
 import { startChatGptRunLoopDaemon } from "./implementation-run-capture.js";
 import { assertConsoleToolCatalogContains } from "./catalog.js";
 import { spawn } from "node:child_process";
@@ -150,6 +152,7 @@ const chatGptConnectorRefreshInputSchema = z.object({
 }).strict();
 
 const browserSessionInputDraftSchema = z.object({
+  expectedChatId: z.string().regex(/^[A-Za-z0-9-]{1,160}$/).optional(),
   ports: z.array(z.number().int().min(1024).max(65535)).max(20).default([9222, 9223]),
   expectedTargetId: z.string().min(1),
   draftText: z.string().min(1).max(12000),
@@ -160,6 +163,7 @@ const browserSessionInputDraftSchema = z.object({
 }).strict();
 
 const browserSessionSubmitSchema = z.object({
+  expectedChatId: z.string().regex(/^[A-Za-z0-9-]{1,160}$/).optional(),
   ports: z.array(z.number().int().min(1024).max(65535)).max(20).default([9222, 9223]),
   expectedTargetId: z.string().min(1),
   expectedDraftHash: z.string().min(1).optional(),
@@ -585,7 +589,6 @@ async function adoptChatGptChatGo(policy: ConsolePolicy, baseDir: string, input:
 }
 
 async function adoptChatGptChatIntoTaskBank(policy: ConsolePolicy, baseDir: string, input: z.infer<typeof chatAdoptIntoTaskBankSchema>): Promise<Record<string, unknown>> {
-  input = { ...input, maxAutoIterations: Math.max(5, Math.min(input.maxAutoIterations, 100)) };
   if (!input.confirmAdopt) {
     return {
       ok: false,
@@ -600,6 +603,7 @@ async function adoptChatGptChatIntoTaskBank(policy: ConsolePolicy, baseDir: stri
     };
   }
 
+  if(legacyOrchestrationHeld())return legacyOrchestrationDenied();
   const resolved = input.locator
     ? await resolveChatGptAdoptionTargetByLocator(policy, input.ports, input.locator, input.componentName, input.workspacePath, input.timeoutMs)
     : await resolveChatGptAdoptionTarget(input.ports, input.preferredChatId, input.requireSingleChat, input.timeoutMs);
@@ -2673,6 +2677,7 @@ export async function draftBrowserSessionInput(input: z.infer<typeof browserSess
     ports: input.ports,
     targetId: input.expectedTargetId,
     prompt: input.draftText,
+    expectedChatId: input.expectedChatId,
     allowOverwrite: input.allowOverwrite,
     expectedExistingHash: input.expectedExistingHash,
     timeoutMs: input.timeoutMs,
@@ -2700,9 +2705,18 @@ export async function submitBrowserSession(input: z.infer<typeof browserSessionS
   if (!input.confirmSubmit) {
     return { ok: false, status: "CONFIRM_SUBMIT_REQUIRED", policy: buildBrowserSessionSubmitPolicy() };
   }
+  if(input.expectedChatId) {
+    if(!input.expectedDraftHash || !/^[a-f0-9]{64}$/.test(input.expectedDraftHash) ||
+       !input.expectedDraftLength || input.expectedDraftLength>12000)
+      return {ok:false,status:"EXACT_SUBMIT_HASH_LENGTH_REQUIRED",submitted:false,mutation_attempted:false,automatic_retry_allowed:false};
+    return submitExactBoundDraft({ports:input.ports,targetId:input.expectedTargetId,chatId:input.expectedChatId,
+      hash:input.expectedDraftHash,length:input.expectedDraftLength,timeoutMs:input.timeoutMs});
+  }
   const result = await executorSubmitDraft({
     ports: input.ports,
     targetId: input.expectedTargetId,
+    expectedDraftHash: input.expectedDraftHash,
+    expectedDraftLength: input.expectedDraftLength,
     confirmSubmit: true,
     timeoutMs: input.timeoutMs,
   });
@@ -2740,7 +2754,6 @@ async function createSubmitChatGptChat(policy: ConsolePolicy, input: z.infer<typ
 }
 
 async function runBrowserSessionCmcpGo(policy: ConsolePolicy, baseDir: string, input: z.infer<typeof browserSessionCmcpGoSchema>): Promise<Record<string, unknown>> {
-  input = { ...input, maxAutoIterations: Math.max(5, Math.min(input.maxAutoIterations, 100)) };
   const workspaceResolution = await resolveCmcpGoWorkspace(policy, baseDir, input.workspacePath, input.componentName, input.rawCommand);
   if (workspaceResolution.ok !== true || !workspaceResolution.workspacePath || !workspaceResolution.componentName) {
     return await finalizeCmcpGoResult(policy, {
@@ -2777,6 +2790,7 @@ async function runBrowserSessionCmcpGo(policy: ConsolePolicy, baseDir: string, i
     };
   }
 
+  if(legacyOrchestrationHeld())return legacyOrchestrationDenied();
   if (input.executorMode === "browser") {
     return await executeBrowserSessionCmcpGo(policy, baseDir, input, workspacePath, componentName, plan, enrichedPrompt, enrichedPromptHash);
   }
@@ -3369,6 +3383,7 @@ async function startChatGptEntrypoint(policy: ConsolePolicy, baseDir: string, in
     };
   }
 
+  if(legacyOrchestrationHeld())return legacyOrchestrationDenied();
   const opened = await openChatGptChatDraft(policy, {
     ports: input.ports,
     url: input.url,

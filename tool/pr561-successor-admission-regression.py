@@ -96,19 +96,11 @@ class Admission(unittest.TestCase):
         self.put('pr561-metadata-retirement-'+pin(self.w)+'.json',b'changed')
         with self.assertRaisesRegex(RuntimeError,'PIN_DRIFT'):self.archive()
     def test_schema5_request_retired(self):
-        f=O['acquire_request'];args=(self.broker,self.config.generation,self.owner,self.txid,self.request['operators'])
-        with self.assertRaisesRegex(RuntimeError,'OWNER_ACQUIRE_REQUEST_INVALID'):f(raw(self.request),*args)
+        self.assertNotIn('acquire_request',O)
         self.assertNotIn('retired_failed_metadata_proof',O)
-    def test_direct_successor_witness_denied_before_observation(self):
-        observer=Mock()
-        gate=Mock()
-        with patch.dict(G,m7_retired_admission=gate):
-            for held in (None,object()):
-                with self.assertRaisesRegex(RuntimeError,'OWNER_FAILED_METADATA_ACQUISITION_RETIRED'):
-                    O['successor_witness'](self.cas,self.broker,observer,None,self.config.generation,self.owner,self.txid,self.request,pin(self.request),held=held)
-            gate.assert_not_called()
-            observer.seal_snapshot.assert_not_called()
-            observer.snapshot.assert_not_called()
+    def test_successor_witness_constructor_retired(self):
+        self.assertNotIn('successor_witness',O)
+        self.assertNotIn('_acquire_owner_with_witness',C)
     def test_abandonment_uses_original_metadata_chain(self):
         a=dict(schemaVersion=1,kind='terminal-successor-prepare-only',phase='released',owner=self.owner,policyGeneration=self.config.generation,
             desiredPolicy=self.desired,activationEligible=False,automaticRetryAllowed=False,baseline=self.base,

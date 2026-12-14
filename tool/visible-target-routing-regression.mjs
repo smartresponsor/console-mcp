@@ -23,4 +23,53 @@ const opened=JSON.parse((await handlers.get('write.web.browser.open')({targetId:
 assert.equal(opened.ok,true);
 assert.equal(opened.visible_session.evidence.endpoint,`http://127.0.0.1:${availablePort}`);
 assert.deepEqual(calls,expectedCalls,'An explicit new-tab target must resolve its exact Console-owned session');
+
+ // Exact unbound DOM capture must route to the independently verified owner.
+ const domTarget = 'A'.repeat(32);
+ async function captureDomFixture(owners, browserSession) {
+   const inspected = [], dispatched = [];
+   let handler;
+   const proof = port => ({
+     ok: owners.includes(port), status: 'VISIBLE_TARGET_BOUND',
+     reason: owners.includes(port) ? 'VERIFIED' : 'BROWSER_TARGET_STALE',
+     states: ['CDP_CONNECTED'], evidence: {...evidence(port), targetId: domTarget},
+     visibility_verified: owners.includes(port), user_interaction_ready: owners.includes(port)
+   });
+   const server = enforceVisibleBrowserTools({registerTool(_n,_c,h){handler=h;}}, {
+     select: async ports => { inspected.push(ports[0]); return proof(ports[0]); },
+     inspect: async ({port}) => proof(port)
+   });
+   server.registerTool('read_.web.page.capture.dom',{},async input => {
+     dispatched.push(input);
+     return {content:[{type:'text',text:JSON.stringify({ok:true,status:'PAGE_CAPTURED',targetId:input.targetId})}]};
+   });
+   const response = await handler({targetId:domTarget,...(browserSession ? {browserSession} : {})});
+   return {body:JSON.parse(response.content[0].text),inspected,dispatched};
+ }
+ for (const port of expectedCalls) {
+   const result = await captureDomFixture([port]);
+   assert.equal(result.body.ok,true);
+   assert.deepEqual(result.inspected,expectedCalls);
+   assert.equal(result.dispatched.length,1);
+   assert.equal(result.dispatched[0].targetId,domTarget);
+   assert.equal(result.dispatched[0].browserSession,port===9224?'visible':'isolated');
+   assert.equal(result.body.visible_session.evidence.endpoint,'http://127.0.0.1:'+port);
+ }
+ const missing = await captureDomFixture([]);
+ assert.equal(missing.body.ok,false);
+ assert.equal(missing.dispatched.length,0);
+ if (process.platform !== 'win32') {
+   const mismatch = await captureDomFixture([9223],'visible');
+   assert.equal(mismatch.body.ok,false);
+   assert.deepEqual(mismatch.inspected,[9224]);
+   assert.equal(mismatch.dispatched.length,0);
+   const reverse = await captureDomFixture([9224],'isolated');
+   assert.equal(reverse.body.ok,false);
+   assert.deepEqual(reverse.inspected,[9223]);
+   assert.equal(reverse.dispatched.length,0);
+   const duplicate = await captureDomFixture([9223,9224]);
+   assert.equal(duplicate.body.ok,false);
+   assert.equal(duplicate.dispatched.length,0);
+ }
+
 console.log('Visible exact-target bind and read-only capture routing regression passed');

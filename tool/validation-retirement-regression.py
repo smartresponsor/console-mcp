@@ -142,6 +142,10 @@ class CompletedPrepareRecovery(unittest.TestCase):
         with patch.dict(g,prepare_completion_witness=witness,dispatch_policy_failure=authorize):
             self.assertTrue(reconcile(tx,policy))
             self.assertEqual(authorize.call_count,2)
+            for historical in (dict(tx,releaseOwner={}),dict(tx,phaseAuthority={}),
+                               dict(tx,evidence={'prepare':dict(evidence,phaseAuthority={})})):
+                self.assertFalse(reconcile(historical,policy))
+            self.assertEqual(authorize.call_count,2)
             for changed in (dict(tx,state='activate_running'),dict(tx,prepareCompletion=None),dict(tx,operation='validate'),
                             dict(tx,evidence={'prepare':dict(evidence,authorizationReviewRequired=True)}),
                             dict(tx,evidence={'prepare':dict(evidence,dispatchAttempted=False)})):
@@ -355,11 +359,9 @@ class ManagedValidateProvision(unittest.TestCase):
             tx['evidence']['prepare']['authorizationReviewRequired']=True
             with self.assertRaisesRegex(RuntimeError,'AUTHORIZATION_UNPROVEN'):witness(generation,'one',txid)
         validate=dict(cfg,enabledOperations=['validate'],authorizedTransactionId=txid)
-        check=B['managed_phase_failure']
-        self.assertIsNone(check(validate,'validate',txid))
-        self.assertEqual(check(validate,'validate','d'*32),'RELEASE_TRANSACTION_PHASE_PIN_MISMATCH')
-        self.assertEqual(check(dict(validate,enabledOperations=['activate']),'activate',txid),'RELEASE_TRANSACTION_MANAGED_PHASE_NOT_ADMITTED')
-        self.assertEqual(check(dict(validate,authorizationLease=None),'validate',txid),'RELEASE_TRANSACTION_MANAGED_POLICY_INVALID')
+        self.assertNotIn('managed_phase_failure',B)
+        self.assertEqual(B['retired_owner_policy_failure'](validate),'RELEASE_OWNER_LIFECYCLE_RETIRED')
+        self.assertEqual(B['historical_transaction_dispatch_failure'](tx),'RELEASE_TRANSACTION_OWNER_REVIEW_REQUIRED')
     def test_checkout_entrypoint_not_admitted(self):
         result=subprocess.run(['/usr/bin/python3','-I','-B',str(D/'release-owner-provision.py'),'inspect-validate'],
                               capture_output=True,text=True,timeout=10)
@@ -440,153 +442,33 @@ class ProvisionOperatorCustody(unittest.TestCase):
         for callback in callbacks:
             self.assertTrue(any(isinstance(n,ast.Call) and isinstance(n.func,ast.Name)
                     and n.func.id=='archive_retirement' for n in ast.walk(callback)))
-    def test_acquire_request_scope_and_operator_pins(self):
-        import types
+    def test_acquisition_cli_and_constructor_retired(self):
+        import ast
         provision=runpy.run_path(str(D/'release-owner-provision.py'))
-        fn=provision['acquire_request'];broker=types.SimpleNamespace(exact_json=B['exact_json'])
-        generation='a'*64;transaction='b'*32
-        pins={k:'c'*64 for k in ('release-broker.py','release-policy-cas.py','premerge-provision.py','release-owner-provision.py')}
-        request=dict(schemaVersion=1,purpose='independently_admitted_prepare_only_acquire',
-            policyGeneration=generation,owner='two',legacyTransactionId=transaction,
-            desiredPolicy=dict(schemaVersion=1,authorizedSha='d'*40,
-                sourcePath='/home/alex/smartresponse/mcp/.worktrees/successor',enabledOperations=['prepare']),
-            leaseSeconds=120,sourceTree='e'*40,originMaster='f'*40,sealerSha256='1'*64,
-            operators=pins,brokerProcessIdentity=dict(bootId='2'*36,pid='17',startTicks='100'),m7={})
-        def verify(r=request):return fn(json.dumps(r).encode(),broker,generation,'two',transaction,pins)
-        self.assertEqual(verify(),request)
-        with self.assertRaisesRegex(RuntimeError,'OWNER_ACQUIRE_REQUEST_INVALID'):
-            verify(dict(request,schemaVersion=4))
-        with self.assertRaisesRegex(RuntimeError,'OWNER_LEGACY_MIGRATION_RETIRED'):
-            provision['successor_witness'](None,None,None,None,generation,'two',transaction,dict(schemaVersion=4),'0'*64)
-        for change in ({'owner':'one'},{'leaseSeconds':3601},{'policyGeneration':'3'*64},
-                       {'operators':{}},{'legacyTransactionId':'4'*32},
-                       {'brokerProcessIdentity':dict(request['brokerProcessIdentity'],pid='0')}):
-            with self.assertRaises(RuntimeError):verify(dict(request,**change))
-        for change in ({'enabledOperations':['prepare','validate']},{'sourcePath':'/tmp/source'},
-                       {'sourcePath':'/home/alex/smartresponse/mcp/.worktrees/../unsafe'}):
-            with self.assertRaisesRegex(RuntimeError,'SCOPE_INVALID'):
-                verify(dict(request,desiredPolicy=dict(request['desiredPolicy'],**change)))
+        self.assertNotIn('acquire_request',provision)
+        self.assertNotIn('successor_witness',provision)
+        for name in ('retired_legacy_proof','retired_terminal_proof',
+                     'retired_prepare_abandonment','m7_canonical_subject','m7_retired_admission',
+                     'recovery_approval','archive_prepared_recovery'):
+            self.assertNotIn(name,provision)
+        # Existing receipt resolution and recovery still need these readers.
+        for name in ('terminal_history_review','failed_metadata_archive','abandonment_acquisition',
+                     'prepare_abandonment_record','source_witness','broker_process_witness',
+                     'expired_prepared_witness'):
+            self.assertTrue(callable(provision[name]),name)
+        tree=ast.parse((D/'release-owner-provision.py').read_text())
+        literals={n.value for n in ast.walk(tree) if isinstance(n,ast.Constant) and isinstance(n.value,str)}
+        for retired in ('inspect-acquire','apply-acquire','--acquire-sha256','--abandonment-sha256',
+                        'inspect-activate','apply-activate','--activation-admission-sha256','--activation-expires-at',
+                        'apply-validate','apply-recover-validate','--recovery-approval-sha256'):
+            self.assertNotIn(retired,literals)
 
-    def test_acquire_retirement_archive_binds_live_baseline_and_inventory(self):
-        import types
-        provision=runpy.run_path(str(D/'release-owner-provision.py'))
-        fn=provision['retired_legacy_proof'];g=fn.__globals__;pin=provision['pin']
-        tx='a'*32;current='b'*64;sha='c'*40;reg='d'*64;journal='e'*64
-        old=dict(schemaVersion=1,authorizedSha=sha,sourcePath='/fixture',enabledOperations=['prepare','validate'],
-                 authorizationLease=dict(owner='one',expiresAt=1))
-        old_raw=json.dumps(old).encode();previous=hashlib.sha256(old_raw).hexdigest()
-        identity=dict(bootId='boot',pid='42',startTicks='17')
-        baseline=dict(protectedState={'registry.json':reg,'transaction.json':journal},processIdentity=identity,
-                      runtime={'runtime':{'loadedRelease':'f'*40}})
-        proof=dict(transactionId=tx,validationUnitsRetired=True,activationEligible=False)
-        inventory={'transactions/'+tx+'.json':'1'*64}
-        witness=dict(schemaVersion=1,owner='one',policyGeneration=previous,sha=sha,
-                     legacyTransactionId=tx,activationEligible=False,phase='committed',baseline=baseline,
-                     validatedIncumbent=proof,receiptInventorySha256=pin(inventory))
-        witness_raw=json.dumps(witness,sort_keys=True,separators=(',',':')).encode();wp=hashlib.sha256(witness_raw).hexdigest()
-        marker=dict(schemaVersion=1,state='released',action='release',owner='one',previousGeneration=previous,
-                    transitionId='2'*32,attestationSha256=wp)
-        released=dict(old,enabledOperations=[],ownerLifecycle=marker);released.pop('authorizationLease')
-        config=B['PolicySnapshot'](released,current)
-        observation=dict(validatedIncumbent=proof,brokerPolicySha256=current,registrySha256=reg,
-                         transactionSha256=journal,processIdentity=identity,loadedRelease='f'*40)
-        members={'owner-retirement-policy-'+previous+'.json':old_raw,'owner-retirement-witness-'+wp+'.json':witness_raw}
-        def member(cas,fd,name,expected):
-            raw=members[name]
-            if hashlib.sha256(raw).hexdigest()!=expected:raise RuntimeError('PIN_MISMATCH')
-            return raw
-        broker=types.SimpleNamespace(exact_json=B['exact_json'],owner_handoff_receipts=Mock(return_value=inventory))
-        cas=types.SimpleNamespace(_decode=json.loads)
-        with patch.dict(g,pinned_private=member):
-            self.assertEqual(fn(cas,broker,None,config,observation,baseline,tx)['retirementWitnessSha256'],wp)
-            with self.assertRaisesRegex(RuntimeError,'RELEASE_REQUIRED'):
-                fn(cas,broker,None,B['PolicySnapshot'](old,current),observation,baseline,tx)
-            with self.assertRaisesRegex(RuntimeError,'INCUMBENT_DRIFT'):
-                fn(cas,broker,None,config,dict(observation,registrySha256='3'*64),baseline,tx)
-            with self.assertRaisesRegex(RuntimeError,'RELEASE_PROOF_DRIFT'):
-                fn(cas,broker,None,config,observation,dict(baseline,extra=True),tx)
-            broker.owner_handoff_receipts.return_value={}
-            with self.assertRaisesRegex(RuntimeError,'RECEIPT_DRIFT'):
-                fn(cas,broker,None,config,observation,baseline,tx)
-            members['owner-retirement-witness-'+wp+'.json']=b'corrupt'
-            with self.assertRaisesRegex(RuntimeError,'PIN_MISMATCH'):
-                fn(cas,broker,None,config,observation,baseline,tx)
 
-    def test_acquire_m7_archive_chain_and_retired_units(self):
-        import types
-        provision=runpy.run_path(str(D/'release-owner-provision.py'))
-        fn=provision['m7_retired_admission'];g=fn.__globals__
-        digest=lambda data:hashlib.sha256(data).hexdigest()
-        enc=lambda value:json.dumps(value,sort_keys=True).encode()
-        sha='a'*40;run='m7-'+'b'*8;signer='SHA256:'+'C'*43
-        identity=dict(bootId='boot',pid='42',startTicks='17')
-        baseline=dict(loadedRelease='d'*40,processIdentity=identity)
-        units=['cmcp-premerge-'+role+'-'+'e'*12 for role in ('build','proof','source')]
-        bundle=b'fixture source bundle';cache=b'fixture cache manifest'
-        policy=dict(schemaVersion=3,sha=sha,bundleSha256=digest(bundle),cacheManifestSha256=digest(cache),signerFingerprint=signer)
-        capsule=enc(dict(sourceSHA=sha));pol=enc(dict(policy,expiresAt=1))
-        ident=dict(sourceSHA=sha,signerFingerprint=signer,capsuleSha256=digest(capsule),policy=policy)
-        j=enc(dict(phase='accepted',runId=run,attempt=1,identity=ident,policyExpiresAt=1,before=baseline))
-        c=enc(dict(status='M7_ADMISSION_CLEANUP_PASS',runId=run,sourceSHA=sha,failures=[],errorType=None,
-                   activationEligible=False,before=baseline,after=baseline,cleanedUnits=units))
-        receipt=dict(status='RELEASE_PREMERGE_ACCEPTANCE_PASS',sourceSHA=sha,signerFingerprint=signer,
-            sourceBundleSha256=digest(bundle),cacheManifestSha256=digest(cache),cleanupSha256=digest(c),
-            activationEligible=False,productionChanged=False,proof=dict(expectedBaselineVerified=True,
-            independentWireWitness=True,ownerDenied=True,ownerUid=1000,clientUid=993,isolationBackend='bubblewrap'))
-        with tempfile.TemporaryDirectory(dir='/tmp') as temp:
-            root=pathlib.Path(temp)
-            r=enc(receipt)
-            a=enc(dict(status='M7_ADMIN_ATTEMPT_PASS',sourceSHA=sha,runId=run,attempt=1,failures=[],errorType=None,
-                activationEligible=False,productionChanged=False,before=baseline,after=baseline,cleanedUnits=units,
-                acceptance=dict(receipt,receiptPath=str(root/'premerge-evidence'/run/'receipt.json'))))
-            members={'journal':j,'attempt':a,'run-receipt':r,'cleanup':c,'capsule':capsule,'cache-manifest':cache}
-            intent=enc(dict(identity=ident,archiveMembers={k:digest(v) for k,v in members.items()},
-                policySha256=digest(pol),runId=run,attempt=1,journalSha256=digest(j),receiptSha256=digest(a),
-                sourceBundleSha256=digest(bundle),cacheManifestSha256=digest(cache),quiescentUnits=units))
-            stem=sha+'-'+digest(pol)
-            paths={root/'premerge-retired'/(stem+'.'+k+'.json'):v for k,v in dict(members,policy=pol,intent=intent).items()}
-            paths[root/'premerge-inputs'/sha/'source.bundle']=bundle
-            paths[root/'premerge-inputs'/sha/'npm-cache.json']=cache
-            for p,raw in paths.items():p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes(raw)
-            m7=dict(retiredPolicySha256=digest(pol),retiredIntentSha256=digest(intent),capsuleSha256=digest(capsule),
-                bundleSha256=digest(bundle),cacheManifestSha256=digest(cache),journalSha256=digest(j),
-                attemptSha256=digest(a),receiptSha256=digest(r),cleanupSha256=digest(c),runId=run,signerFingerprint=signer)
-            req=dict(m7=m7,desiredPolicy=dict(authorizedSha=sha))
-            observer=types.SimpleNamespace(raw=lambda path,limit:path.read_bytes(),
-                        policy_identity=lambda cap:policy,cleanup_run=Mock(return_value=units))
-            broker=types.SimpleNamespace(exact_json=B['exact_json'])
-            with patch.dict(g,BASE=root):
-                self.assertEqual(fn(observer,broker,req,baseline)['cleanedUnits'],units)
-                (root/'premerge-policy.json').touch()
-                with self.assertRaisesRegex(RuntimeError,'M7_RETIREMENT_REQUIRED'):fn(observer,broker,req,baseline)
-                (root/'premerge-policy.json').unlink()
-                with self.assertRaisesRegex(RuntimeError,'M7_CHAIN_INVALID'):
-                    fn(observer,broker,req,dict(baseline,loadedRelease='f'*40))
-                observer.cleanup_run.return_value=units[:2]
-                with self.assertRaisesRegex(RuntimeError,'M7_UNITS_DRIFT'):fn(observer,broker,req,baseline)
-                observer.cleanup_run.return_value=units
-                (root/'premerge-inputs'/sha/'source.bundle').write_bytes(b'changed')
-                with self.assertRaisesRegex(RuntimeError,'M7_PIN_DRIFT'):fn(observer,broker,req,baseline)
-
-    def test_successor_witness_rechecks_every_observation(self):
-        import types
-        provision=runpy.run_path(str(D/'release-owner-provision.py'))
-        fn=provision['successor_witness'];g=fn.__globals__
-        generation='a'*64;marker={'state':'released'}
-        config=B['PolicySnapshot']({'ownerLifecycle':marker},generation)
-        request=dict(operators={'release-broker.py':'b'*64},desiredPolicy={'enabledOperations':['prepare']},leaseSeconds=120)
-        observer=types.SimpleNamespace(snapshot=Mock(return_value={'brokerSha256':'b'*64}))
-        broker=types.SimpleNamespace(policy=Mock(return_value=config),premerge_production_snapshot=Mock(return_value={'baseline':1}))
-        retirement=Mock(return_value={'retired':True});m7=Mock(return_value={'m7':True})
-        source=Mock(return_value={'source':1});process=Mock(return_value={'pid':'42'})
-        with patch.dict(g,retired_legacy_proof=retirement,m7_retired_admission=m7,source_witness=source,broker_process_witness=process):
-            record=fn(None,broker,observer,None,generation,'two','c'*32,request,'d'*64)
-            self.assertIs(record['activationEligible'],False)
-            self.assertEqual(record['releasedMarker'],marker)
-            for m in (retirement,m7,source,process):self.assertEqual(m.call_count,2)
-            source.side_effect=[{'source':1},{'source':2}]
-            with self.assertRaisesRegex(RuntimeError,'WITNESS_DRIFT'):
-                fn(None,broker,observer,None,generation,'two','c'*32,request,'d'*64)
+    def test_no_successor_cas_issuer(self):
+        cas=runpy.run_path(str(D/'release-policy-cas.py'))
+        for name in ('_acquire_owner_with_witness','_advance_owner_validate','_recover_owner_validate',
+                     '_advance_owner_activate','_recover_owner_validated'):
+            self.assertNotIn(name,cas)
 
     def test_both_pins_before_module_execution(self):
         import ast
@@ -621,12 +503,11 @@ class ProvisionOperatorCustody(unittest.TestCase):
                          and isinstance(n.func,ast.Attribute) and n.func.attr=='terminal_owner_handoff_witness')
         self.assertEqual(len(checks),2)
         self.assertLess(checks[0],observation);self.assertLess(observation,checks[1])
-        activation=next(n for n in ast.walk(main) if isinstance(n,ast.FunctionDef) and n.name=='activation_witness')
-        calls=sorted((n.lineno,n.args[1].value) for n in ast.walk(activation) if isinstance(n,ast.Call)
-                     and isinstance(n.func,ast.Name) and n.func.id=='read_pinned')
-        witness=next(n.lineno for n in ast.walk(activation) if isinstance(n,ast.Call)
-                     and isinstance(n.func,ast.Attribute) and n.func.attr=='owner_activate_witness')
-        self.assertEqual([n for _,n in calls],['release-broker.py','release-policy-cas.py']*2)
-        self.assertLess(calls[1][0],witness);self.assertLess(witness,calls[2][0])
+        self.assertFalse(any(isinstance(n,ast.FunctionDef) and n.name=='activation_witness'
+                             for n in ast.walk(main)))
+        self.assertFalse(any(isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute)
+                             and n.func.attr in ('owner_activate_witness','_advance_owner_activate')
+                             for n in ast.walk(main)))
+
 
 if __name__=='__main__':unittest.main(verbosity=2)

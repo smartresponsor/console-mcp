@@ -26,9 +26,10 @@ inputs separately from failures of a supported alternate root.
 ## Source checks before installation
 
 Run the [clean-room source checks](../CONTRIBUTING.md#clean-room-source-checks).
-On Ubuntu also run `node tool/ubuntu-worker-path-regression.mjs` and
-`node tool/ubuntu-migration-ingress-regression.mjs`. The first exercises
-rootless installer previews; the second checks source configuration only.
+On Ubuntu run the Infrastructure `node qualification/ubuntu-worker-path-regression.mjs`
+with explicit `CONSOLE_MCP_SOURCE_ROOT` for rootless installer previews.
+From Console run `node tool/ubuntu-migration-ingress-regression.mjs`
+for source configuration checks.
 On Windows run `npm run test:powershell-parser`; it parses scripts without
 executing them.
 

@@ -1283,7 +1283,7 @@ async function executePromptDraftStage(options: EngineBrowserCycleExecutorOption
   }
   const attachmentPath = stringField(built, "prompt_attachment_path");
   let attachment = attachmentPath
-    ? await attachEnginePromptFileWhenReady(options, targetId, attachmentPath, stringField(built, "execution_specification_hash") ?? undefined, numberField(built, "execution_specification_length") ?? undefined)
+    ? await attachEnginePromptFileWhenReady(options, targetId, attachmentPath, stringField(built, "prompt_attachment_sha256") ?? undefined, numberField(built, "prompt_attachment_size_bytes") ?? undefined)
     : null;
   if (attachmentPath && attachment?.ok !== true) {
     const firstTransportState = objectField(attachment ?? {}, "prompt_transport_state") ?? {};
@@ -1303,7 +1303,7 @@ async function executePromptDraftStage(options: EngineBrowserCycleExecutorOption
           finalReadiness = await waitForComposerReady({ ports: options.ports, targetId, mode: "draft", timeoutMs: options.timeoutMs, maxWaitMs: Math.min(options.maxWaitMs ?? 5000, 5000), pollMs: 250, minStableSamples: 1 });
           ownershipBefore = finalReadiness.ok === true ? await waitForComposerOwnership(options, targetId, envelope) : ownershipBefore;
           if (finalReadiness.ok === true && ownershipBefore.ok === true && ownershipBefore.safe_to_attach === true) {
-            attachment = await attachEnginePromptFileWhenReady(options, targetId, attachmentPath, stringField(built, "execution_specification_hash") ?? undefined, numberField(built, "execution_specification_length") ?? undefined);
+            attachment = await attachEnginePromptFileWhenReady(options, targetId, attachmentPath, stringField(built, "prompt_attachment_sha256") ?? undefined, numberField(built, "prompt_attachment_size_bytes") ?? undefined);
           }
         }
       }

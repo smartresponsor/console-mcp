@@ -17,7 +17,7 @@ type ScreenshotProof = {
     verificationStage?: string; verifiedAt: string | null;
   };
 };
-export function hasIsolatedScreenshotProof(proof: ScreenshotProof, target: unknown): boolean {
+export function hasIsolatedCdpProof(proof: ScreenshotProof, target: unknown): boolean {
   const e = proof.evidence;
   return proof.ok && proof.cdp_ready === true &&
     e.runtimeOwner === "console-mcp" && e.endpoint === "http://127.0.0.1:9223" &&
@@ -28,3 +28,15 @@ export function hasIsolatedScreenshotProof(proof: ScreenshotProof, target: unkno
     e.profile === "/var/lib/console-mcp-browser/edge-profile" &&
     e.verificationStage === "ISOLATED_CDP_SOCKET_VERIFIED" && Boolean(e.verifiedAt);
 }
+
+ // Compatibility: screenshot and exact DOM use the same strict process proof.
+ export const hasIsolatedScreenshotProof = hasIsolatedCdpProof;
+
+ export function isIsolatedDomRead(name: string, input: Record<string, unknown>, platform: string, port: number, sharedLease: boolean): boolean {
+   return platform === "linux" && port === 9223 && sharedLease &&
+     name === "read_.web.page.capture.dom" &&
+     (input.browserSession === undefined || input.browserSession === "isolated") &&
+     input.screenshot !== true && typeof input.targetId === "string" &&
+     /^[A-Fa-f0-9]{32}$/.test(input.targetId) &&
+     input.actionEvidenceId === undefined && input.workflowFence === undefined && input.workflowControl === undefined;
+ }

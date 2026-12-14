@@ -121,11 +121,15 @@ against production.
 The Browsing sibling owns the canonical worker. Stage a new isolated candidate:
 
 ```sh
-python3 ops/ubuntu/script/stage-web-secret-worker.py --source <browsing/playwright-worker> --destination <new-private-directory>
+# From mcp/deployment, with an explicitly selected reviewed Console build:
+python3 -I -B release/stage-web-secret-worker.py --source <reviewed-worker-tree> --console-root <reviewed-console-checkout> --destination <new-private-directory>
 ```
 
-Source/dependency hashes are pinned; drift requires security review. Use
-`--console-root` to select the reviewed Console build. Staging imports that build
+Source/dependency hashes are pinned; drift requires security review. The
+`--console-root` argument is required and selects both the reviewed Console build
+and its runtime module. The historical worker source accepted by these exact
+hash gates is Browser MCP commit 059251d2f938bdb864c53a43027327c0c1a4a104.
+Current worker revisions are not admitted by this legacy staging tool. Staging imports that build
 explicitly and does not modify Browsing, profiles, services or Edge. Keep the
 candidate opt-in. Unsupported workers fail closed for secret operations.
 
@@ -139,7 +143,8 @@ it does not claim live GUI verification. No external registration is needed.
 
 Validation: `npm run typecheck`, `npm run build`,
 `node tool/web-secret-fill-regression.mjs`, and
-`python3 tool/web-secret-worker-stage-regression.py --source <browsing/playwright-worker>`.
+from Deployment,
+`python3 -I -B release/web-secret-worker-stage-regression.py --source <reviewed-worker-tree> --console-root <reviewed-console-checkout>`.
 Also run the existing security, visibility, worker and bridge regressions. Set
 `CONSOLE_TEST_CHROMIUM_EXECUTABLE` to an installed test Chromium if Playwright's
 matching executable is unavailable. Tests never use a production browser profile.

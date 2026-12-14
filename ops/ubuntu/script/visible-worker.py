@@ -27,6 +27,8 @@ running = True
 signal.signal(signal.SIGTERM, lambda *_: globals().update(running=False))
 child = None
 instance = None
+missed_probes = 0
+DISCONNECT_MISSES = 3
 try:
     while running:
         try:
@@ -35,8 +37,23 @@ try:
                 current = json.load(response)['webSocketDebuggerUrl']
         except (OSError, ValueError, KeyError):
             current = None
-        if current != instance or (child and child.poll() is not None):
-            if child and child.poll() is None:
+        if isinstance(current, str) and current:
+            missed_probes = 0
+        else:
+            current = None
+            missed_probes += 1
+        if child is not None and child.poll() is not None:
+            print("VISIBLE_WORKER_CHILD_EXITED", file=sys.stderr, flush=True)
+            child = None
+        # Keep the current attachment on isolated probe failures. Operation
+        # admission still requires fresh target proof in the child itself.
+        if current is None and missed_probes < DISCONNECT_MISSES:
+            time.sleep(2)
+            continue
+        if current != instance:
+            if child is not None:
+                print("VISIBLE_WORKER_CDP_DISCONNECTED" if current is None else
+                      "VISIBLE_WORKER_CDP_INSTANCE_CHANGED", file=sys.stderr, flush=True)
                 child.terminate()
                 child.wait(timeout=10)
             child = None

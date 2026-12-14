@@ -1,0 +1,33 @@
+import assert from "node:assert/strict";
+import {createHash} from "node:crypto";
+import {chromium} from "playwright";
+import {buildConversationStateExpression,normalizeConversationState,buildObservedControlBinding} from "../dist/tool/chatgpt-message-capture.js";
+const sha=value=>createHash("sha256").update(value,"utf8").digest("hex");
+const browser=await chromium.launch({executablePath:"/usr/bin/microsoft-edge",headless:true,args:["--no-sandbox","--disable-background-networking","--no-first-run"]});
+try {
+  const page=await browser.newPage();
+  await page.route("**/*",route=>route.abort());
+  const read=async html=>{await page.setContent(html);return normalizeConversationState(await page.evaluate(buildConversationStateExpression(30)),30);};
+  const code=value=>'<div><div><button aria-label="Enable word wrap">Wrap</button><button aria-label="Copy code">Copy</button></div><code style="display:block;white-space:pre">'+value+'</code></div>';
+  const body='<p>Answer</p>'+code('alpha\nbeta')+code('gamma')+'<button>Go — continue</button><button disabled>Verify</button><button aria-label="Copy message">Copy</button><div hidden><button>Stale</button></div><button aria-label="Run code">Run</button>';
+  const a=await read('<aside><button>Outside</button></aside><main><div data-message-author-role="user">Question</div><div data-markdown-text-style="assistant-message">'+body+'</div></main>');
+  const obs=a.latestAssistantControls;
+  assert.equal(obs.current_assistant,true);assert.equal(obs.truncated,false);assert.equal(obs.records.length,8);
+  const copies=obs.records.filter(x=>x.kind==="code_copy");
+  assert.deepEqual(copies.map(x=>x.code_sha256),[sha("alpha\nbeta"),sha("gamma")]);
+  assert.deepEqual(copies.map(x=>x.code_dom_index),[0,1]);assert.equal(copies[0].code_byte_length,10);
+  assert.equal(obs.records.filter(x=>x.kind==="message_copy").length,1);
+  assert.deepEqual(obs.records.filter(x=>x.kind==="associated_button").map(x=>[x.label,x.enabled,x.payload_observed]),[["Go — continue",true,false],["Verify",false,false]]);
+  assert.equal(obs.records.some(x=>"code_text" in x),false);
+  const target={id:"target",chat_id:"chat"}, bind=buildObservedControlBinding(target,a.latestAssistant,obs);
+  assert.equal(bind.assistant_hash,a.latestAssistant.hash);assert.equal(bind.controls_revision,obs.revision);assert.equal(bind.complete_inventory,true);
+  const b=await read('<main><div data-message-author-role="assistant">'+body.replace("Go — continue","Go — changed")+'</div></main>');
+  assert.notEqual(b.latestAssistantControls.revision,obs.revision);
+  const stale=await read('<main><div data-message-author-role="assistant">'+body+'</div><div data-message-author-role="user">New request</div></main>');
+  assert.equal(stale.latestAssistantControls.records.length,0);assert.equal(buildObservedControlBinding(target,stale.latestAssistant,stale.latestAssistantControls),null);
+  const ambiguous=await read('<main><div data-response-body>answer<div><button aria-label="Copy code">Copy</button><code>one</code><code>two</code></div></div></main>');
+  assert.equal(ambiguous.latestAssistantControls.records[0].code_sha256,null);
+  const many=await read('<main><div data-response-body>answer'+Array.from({length:21},(_,i)=>'<button>Action '+i+'</button>').join('')+'</div></main>');
+  assert.equal(many.latestAssistantControls.truncated,true);assert.equal(many.latestAssistantControls.records.length,20);assert.equal(buildObservedControlBinding(target,many.latestAssistant,many.latestAssistantControls).complete_inventory,false);
+  console.log("UI_FIRST_TYPED_INVENTORY_REAL_EDGE_PASS");
+} finally {await browser.close();}

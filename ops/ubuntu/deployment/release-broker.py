@@ -173,7 +173,7 @@ def authorization_lease_failure(config, now=None):
 
 
 def leased_phase_authority(config, operation, sha):
-    """A phase is authorized by the exact freshly accepted root policy."""
+    """Reconstruct historical phase evidence; never issue fresh authority."""
     lease=config.get('authorizationLease')
     if lease is None:return None
     if authorization_lease_failure(config):raise RuntimeError('RELEASE_POLICY_LEASE_INVALID')
@@ -186,30 +186,6 @@ def leased_phase_authority(config, operation, sha):
         raise RuntimeError('RELEASE_TRANSACTION_OWNER_BINDING_INVALID')
     return {'owner':owner,'sourcePathSha256':hashlib.sha256(source.encode()).hexdigest(),
             'sha':sha,'operation':operation,'policyGeneration':generation,'expiresAt':lease['expiresAt']}
-
-
-def managed_phase_failure(config,operation,transaction_id):
-    if 'ownerLifecycle' not in config:
-        return 'RELEASE_TRANSACTION_PHASE_PIN_INVALID' if 'authorizedTransactionId' in config else None
-    marker=config.get('ownerLifecycle');lease=config.get('authorizationLease')
-    if (type(marker) is not dict or marker.get('state')!='held' or type(lease) is not dict
-            or marker.get('owner')!=lease.get('owner') or config.get('enabledOperations')!=[operation]):
-        return 'RELEASE_TRANSACTION_MANAGED_POLICY_INVALID'
-    if operation=='prepare' and 'authorizedTransactionId' not in config:return None
-    if operation=='validate' and isinstance(transaction_id,str) and re.fullmatch('[a-f0-9]{32}',transaction_id):
-        if config.get('authorizedTransactionId')==transaction_id:return None
-        return 'RELEASE_TRANSACTION_PHASE_PIN_MISMATCH'
-    if operation=='activate' and isinstance(transaction_id,str) and re.fullmatch('[a-f0-9]{32}',transaction_id):
-        if marker.get('action')!='advance_activate':return 'RELEASE_TRANSACTION_MANAGED_PHASE_NOT_ADMITTED'
-        if config.get('authorizedTransactionId')!=transaction_id:return 'RELEASE_TRANSACTION_PHASE_PIN_MISMATCH'
-        pin=config.get('activationAdmissionSha256');expiry=config.get('activationAdmissionExpiresAt')
-        if (not isinstance(pin,str) or not re.fullmatch('[a-f0-9]{64}',pin)
-                or type(expiry) not in (int,float) or not math.isfinite(expiry) or time.time()>=expiry
-                or type(lease.get('expiresAt')) not in (int,float) or not math.isfinite(lease['expiresAt'])
-                or lease['expiresAt']!=expiry):
-            return 'RELEASE_TRANSACTION_ACTIVATION_TICKET_INVALID'
-        return None
-    return 'RELEASE_TRANSACTION_MANAGED_PHASE_NOT_ADMITTED'
 
 
 def transaction_owner_failure(transaction, authority):
@@ -404,6 +380,9 @@ def premerge_cleanup_helper(sha):
 
 
 def execute_operation(operation, sha, config, admission_run=None, lock_fd=None, expected_binding=None):
+    if operation != PREMERGE_OPERATION:
+        denied=authorization_lease_failure(config) or retired_owner_policy_failure(config)
+        if denied:return {'ok':False,'status':denied}
     if operation == PREMERGE_OPERATION:
         # Only an independently installed, root-owned operator can execute this path.
         # Never import or execute candidate controller code as root.
@@ -475,20 +454,11 @@ def execute_operation(operation, sha, config, admission_run=None, lock_fd=None, 
         current = registry_status()["registry"]
         if not current or current.get("sourceSHA") != sha:
             return {"ok": False, "status": "RELEASE_REGISTRY_SHA_MISMATCH"}
-        # Managed activation must never fall back to the legacy Console-only path.
-        if 'ownerLifecycle' in config and (operation!='activate' or not isinstance(expected_binding,dict)
-                or 'pairedJournalBinding' not in expected_binding or 'browsingPair' not in expected_binding):
-            return {"ok":False,"status":"RELEASE_MANAGED_PAIRED_OPERATION_NOT_ADMITTED"}
         # Existing deploy controller retains its own protected lock and gates.
         if expected_binding is not None and 'browsingPair' in expected_binding:
             if operation!='activate' or 'pairedJournalBinding' not in expected_binding:
                 return {"ok":False,"status":"RELEASE_PAIRED_OPERATION_NOT_ADMITTED"}
             args=["apply","--registry-sha256",expected_binding["registrySha256"]]
-            if 'ownerLifecycle' in config:
-                pin=config.get('activationAdmissionSha256')
-                if (not isinstance(pin,str) or not re.fullmatch('[a-f0-9]{64}',pin)):
-                    return {"ok":False,"status":"RELEASE_TRANSACTION_ACTIVATION_TICKET_INVALID"}
-                args.extend(["--activation-admission-sha256",pin])
             return run("deploy",args)
         return run("deploy", ["apply" if operation == "activate" else "rollback"])
     return {"ok": False, "status": "RELEASE_OPERATION_INVALID"}
@@ -1384,6 +1354,7 @@ def owner_activate_witness(expected_generation,owner,transaction_id):
 
 def reconcile_completed_prepare(transaction, config):
     """Reclassify only an already witnessed success, never rerun prepare."""
+    if historical_transaction_dispatch_failure(transaction):return False
     if transaction.get('state')!='prepare_running' or transaction.get('operation')!='prepare':
         return False
     completion=transaction.get('prepareCompletion')
@@ -1410,6 +1381,8 @@ def reconcile_completed_prepare(transaction, config):
 def failed_validation_handoff(transaction_id, successor_sha):
     snapshot=read_transaction(transaction_id)
     prior=snapshot.get('transaction') or {}
+    if not snapshot.get('ok') or historical_transaction_dispatch_failure(prior):
+        raise RuntimeError('RELEASE_FAILED_VALIDATION_HANDOFF_UNPROVEN')
     previous_sha=prior.get('sha')
     evidence=prior.get('evidence')
     validation=evidence.get('validate') if isinstance(evidence,dict) else None
@@ -1474,6 +1447,25 @@ def classify_paired_result(expected,sha,result):
     except (OSError,ValueError,RuntimeError,KeyError,TypeError,subprocess.SubprocessError) as error:
         return fail('RELEASE_PAIRED_RESULT_UNVERIFIED',pairedDisposition='review_required',classificationErrorType=type(error).__name__)
 
+def historical_transaction_dispatch_failure(transaction):
+    # Refuse historical authority even if only part of the old binding remains.
+    if 'releaseOwner' in transaction:
+        return 'RELEASE_TRANSACTION_OWNER_REVIEW_REQUIRED'
+    evidence=transaction.get('evidence')
+    if ('phaseAuthority' in transaction or isinstance(evidence,dict)
+            and any(isinstance(e,dict) and 'phaseAuthority' in e for e in evidence.values())):
+        return 'RELEASE_TRANSACTION_PHASE_AUTHORITY_CHANGED'
+    return None
+
+
+def retired_owner_policy_failure(config):
+    # Historical policy fields are evidence, not a source of new authority.
+    # Premerge uses its separate exact admission contract.
+    if any(k in config for k in ('authorizationLease','ownerLifecycle','authorizedTransactionId')):
+        return 'RELEASE_OWNER_LIFECYCLE_RETIRED'
+    return None
+
+
 def dispatch_policy_failure(config, operation, sha):
     """Revalidate the accepted request under the worker lock before any effects.
     Each phase is independently authorized; no transaction-wide policy pin.
@@ -1490,7 +1482,7 @@ def dispatch_policy_failure(config, operation, sha):
             or getattr(fresh, "generation", None) != generation or dict(fresh) != dict(config)
             or fresh.get("authorizedSha") != sha or operation not in fresh.get("enabledOperations", [])):
         return "RELEASE_DISPATCH_POLICY_SUPERSEDED"
-    return authorization_lease_failure(fresh)
+    return authorization_lease_failure(fresh) or retired_owner_policy_failure(fresh)
 
 
 def observe_post_dispatch_authorization(config, operation, sha):
@@ -1559,15 +1551,7 @@ def transaction_worker(transaction_id, operation, sha, config):
                 return
             attempted = False
             denied = dispatch_policy_failure(config, operation, sha)
-            if not denied:denied=managed_phase_failure(config,operation,transaction_id)
-            if not denied:
-                try:
-                    authority=leased_phase_authority(config,operation,sha)
-                    denied=transaction_owner_failure(transaction,authority)
-                    if not denied and transaction.get('phaseAuthority')!=authority:
-                        denied='RELEASE_TRANSACTION_PHASE_AUTHORITY_CHANGED'
-                except (RuntimeError,ValueError,TypeError):
-                    denied='RELEASE_TRANSACTION_OWNER_BINDING_INVALID'
+            if not denied:denied=historical_transaction_dispatch_failure(transaction)
             handoff=transaction.get('failedValidationHandoff') if operation=='prepare' else None
             if not denied and handoff is not None:
                 try:
@@ -1693,30 +1677,20 @@ def handle_transaction(request):
             return {"ok":False,"status":"RELEASE_TRANSACTION_PREPARE_RECEIPT_INVALID","transactionId":transaction_id}
         if not transaction_generation_matches(transaction, sha):
             return {"ok": False, "status": "RELEASE_TRANSACTION_SUPERSEDED", "transactionId": transaction_id}
-    lease_failure = authorization_lease_failure(config)
+    lease_failure = authorization_lease_failure(config) or retired_owner_policy_failure(config)
     if lease_failure:
         return {"ok": False, "status": lease_failure, "authorization": policy_identity(config)}
     if sha != config.get("authorizedSha"):
         return authorization_denied(sha, config)
     if operation not in config.get("enabledOperations", []):
         return {"ok": False, "status": "RELEASE_OPERATION_NOT_ENABLED"}
-    try:
-        authority=leased_phase_authority(config,operation,sha)
-    except (RuntimeError,ValueError,TypeError):
-        return {'ok':False,'status':'RELEASE_TRANSACTION_OWNER_BINDING_INVALID','authorization':policy_identity(config)}
-    failure=managed_phase_failure(config,operation,transaction_id)
-    if failure:return {'ok':False,'status':failure,'authorization':policy_identity(config)}
     if operation!='prepare':
-        failure=transaction_owner_failure(transaction,authority)
+        failure=historical_transaction_dispatch_failure(transaction)
         if failure:return {'ok':False,'status':failure,'transactionId':transaction_id,'authorization':policy_identity(config)}
     handoff=None
     if "supersedesTransactionId" in request:
         try:
             handoff=failed_validation_handoff(request["supersedesTransactionId"],sha)
-            prior=read_transaction(request['supersedesTransactionId']).get('transaction') or {}
-            prior_owner=prior.get('releaseOwner')
-            if prior_owner is not None and (type(prior_owner) is not dict or authority is None or prior_owner.get('owner')!=authority['owner']):
-                raise RuntimeError('RELEASE_FAILED_VALIDATION_OWNER_MISMATCH')
         except (OSError, ValueError, RuntimeError, KeyError):
             return {"ok":False,"status":"RELEASE_FAILED_VALIDATION_HANDOFF_UNPROVEN"}
     if not BUSY.acquire(blocking=False):
@@ -1734,27 +1708,7 @@ def handle_transaction(request):
                 BUSY.release()
                 return {'ok':False,'status':'RELEASE_TRANSACTION_RECEIPT_CHANGED','transactionId':transaction_id}
             transaction.update({"state": operation + "_running", "operation": operation, "updatedAt": time.time()})
-        if authority is not None:
-            transaction['releaseOwner']={k:authority[k] for k in ('owner','sourcePathSha256','sha')}
-            transaction['phaseAuthority']=authority
-        if operation=='prepare' and authority is not None:
-            protected(LOCK)
-            fd=os.open(LOCK,os.O_RDWR|os.O_NOFOLLOW|os.O_CLOEXEC)
-            with os.fdopen(fd,'rb') as acceptance_lock:
-                try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
-                except BlockingIOError:
-                    BUSY.release()
-                    return {'ok':False,'status':'RELEASE_OPERATION_BUSY'}
-                lock_stat=os.fstat(fd); current_lock=LOCK.lstat()
-                if (not stat.S_ISREG(lock_stat.st_mode) or lock_stat.st_uid!=0 or lock_stat.st_nlink!=1
-                        or lock_stat.st_mode&0o077 or (lock_stat.st_dev,lock_stat.st_ino)!=(current_lock.st_dev,current_lock.st_ino)):
-                    raise RuntimeError('RELEASE_BROKER_LOCK_DRIFT')
-                denied=dispatch_policy_failure(config,operation,sha)
-                if denied:
-                    BUSY.release()
-                    return {'ok':False,'status':denied}
-                write_transaction(transaction_id, transaction)
-        else:write_transaction(transaction_id, transaction)
+        write_transaction(transaction_id, transaction)
         threading.Thread(target=transaction_worker, args=(transaction_id, operation, sha, config), daemon=True).start()
     except BaseException:
         BUSY.release()
@@ -1879,7 +1833,7 @@ def handle(request):
     if not isinstance(sha, str) or not SHA.fullmatch(sha):
         return {"ok": False, "status": "RELEASE_FULL_SHA_REQUIRED"}
     config = policy()
-    lease_failure = authorization_lease_failure(config)
+    lease_failure = authorization_lease_failure(config) or retired_owner_policy_failure(config)
     if lease_failure:
         return {"ok": False, "status": lease_failure, "authorization": policy_identity(config)}
     if sha != config.get("authorizedSha"):
@@ -1888,9 +1842,6 @@ def handle(request):
         return {"ok": False, "status": "RELEASE_OPERATION_NOT_ENABLED"}
     if not BUSY.acquire(blocking=False):
         return {"ok": False, "status": "RELEASE_OPERATION_BUSY"}
-    if config.get('authorizationLease') is not None or 'ownerLifecycle' in config or 'authorizedTransactionId' in config:
-        BUSY.release()
-        return {'ok':False,'status':'RELEASE_TRANSACTION_ID_REQUIRED','authorization':policy_identity(config)}
     run_id = uuid.uuid4().hex
     try:
         record(run_id, {"runId": run_id, "operation": operation, "sha": sha,

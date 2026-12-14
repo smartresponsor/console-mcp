@@ -1,4 +1,4 @@
-import { extractChatGptChatId } from "../ArtifactGuard/ChatGptArtifactGuard.js";
+import { extractChatGptChatId, hashChatGptArtifactText } from "../ArtifactGuard/ChatGptArtifactGuard.js";
 import type { BrowserSessionOptions, ChatGptTarget } from "../../../service/browser-session-executor.js";
 
 type PromptSubmitDependencies = {
@@ -15,6 +15,7 @@ type PromptSubmitDependencies = {
   resolveChatGptDocumentTargetWithChatId: (port: number, targetId: string, timeoutMs: number) => Promise<ChatGptTarget | null>;
   safeEvaluateInTarget: (webSocketUrl: string, expression: string, timeoutMs: number, failureStatus: string) => Promise<unknown>;
   safeSendDevToolsCommand: (webSocketUrl: string, method: string, params: Record<string, unknown>, timeoutMs: number, failureStatus: string) => Promise<Record<string, unknown>>;
+  buildInputSnapshotExpression: () => string;
   buildSubmitControlProbeExpression: () => string;
   buildComposerEmptyProbeExpression: () => string;
   buildSendExpression: () => string;
@@ -47,12 +48,17 @@ type PromptSubmitDependencies = {
 };
 
 export function createChatGptPromptSubmit(deps: PromptSubmitDependencies) {
-  async function submitDraft(input: BrowserSessionOptions & { confirmSubmit?: boolean; expectedPrompt?: string }): Promise<Record<string, unknown>> {
+  async function submitDraft(input: BrowserSessionOptions & { confirmSubmit?: boolean; expectedPrompt?: string; expectedDraftHash?: string; expectedDraftLength?: number }): Promise<Record<string, unknown>> {
     if (input.confirmSubmit !== true) return { ok: false, status: "CONFIRM_SUBMIT_REQUIRED", submitted: false, retry_safe: true };
     const selected = await deps.resolveTarget(input);
     if (!selected.ok || !selected.target) return { ...selected, ok: false, status: "SUBMIT_TARGET_NOT_READY", submitted: false, retry_safe: true };
     const target = selected.target;
     if (!target.web_socket_debugger_url) return { ok: false, status: "NEED_DEVTOOLS_WEBSOCKET", selected: deps.compactChatGptTarget(target), submitted: false, retry_safe: true };
+    const guarded=input.expectedDraftHash!==undefined||input.expectedDraftLength!==undefined;
+    if(guarded&&(!input.expectedDraftHash||!(/^[a-f0-9]{64}$/).test(input.expectedDraftHash)||!Number.isSafeInteger(input.expectedDraftLength)||Number(input.expectedDraftLength)<1))
+      return {ok:false,status:"SESSION_SUBMIT_DRAFT_METADATA_INVALID",submitted:false,mutation_attempted:false,retry_safe:true};
+    if(guarded&&(!input.targetId||target.id!==input.targetId))
+      return {ok:false,status:"SESSION_SUBMIT_TARGET_MISMATCH",submitted:false,mutation_attempted:false,retry_safe:true};
     let beforePreflight = await deps.inspectComposerPreflight({ ...input, targetId: target.id });
     const initialOverlay = asRecord(beforePreflight.overlay);
     const overlayText = String(initialOverlay.textSample ?? "").toLowerCase();
@@ -85,6 +91,25 @@ export function createChatGptPromptSubmit(deps: PromptSubmitDependencies) {
     const controlRecord = asRecord(control);
     if (controlRecord.ok !== true) return { ok: false, status: "SUBMIT_CONTROL_NOT_READY", selected: deps.compactChatGptTarget(target), control, submitted: false, retry_safe: true };
     const beforeMessages = await deps.captureMessages({ ...input, targetId: target.id, requireChatId: false });
+    if(guarded) {
+      const snapshot=asRecord(await deps.safeEvaluateInTarget(target.web_socket_debugger_url,deps.buildInputSnapshotExpression(),deps.normalizeTimeout(input.timeoutMs),"SUBMIT_DRAFT_SNAPSHOT_FAILED"));
+      const actual=typeof snapshot.text==="string"?snapshot.text:null;
+      if(snapshot.ok!==true||snapshot.visibleCandidateCount!==1||snapshot.href!==target.url||actual===null||
+         actual.length!==input.expectedDraftLength||hashChatGptArtifactText(actual)!==input.expectedDraftHash)
+        return {ok:false,status:"SESSION_SUBMIT_BLOCKED_DRAFT_MISMATCH",submitted:false,mutation_attempted:false,retry_safe:true};
+      // Use the same DOM turn to compare the exact observed text and click a unique
+      // scoped Send control. Never fall back to coordinates after this attempt.
+      const expression=buildHashGuardedSendExpression(deps.buildInputSnapshotExpression(),String(snapshot.href),actual);
+      const result=asRecord(await deps.safeEvaluateInTarget(target.web_socket_debugger_url,expression,deps.normalizeTimeout(input.timeoutMs),"GUARDED_SUBMIT_EVALUATION_FAILED"));
+      if(result.ok!==true) {
+        const notAttempted=result.mutation_attempted===false;
+        return {ok:false,status:notAttempted?String(result.status):"SESSION_SUBMIT_OUTCOME_UNKNOWN",submitted:false,mutation_attempted:!notAttempted,outcome_unknown:!notAttempted,retry_safe:notAttempted};
+      }
+      const postSubmit=await resolvePostSubmitState(target.web_socket_debugger_url,Math.min(Math.max(deps.normalizeTimeout(input.timeoutMs),10000),30000),beforeMessages);
+      const submitted=postSubmit.user_message_increased===true;
+      return {ok:submitted,status:submitted?"SESSION_SUBMITTED":"SESSION_SUBMIT_NOT_CONFIRMED",target_id:target.id??null,port:target.port,
+        selected:deps.compactChatGptTarget(target),submit:result,post_submit:postSubmit,submitted,mutation_attempted:true,outcome_unknown:!submitted,retry_safe:false};
+    }
     // Single guard covering BOTH submit mechanisms below (real CDP mouse click and the JS-click
     // fallback). Previously this check lived only inside buildSendExpression(), so the mouse-click
     // path - tried first - could re-click Send on an already-submitted message with no idempotency
@@ -248,4 +273,26 @@ function asString(value: unknown): string | null {
 
 function numberOrZero(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) ? value : 0;
+}
+
+
+// Legacy hash uses normalized artifact SHA; after checking that hash on the host,
+// compare the complete raw DOM snapshot synchronously before dispatch.
+export function buildHashGuardedSendExpression(snapshotExpression:string,href:string,actual:string):string {
+  return "(()=>{const expected="+JSON.stringify({href,actual})+";const observed="+snapshotExpression+";"+String.raw`
+    const deny=status=>({ok:false,status,mutation_attempted:false});
+    if(location.href!==expected.href||document.visibilityState!=='visible'||!document.hasFocus()||observed.ok!==true||observed.visibleCandidateCount!==1||observed.text!==expected.actual)
+      return deny('SESSION_SUBMIT_PRECLICK_DRAFT_CHANGED');
+    const visible=node=>{if(!node)return false;for(let n=node;n;n=n.parentElement){const s=getComputedStyle(n);if(n.hidden||n.getAttribute('aria-hidden')==='true'||s.display==='none'||s.visibility==='hidden'||Number(s.opacity)===0)return false;}const r=node.getBoundingClientRect();return r.width>0&&r.height>0;};
+    const editors=Array.from(document.querySelectorAll('#prompt-textarea,[data-testid="prompt-textarea"]')).filter(n=>visible(n)&&(n instanceof HTMLTextAreaElement||n.getAttribute('contenteditable')==='true'));
+    if(editors.length!==1)return deny('SESSION_SUBMIT_COMPOSER_AMBIGUOUS');
+    const form=editors[0].closest('form');if(!form)return deny('SESSION_SUBMIT_FORM_REQUIRED');
+    if(Array.from(document.querySelectorAll('[aria-modal="true"],[role="dialog"]')).some(visible))return deny('SESSION_SUBMIT_BLOCKED_OVERLAY');
+    const buttons=Array.from(form.querySelectorAll('button[data-testid="send-button"],button[data-testid="composer-submit-button"],button[aria-label="Send prompt"],button[aria-label="Send message"],button[type="submit"]')).filter(visible);
+    if(buttons.length!==1)return deny('SESSION_SUBMIT_CONTROL_AMBIGUOUS');
+    const b=buttons[0],r=b.getBoundingClientRect(),hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
+    if(b.disabled||b.getAttribute('aria-disabled')==='true'||b.closest('[inert]')||!hit||(hit!==b&&!b.contains(hit)))return deny('SESSION_SUBMIT_CONTROL_NOT_INTERACTABLE');
+    try{b.click();return {ok:true,status:'HASH_GUARDED_SEND_CLICKED',mutation_attempted:true};}catch{return {ok:false,status:'SESSION_SUBMIT_OUTCOME_UNKNOWN',mutation_attempted:true};}
+  })()
+`;
 }
