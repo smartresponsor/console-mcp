@@ -25,7 +25,10 @@ export function buildChatGptEntrypointPlan(input: ChatGptEntrypointPlanInput): R
   const componentName = normalizeOptional(input.componentName) ?? inferComponentName(rawPrompt, workspacePath);
   const intent = resolveIntent(input.taskPreset ?? "auto", rawPrompt, workspacePath);
   const autoRun = intent === "repo_rc_implementation";
-  const maxAutoIterations = clampInt(input.maxAutoIterations ?? 5, 5, 100);
+  const maxAutoIterations = input.maxAutoIterations === undefined ? 5 : input.maxAutoIterations;
+  if (!Number.isInteger(maxAutoIterations) || maxAutoIterations < 1 || maxAutoIterations > 100) {
+    throw new RangeError("maxAutoIterations must be an integer from 1 through 100");
+  }
   const executionMode = input.executionMode ?? "go";
   const executionAuthority = input.executionAuthority ?? detectEntrypointExecutionAuthority(rawPrompt);
   const enrichedPrompt = autoRun ? buildRepoRcPrompt(rawPrompt, workspacePath, componentName, executionMode, executionAuthority) : stripExecutorControlSyntax(rawPrompt);
@@ -155,9 +158,3 @@ function normalizeOptional(value: string | undefined): string | null {
   const normalized = value?.trim();
   return normalized && normalized.length > 0 ? normalized : null;
 }
-
-function clampInt(value: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, Math.trunc(value)));
-}
-
-
