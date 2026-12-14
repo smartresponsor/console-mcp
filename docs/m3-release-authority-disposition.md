@@ -271,3 +271,23 @@ No native mount, storage migration, service enablement, or runtime cutover
 is authorized. Retain the operational storage/view implementation copies
 until their installation and sealed assembly consumers are migrated.
 Historical Console entrypoints remain at c059c26b.
+
+
+### M9: canonical workspace diagnostics
+
+The existing read-only workspace diagnostics collector and its five
+classification tests belong to Infrastructure/diagnostic. Remove the
+byte-identical Console collector and relocate its regression unchanged
+apart from the sibling module path. From Infrastructure use
+python3 -I -B diagnostic/workspace-diagnostics-regression.py.
+Console's test:ubuntu-workspace retains its build, workspace policy and
+Git inspection checks; no cross-repository executable dependency is
+introduced into npm. Historical Console sources: bf8fd99d.
+No live workspace permission change, host diagnostic invocation or
+runtime activation is implied.
+
+Web-secret worker staging remains on hold: current worker hashes do not
+match the reviewed legacy revision, and the extracted script still has
+obsolete Console-relative resource paths. Preserve the exact source gates
+and existing Console implementation until canonical staging is qualified
+against reviewed source bytes.
