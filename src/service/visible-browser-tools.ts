@@ -15,7 +15,7 @@ import { getMcpRequestContext } from "../Infrastructure/Diagnostics/RequestConte
 import { browserWorkflowReservations, type WorkflowFence, type WorkflowResource } from "./browser-workflow-reservation.js";
 import { createChatPromptScreenshotBudget, type ScreenshotBudget } from "../engine/chat-prompt-screenshot-target.js";
 import { observeWithinScreenshotBudget } from "../engine/chat-prompt-screenshot-budget.js";
-import { isIsolatedPageScreenshot, hasIsolatedScreenshotProof } from "./isolated-page-screenshot-policy.js";
+import { isIsolatedPageScreenshot, hasIsolatedScreenshotProof, isIsolatedDomRead, hasIsolatedCdpProof } from "./isolated-page-screenshot-policy.js";
 import { inspectVisibleTarget, readLocalCdpJson, selectVisibleTarget, sameVisibleRuntime, sameCdpRuntime, type VisibleSessionEvidence, type VisibleSessionResult } from "./visible-browser-session.js";
 
 const backgroundWebTools = new Set(["read_.web.page.capture", "read_.web.page.capture.dom", "read_.web.page.capture.form", "read_.web.form.inspect", "read_.web.form.extract", "read_.web.page.wait", "read_.web.chatgpt.snapshot"]);
@@ -339,9 +339,17 @@ export function enforceVisibleBrowserTools(server: McpServer, probes: {
           // Reviewed web bridge operations use CDP admission. Unclassified tools
           // retain desktop admission; caller input cannot select capability.
           const isolatedPageScreenshot = isIsolatedPageScreenshot(name, input, process.platform, runtimeCdpPort, osLeasesRequired());
-          const capability = (isolatedPageScreenshot || name === "write.browser.tab.close" || (process.platform === "win32" && cdpWebTools.has(name))) ? "cdp" as const : "native-gui" as const;
-          const cdpOnly = capability === "cdp";
-          const background = name === "write.browser.tab.close" || (input.browserSession === "visible" && backgroundWebTools.has(name));
+          const isolatedDomAt = (port: number) => isIsolatedDomRead(name, input, process.platform, port,
+            osLeasesRequired() && workerOwnsLease(name, "http://127.0.0.1:" + port));
+          const capabilityAt = (port: number) => (isolatedDomAt(port) || isolatedPageScreenshot || name === "write.browser.tab.close" ||
+            (process.platform === "win32" && cdpWebTools.has(name))) ? "cdp" as const : "native-gui" as const;
+          const backgroundAt = (port: number) => name === "write.browser.tab.close" ||
+            (input.browserSession === "visible" && backgroundWebTools.has(name)) ||
+            (process.platform === "linux" && port === visibleCdpPort && !input.browserSession &&
+              name === "read_.web.page.capture.dom" && Boolean(targetId));
+          let capability = capabilityAt(ports[0]);
+          let cdpOnly = capability === "cdp";
+          let background = backgroundAt(ports[0]);
           // Exact target binding must resolve the same CDP instance as inventory.
           // Probe both known Console-owned instances; never fall back from failed visibility evidence.
           const exactBind = (name === "write.web.browser.open" || name === "write.web.browser.bind" || name === "write.web.page.click" || name === "write.web.form.proposal.preview" || name === "write.web.form.fill" || name === "write.web.form.review.snapshot" || name === "write.web.form.submit" || name === "write.web.target.open") && Boolean(targetId);
@@ -385,6 +393,7 @@ export function enforceVisibleBrowserTools(server: McpServer, probes: {
               }
               const signal = AbortSignal.timeout(20000);
               const port = Number(new URL(pin.endpoint).port);
+              capability = capabilityAt(port); cdpOnly = capability === "cdp"; background = backgroundAt(port);
               if (probes.readVersion) {
                 try {
                   const version = record(await probes.readVersion(port));
@@ -404,7 +413,7 @@ export function enforceVisibleBrowserTools(server: McpServer, probes: {
               if (pinnedProcessLease?.ok && !pinnedProcessLease.isHeld()) return denyPin("CROSS_PROCESS_LEASE_UNAVAILABLE");
               // Keep the exact window identity as well as the process/instance pin. A tab moved
               // to another native window needs an explicit rebind, never an implicit redirect.
-              if (candidate.ok && (!sameVisibleRuntime(pin, candidate.evidence) || candidate.evidence.targetId !== pin.targetId ||
+              if (candidate.ok && (!(isolatedDomAt(port) ? sameCdpRuntime(pin, candidate.evidence) : sameVisibleRuntime(pin, candidate.evidence)) || candidate.evidence.targetId !== pin.targetId ||
                   (candidate.evidence.cdpWindowId !== pin.cdpWindowId || (!cdpOnly && !background && candidate.evidence.windowId !== pin.windowId)))) {
                 return blocked({ ...candidate, ok: false, status: "WEB_VISIBLE_TARGET_IDENTITY_CHANGED", reason: "VISIBLE_TARGET_IDENTITY_CHANGED", visibility_verified: false, user_interaction_ready: false });
               }
@@ -445,6 +454,7 @@ export function enforceVisibleBrowserTools(server: McpServer, probes: {
           };
           try {
           for (const port of pin ? [] : candidates) {
+            capability = capabilityAt(port); cdpOnly = capability === "cdp"; background = backgroundAt(port);
             if (!atomicDiscovery) {
               inspected.push(await probes.select([port], targetId, correlationId, background, capability));
               if (!exactBind && !discoverCapture) break;
@@ -488,13 +498,17 @@ export function enforceVisibleBrowserTools(server: McpServer, probes: {
             return blocked(matched ?? inspected[0]);
           }
           const before = exactBind || discoverCapture ? valid[0] ?? inspected[0] : inspected[0];
-          const bindingKey = key(Number(new URL(before.evidence.endpoint).port));
+          const selectedPort = Number(new URL(before.evidence.endpoint).port);
+          capability = capabilityAt(selectedPort); cdpOnly = capability === "cdp"; background = backgroundAt(selectedPort);
+          const isolatedDomRead = isolatedDomAt(selectedPort);
+          const bindingKey = key(selectedPort);
           if (name === "write.web.browser.bind" && !bindings.has(bindingKey) && bindings.size >= bindingLimit)
             return blocked({ ...before, ok: false, status: "WEB_VISIBLE_BINDING_CAPACITY", reason: "VISIBLE_BINDING_CAPACITY_REACHED", visibility_verified: false, user_interaction_ready: false });
           if (!before.ok) return blocked(before);
           // Require the exact, existing kernel socket/service identity proof,
           // not a port-only or generic CDP readiness verdict.
-          if (isolatedPageScreenshot && !hasIsolatedScreenshotProof(before, targetId))
+          if ((isolatedPageScreenshot && !hasIsolatedScreenshotProof(before, targetId)) ||
+              (isolatedDomRead && !hasIsolatedCdpProof(before, targetId)))
             return blocked({ ...before, ok: false, cdp_ready: false, reason: "VISIBILITY_UNKNOWN" });
           const lease = `${before.evidence.endpoint}:${before.evidence.browserInstance}`;
           const earlyHeld = early.get(lease);
@@ -561,7 +575,7 @@ export function enforceVisibleBrowserTools(server: McpServer, probes: {
               }
               return denial;
             }
-            if (isolatedPageScreenshot) {
+            if (isolatedPageScreenshot || isolatedDomRead) {
               const deniedAfterCapture = secretDenial();
               if (deniedAfterCapture) return deniedAfterCapture;
               // Only a single structured worker response can carry a page artifact.
@@ -596,19 +610,24 @@ export function enforceVisibleBrowserTools(server: McpServer, probes: {
               const created = record(body.target);
               const afterId = typeof created.id === "string" ? created.id : typeof body.targetId === "string" ? body.targetId : before.evidence.targetId ?? undefined;
               const observed = await probes.inspect({ port, targetId: afterId, expected: before.evidence, correlationId, background, capability });
+              if (isolatedDomRead && (!hasIsolatedCdpProof(observed, targetId) ||
+                  !sameCdpRuntime(before.evidence, observed.evidence) ||
+                  before.evidence.cdpWindowId !== observed.evidence.cdpWindowId ||
+                  (body.ok === true && body.targetId !== targetId)))
+                return blocked({ ...observed, ok: false, cdp_ready: false, reason: "POST_OPERATION_VISIBILITY_UNKNOWN" });
               if (isolatedPageScreenshot && (!hasIsolatedScreenshotProof(observed, targetId) ||
                   !sameCdpRuntime(before.evidence, observed.evidence) ||
                   before.evidence.cdpWindowId !== observed.evidence.cdpWindowId ||
                   (body.ok === true && (body.targetId !== targetId || typeof body.screenshot !== "string" || !body.screenshot))))
                 return blocked({ ...observed, ok: false, cdp_ready: false, reason: "POST_OPERATION_VISIBILITY_UNKNOWN" });
-              if (isolatedPageScreenshot) {
+              if (isolatedPageScreenshot || isolatedDomRead) {
                 const deniedAfterProof = secretDenial();
                 if (deniedAfterProof) return deniedAfterProof;
                 // A failed worker must never return a screenshot or page contents.
                 if (body.ok !== true || response.isError === true) return workflowDenied(
                   typeof body.status === "string" && /^WEB_[A-Z0-9_]{1,100}$/.test(body.status) ? body.status : "WEB_PAGE_CAPTURE_FAILED");
               }
-              const changed = pin && observed.ok && (!sameVisibleRuntime(pin, observed.evidence) || observed.evidence.targetId !== pin.targetId ||
+              const changed = pin && observed.ok && (!(isolatedDomRead ? sameCdpRuntime(pin, observed.evidence) : sameVisibleRuntime(pin, observed.evidence)) || observed.evidence.targetId !== pin.targetId ||
                 (observed.evidence.cdpWindowId !== pin.cdpWindowId || (!cdpOnly && !background && observed.evidence.windowId !== pin.windowId)));
               const after = changed ? { ...observed, cdp_ready: false, native_gui_ready: false, ok: false, status: "WEB_VISIBLE_TARGET_IDENTITY_CHANGED", reason: "VISIBLE_TARGET_IDENTITY_CHANGED",
                 states: observed.states.filter(state => !["CDP_TARGET_BOUND", "VISIBLE_TARGET_BOUND", "USER_INTERACTION_READY"].includes(state)),
