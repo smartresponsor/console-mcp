@@ -17,25 +17,24 @@ This contour replaces the Windows Scheduled Task and interactive-session relay w
 ## Bootstrap
 
 1. Install Git, Node.js 22 (the parity CI major), npm, and the prerequisites
-   checked by the [installer](../script/install-systemd.sh).
+   checked by the [canonical Infrastructure installer](https://github.com/smartresponsor/infrastructure/blob/master/provision/install-systemd.sh).
 2. Select an approved deployment checkout and a separate, explicit project
-   workspace root for `CONSOLE_MCP_WORKSPACE_ROOT`. The installer derives
-   its deployment root from its location; `CONSOLE_MCP_ROOT` may select
-   another existing checkout. Do not copy the example machine's paths.
+   workspace root for `CONSOLE_MCP_WORKSPACE_ROOT`. Explicitly select the
+   reviewed Console source with `CONSOLE_MCP_SOURCE_ROOT`; select the intended
+   deployment with `CONSOLE_MCP_ROOT`. Infrastructure owns the unit templates.
 3. From the checkout root, run `npm ci --ignore-scripts`,
    `npm run typecheck`, and `npm run build`. This builds the source without
    installing or starting units.
 4. With the intended deployment and workspace roots selected, preflight the
    environment and unit templates without root:
-   `bash ops/ubuntu/script/install-systemd.sh --check`. This includes the
+   from Infrastructure, `bash provision/install-systemd.sh --check`. This includes the
    optional Browsing template; it does not change units, users or permissions.
    Use `--print-env` to inspect the generated example with the selected roots.
    These checks do not qualify installed units or runtime readiness.
-5. For an approved install, review `ops/ubuntu/script/install-systemd.sh`
-   before running it with administrator privileges from the checkout root.
-   It provisions service resources and enables the core, browser and watchdog
-   units. Review [browser-worker prerequisites](browser-worker.md) first; this
-   is not a source check.
+5. Native installation remains held pending review of the legacy account/ACL
+   provisioning in Infrastructure against the current single-owner and sealed
+   release contracts. The source-only installer preview does not authorize
+   administrative installation or enablement. Review [browser-worker prerequisites](browser-worker.md).
 6. Review `/etc/console-mcp/console-mcp.env` against the
    [environment template](../config/console-mcp.env.example). Preserve
    configured credentials, set the intended workspace root, and verify
@@ -49,8 +48,10 @@ This contour replaces the Windows Scheduled Task and interactive-session relay w
 
 From a disposable Linux checkout with Node 22, npm, Bash and Python 3, run
 `npm ci --ignore-scripts` and `npm run test:ubuntu-diagnostics`. The suite
-builds once and runs the installer-template, loopback binding and systemd
-state-observation fixtures. It uses temporary files and mocked observations,
+builds once and runs the loopback binding and systemd
+state-observation fixtures. Separately run the canonical Infrastructure
+`qualification/ubuntu-worker-path-regression.mjs` with explicit
+`CONSOLE_MCP_SOURCE_ROOT` for installer-template qualification. It uses temporary files and mocked observations,
 not live systemd, browser, or tunnel calls. Record this as an offline result;
 it does not establish readiness of an installed host.
 
@@ -80,7 +81,7 @@ Keep the existing port authority: only the OAuth listener on 3333 may be tunnell
 
 ## Browsing capability worker and Engine CLI
 
-Console discovers sibling `browsing` and `looping` repositories without depending on cwd or name casing. The optional `browser-mcp-worker.service` serves semantic capabilities on loopback port 8791 and attaches to Console-owned Edge on 9223. It owns no browser lifecycle, task bank, or scheduling. Install `config/browsing.env.example` as `/etc/console-mcp/browsing.env`, set a generated worker token there and the same `BROWSER_MCP_BROWSER_WORKER_TOKEN` in `console-mcp.env`, then rerun the installer. Never change external attachment to managed-browser mode.
+Console discovers sibling `browsing` and `looping` repositories without depending on cwd or name casing. The optional `browser-mcp-worker.service` serves semantic capabilities on loopback port 8791 and attaches to Console-owned Edge on 9223. It owns no browser lifecycle, task bank, or scheduling. Install `config/browsing.env.example` as `/etc/console-mcp/browsing.env`, set a generated worker token there and the same `BROWSER_MCP_BROWSER_WORKER_TOKEN` in `console-mcp.env`, then follow the separately qualified native deployment procedure. Never change external attachment to managed-browser mode.
 
 Use `sudo ./ops/ubuntu/script/engine-cli.sh status` for the persistent Engine task bank. The wrapper enters the running service's mount namespace so the CLI uses `/var/lib/console-mcp` state rather than a separate repository-local task bank. A controlled one-task run uses `go <component> --workspace=<verified-path> --native-engine --live --first-answer-only --ephemeral-target --prompt-file=<reviewed-file>`; do not invoke it during bootstrap.
 
