@@ -1,0 +1,2 @@
+# Preserve byte-exact Git provenance across Windows and Linux checkouts.
+/provenance/console-tool-admission.json -text
