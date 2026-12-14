@@ -176,3 +176,19 @@ unmanaged CAS fixture path is not a supported production issuance route
 and is still pending cleanup. Historical implementation and tests remain
 at Infrastructure d7acca6d and Console 6782e3b3. Native deployment and
 historical receipt disposition remain separate, not implied by this change.
+
+
+### M9: CAS historical release only
+
+The production CAS module no longer contains the fixture-only mutation
+entrypoint or unmanaged lease creation branch. An omitted lifecycle,
+renewal, acquisition or phase issuance fails before file access; only
+witnessed historical release can publish policy, with all operations
+disabled and the old lease removed. Atomic replacement, generation
+checks, lock exclusion, custody, witness and clock rechecks remain.
+Real concurrency, crash and path-drift fixtures now exercise release;
+the historical renewal observation fixture constructs a historical
+snapshot in its own temporary directory, not through a production issuer.
+The read-only UID fixture helper is retained. No historical receipt
+has been disposed of and no live release has been installed.
+Archived implementation: Infrastructure 1f8d6bde / Console 58a30263.
