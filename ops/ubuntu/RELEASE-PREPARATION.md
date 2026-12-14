@@ -51,3 +51,11 @@ do not require root. Root is required for sealing protected releases, updating
 protected registry/checkpoint/gate state, writing systemd overrides, daemon reload,
 service cutover and rollback. No sudo authorization is inferred from possession
 of a password; no escalation is attempted by the preparation helper.
+
+
+The former Console sealer source and its Stage07 wrappers are archived at
+2c4117b6. Run the canonical Deployment source regression with explicit
+CONSOLE_MCP_SOURCE_ROOT to cover the selected Console worker package.
+The historical premerge producer is independent: its v3 signed snapshot
+does not accept external payload additions. Its three required signed
+operator copies remain until a separately reviewed successor contract.
