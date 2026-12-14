@@ -58,6 +58,88 @@ def source_attestation(source,sha):
             'owner':st.st_uid,'device':st.st_dev,'inode':st.st_ino}
 
 
+def canonical_inputs(args):
+    values=(args.deployment,args.deployment_sha,args.infrastructure,args.infrastructure_sha,args.assembler_sha256)
+    if not all(v is not None for v in values):
+        raise RuntimeError('CANONICAL_OPERATOR_PINS_REQUIRED')
+    if not re.fullmatch('[0-9a-f]{64}',args.assembler_sha256):
+        raise RuntimeError('CANONICAL_ASSEMBLER_PIN_INVALID')
+    roots=(args.source,args.deployment,args.infrastructure)
+    if len(set(roots))!=3:
+        raise RuntimeError('CANONICAL_SOURCE_ROOTS_NOT_DISTINCT')
+    return tuple(zip(roots,(args.sha,args.deployment_sha,args.infrastructure_sha)))
+
+
+def protected_bytes(base,name,pin):
+    # Execute only the exact bytes read from an installed, protected file.
+    # Never import the assembler directly from a mutable source checkout.
+    path=base/name
+    for parent in reversed(path.parents):
+        st=parent.lstat()
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid!=0 or st.st_mode&0o022:
+            raise RuntimeError('CANONICAL_ASSEMBLER_CUSTODY')
+    with os.fdopen(os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb') as stream:
+        st=os.fstat(stream.fileno())
+        if not stat.S_ISREG(st.st_mode) or st.st_uid!=0 or st.st_nlink!=1 or st.st_mode&0o022 or st.st_size>1024**2:
+            raise RuntimeError('CANONICAL_ASSEMBLER_CUSTODY')
+        raw=stream.read(1024**2+1)
+        end=os.fstat(stream.fileno())
+        def stamp(v):return (v.st_dev,v.st_ino,v.st_uid,v.st_mode,v.st_nlink,v.st_size,v.st_mtime_ns,v.st_ctime_ns)
+        if stamp(st)!=stamp(end) or stamp(st)!=stamp(path.lstat()) or len(raw)!=st.st_size:
+            raise RuntimeError('CANONICAL_ASSEMBLER_DRIFT')
+    if hashlib.sha256(raw).hexdigest()!=pin:
+        raise RuntimeError('CANONICAL_ASSEMBLER_PIN')
+    return raw
+
+
+def protected_assembler(base,pin):
+    return protected_bytes(base,'assemble-operators.py',pin)
+
+
+def canonical_payload(args,base,attestations):
+    raw=protected_assembler(base,args.assembler_sha256)
+    committed=git(args.deployment,'show',args.deployment_sha+':release/assemble-operators.py')
+    if raw!=committed:
+        raise RuntimeError('CANONICAL_ASSEMBLER_SOURCE_DRIFT')
+    # The protected bytes and explicit administrator pin were checked before exec.
+    ns={'__name__':'canonical_assembler','__file__':str(base/'assemble-operators.py')}
+    exec(compile(raw,ns['__file__'],'exec'),ns)
+    manifest,flat,sources=ns['collect_sources'](
+        args.deployment,args.deployment_sha,args.infrastructure,args.infrastructure_sha,
+        console=args.source,console_sha=args.sha,reader=git)
+    if not flat or not sources or manifest.get('deploymentAuthorized') is not False:
+        raise RuntimeError('CANONICAL_PAYLOAD_INVALID')
+    if tuple(source_attestation(root,sha) for root,sha in canonical_inputs(args))!=attestations:
+        raise RuntimeError('CANONICAL_SOURCE_ATTESTATION_DRIFT')
+    manifest['sourceAttestations']=list(attestations)
+    manifest['assemblerSha256']=args.assembler_sha256
+    provenance=(json.dumps(manifest,sort_keys=True,indent=2)+'\n').encode()
+    receipt='ops/ubuntu/deployment/canonical-source-manifest.json'
+    if any(name==receipt for name,_,_ in sources):
+        raise RuntimeError('CANONICAL_PROVENANCE_COLLISION')
+    return ns,sources+[(receipt,provenance,'100644')]
+
+
+def verify_payload(tree,ns,sources):
+    if ns['release_members'](tree,sources,private_parent=False):
+        raise RuntimeError('CANONICAL_PAYLOAD_INCOMPLETE')
+
+
+def extract_release_archive(archive,stage):
+    # Git archive modes may include group-write bits (tar.umask). Normalize
+    # only newly extracted members to the same executable-bit policy as seal.
+    def release_filter(member,path):
+        if not (member.isfile() or member.isdir()):
+            raise RuntimeError('Unexpected tracked link/special file; staging preserved for review')
+        filtered=tarfile.data_filter(member,path)
+        return filtered.replace(mode=0o755 if member.isdir() or member.mode&stat.S_IXUSR else 0o644)
+    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+        for member in tar.getmembers():
+            if not (member.isfile() or member.isdir()):
+                raise RuntimeError('Unexpected tracked link/special file; staging preserved for review')
+        tar.extractall(stage,filter=release_filter)
+
+
 def fingerprint(dist):
     digest = hashlib.sha256()
     for name in sorted(p.relative_to(dist).as_posix() for p in dist.rglob('*') if p.is_file()):
@@ -89,6 +171,11 @@ def main():
     parser.add_argument('--source', required=True, type=Path)
     parser.add_argument('--sha', required=True)
     parser.add_argument('--seal', action='store_true', help='Requires an explicitly authorized root session')
+    parser.add_argument('--deployment',type=Path)
+    parser.add_argument('--deployment-sha')
+    parser.add_argument('--infrastructure',type=Path)
+    parser.add_argument('--infrastructure-sha')
+    parser.add_argument('--assembler-sha256')
     args = parser.parse_args()
     source = args.source
     attestation = source_attestation(source,args.sha)
@@ -107,11 +194,23 @@ def main():
         return
     if os.geteuid() != 0:
         raise RuntimeError('Authorized administrative root session required; no escalation attempted')
+    # New seals require explicit external source pins. The read-only legacy plan
+    # remains compatible; old already sealed releases are never rewritten.
+    inputs=canonical_inputs(args)
+    attestations=tuple(source_attestation(root,sha) for root,sha in inputs)
+    if attestations[0]!=attestation:
+        raise RuntimeError('SOURCE_ATTESTATION_DRIFT')
     if final.exists():
         raise RuntimeError('Existing release preserved; verify it separately, never overwrite')
     for parent in (base, release_root):
         if parent.is_symlink() or parent.stat().st_uid != 0 or parent.stat().st_mode & 0o022:
             raise RuntimeError('Untrusted deploy root')
+    if Path(__file__).resolve(strict=True)!=base/'prepare-console-release.py':
+        raise RuntimeError('CANONICAL_SEALER_INSTALLED_PATH_REQUIRED')
+    sealer=git(args.deployment,'show',args.deployment_sha+':release/prepare-console-release.py')
+    if protected_bytes(base,'prepare-console-release.py',hashlib.sha256(sealer).hexdigest())!=sealer:
+        raise RuntimeError('CANONICAL_SEALER_SOURCE_DRIFT')
+    ns,payload=canonical_payload(args,base,attestations)
     alex = pwd.getpwnam('alex')
     stage = base / ('.staging-' + uuid.uuid4().hex)
     stage.mkdir(mode=0o700)
@@ -121,11 +220,13 @@ def main():
     archive = git(source, 'archive', '--format=tar', args.sha, '--', *paths)
     if source_attestation(source,args.sha)!=attestation:
         raise RuntimeError('SOURCE_ATTESTATION_DRIFT')
-    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
-        for member in tar.getmembers():
-            if member.issym() or member.islnk() or not (member.isfile() or member.isdir()):
-                raise RuntimeError('Unexpected tracked link/special file; staging preserved for review')
-        tar.extractall(stage, filter='data')
+    extract_release_archive(archive,stage)
+    # Populate while the newly extracted stage is still root-owned and private.
+    # Refuse a tracked provenance file rather than silently replacing it.
+    if os.path.lexists(stage/payload[-1][0]):
+        raise RuntimeError('CANONICAL_PROVENANCE_COLLISION')
+    ns['write_release_members'](stage,payload,private_parent=False)
+    verify_payload(stage,ns,payload)
     package = json.loads((stage / 'package.json').read_text())
     if package['scripts']['build'] != 'tsc -p tsconfig.json':
         raise RuntimeError('Build command changed; explicit review required')
@@ -154,6 +255,11 @@ def main():
         os.chown(item, 0, 0, follow_symlinks=False)
         if not item.is_symlink():
             item.chmod(0o755 if item.is_dir() or info.st_mode & stat.S_IXUSR else 0o644)
+    # Build ran unprivileged. After the existing custody/mode sealing, verify
+    # every canonical operator and provenance byte again before publication.
+    verify_payload(stage,ns,payload)
+    if tuple(source_attestation(root,sha) for root,sha in inputs)!=attestations:
+        raise RuntimeError('CANONICAL_SOURCE_ATTESTATION_DRIFT')
     manifest = dict(sourceCommit=args.sha, buildFingerprint=fingerprint(stage / 'dist'), files=files,
                     lockfileSha256=hashlib.sha256((stage / 'package-lock.json').read_bytes()).hexdigest())
     (stage / 'release.json').write_text(json.dumps(manifest, indent=2) + '\n')

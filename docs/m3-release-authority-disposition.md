@@ -415,3 +415,24 @@ regression.py from Deployment. No cross-repository dependency added to
 Console CI/npm. The historical worker remains disabled by design;
 these tests do not authorize enabling it. Original sources: dd2f3814.
 No installed service, watchdog, rollback policy or runtime change.
+
+
+### M9: canonical administrative release sealer
+
+Deployment/release/prepare-console-release.py integrates the existing
+canonical assembler through exact external source pins and a protected
+installed assembler byte check. The root seal path also requires the
+protected installed sealer matching the selected Deployment commit.
+Owner-scoped Git reads and clean merged source attestations are preserved.
+Populate the private new release staging tree before the unprivileged
+build; recheck exact operator bytes, modes and provenance after sealing.
+The four-field release manifest is unchanged; provenance is inventoried
+at ops/ubuntu/deployment/canonical-source-manifest.json.
+
+The temporary Console sealer copy is byte-identical for the existing
+consumer regressions and strict canonical parity audit. Retire it only
+after relocating those checks. No operator source removed in this pass.
+Read-only plan compatibility is retained; new privileged sealing requires
+explicit canonical pins. Offline qualification is not authorization for
+native install, seal or activation. Other historical premerge producer
+paths still require independent review before removing operator copies.
