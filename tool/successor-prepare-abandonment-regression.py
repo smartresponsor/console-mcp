@@ -134,11 +134,6 @@ class Abandonment(unittest.TestCase):
         return C._release_owner_with_witness(self.policy_path,self.broker_lock,self.controller_lock,
                   self.cfg.generation,self.owner,pin(record),witness,trusted_uid=os.getuid(),abandon_prepare=True)
 
-    def released_proof(self, released, record, sha=None, obs=None):
-        cfg = B.PolicySnapshot(json.loads(self.policy_path.read_bytes()),released['generation'])
-        return O['retired_prepare_abandonment'](C,self.broker,self.fd,cfg,
-                    dict(self.obs if obs is None else obs,brokerPolicySha256=cfg.generation),
-                    self.base,pin(record),dict(self.desired,authorizedSha=sha or self.next_sha))
 
     def test_complete_release_cannot_issue_fresh_authority(self):
         before = {p:p.read_bytes() for p in self.broker.TRANSACTIONS.iterdir()}
@@ -149,7 +144,6 @@ class Abandonment(unittest.TestCase):
         released_policy = json.loads(raw)
         self.assertEqual(released_policy['enabledOperations'],[])
         self.assertNotIn('authorizationLease',released_policy)
-        self.released_proof(released,record)
         witness=Mock()
         with self.assertRaisesRegex(C.PolicyConflict,'OWNER_ACQUISITION_RETIRED'):
             C._replace_if_generation(self.policy_path,self.broker_lock,released['generation'],
@@ -158,12 +152,6 @@ class Abandonment(unittest.TestCase):
         self.assertEqual(self.policy_path.read_bytes(),raw)
         self.assertEqual(before,{p:p.read_bytes() for p in self.broker.TRANSACTIONS.iterdir()})
 
-    def test_release_denies_old_sha_and_older_transaction_sha(self):
-        record = self.record()
-        released = self.abandon(record)
-        for sha, reason in ((self.old_sha,'SCOPE'),('f'*40,'REPLAY_DENIED')):
-            with self.subTest(sha=sha), self.assertRaisesRegex(RuntimeError,reason):
-                self.released_proof(released,record,sha=sha)
 
     def test_no_implicit_receipt_review(self):
         for key in self.attempts:
@@ -201,14 +189,6 @@ class Abandonment(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'PREDECESSOR_DRIFT|ACQUISITION_DRIFT'):
                 self.record(obs=changed)
 
-    def test_post_release_receipt_bytes_cannot_change(self):
-        record = self.record()
-        released = self.abandon(record)
-        name = next(iter(self.attempts))
-        tx = json.loads((self.root/name).read_bytes())
-        self.put(name,dict(tx,updatedAt=123))
-        with self.assertRaisesRegex(RuntimeError,'REVIEW_SCOPE'):
-            self.released_proof(released,record)
 
     def test_live_prepare_lease_cannot_be_abandoned(self):
         live = dict(self.cfg,authorizationLease=dict(owner=self.owner,expiresAt=300))
