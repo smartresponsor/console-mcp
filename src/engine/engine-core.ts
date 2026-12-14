@@ -1347,6 +1347,16 @@ export async function buildEnginePhasePrompt(paths: EnginePaths, taskId: string)
   const phase = task.phase_key ?? REPO_RC_PHASE_PLAN[0];
   const firstRound = (task.cycle_round_index ?? 0) === 0;
   const specificationPath = firstRound ? task.execution_specification_path ?? null : null;
+  let attachmentIdentity:{sha256:string;size_bytes:number}|null=null;
+  if(specificationPath){
+    try {
+      const bytes=await readFile(specificationPath),text=bytes.toString("utf8");
+      if(text!==text.trim()+"\n" || text.trim().length!==task.execution_specification_length ||
+         hashEngineExecutionSpecification(text)!==task.execution_specification_hash)
+        return {ok:false,status:"ENGINE_PROMPT_ATTACHMENT_SPECIFICATION_MISMATCH",task_id:taskId};
+      attachmentIdentity={sha256:crypto.createHash("sha256").update(bytes).digest("hex"),size_bytes:bytes.length};
+    }catch{return {ok:false,status:"ENGINE_PROMPT_ATTACHMENT_UNAVAILABLE",task_id:taskId};}
+  }
   const maxAutoIterations = Math.max(1, task.max_auto_iterations ?? 5);
   const currentIteration = Math.min(maxAutoIterations, (task.cycle_round_index ?? 0) + 1);
   const taskOrigin = task.task_origin ?? "explicit_user_task";
@@ -1411,7 +1421,7 @@ export async function buildEnginePhasePrompt(paths: EnginePaths, taskId: string)
   const promptHash = sha256(prompt);
   const promptPath = path.join(paths.sessionDir, "prompt-" + stamp() + "-" + crypto.randomBytes(4).toString("hex") + ".txt");
   await writeFile(promptPath, prompt + "\n", "utf8");
-  return { ok: true, task_id: task.task_id, phase, prompt, prompt_hash: promptHash, prompt_length: prompt.length, prompt_path: promptPath, target_id: task.target_id ?? null, prompt_transport: specificationPath ? "FILE_ATTACHMENT" : "INLINE_TEXT", prompt_attachment_path: specificationPath, execution_specification_hash: specificationPath ? task.execution_specification_hash ?? null : null, execution_specification_length: specificationPath ? task.execution_specification_length ?? null : null };
+  return { ok: true, task_id: task.task_id, phase, prompt, prompt_hash: promptHash, prompt_length: prompt.length, prompt_path: promptPath, target_id: task.target_id ?? null, prompt_transport: specificationPath ? "FILE_ATTACHMENT" : "INLINE_TEXT", prompt_attachment_path: specificationPath, prompt_attachment_sha256: attachmentIdentity?.sha256??null, prompt_attachment_size_bytes: attachmentIdentity?.size_bytes??null, execution_specification_hash: specificationPath ? task.execution_specification_hash ?? null : null, execution_specification_length: specificationPath ? task.execution_specification_length ?? null : null };
 }
 
 export async function recordEnginePromptDraft(paths: EnginePaths, taskId: string, draft: Record<string, unknown>): Promise<Record<string, unknown>> {

@@ -639,6 +639,11 @@ try {
   const firstPrompt = await buildEnginePhasePrompt(tempPaths, enqueued.task_id);
   assert.equal(firstPrompt.prompt_transport, "FILE_ATTACHMENT");
   assert.equal(firstPrompt.prompt_attachment_path, specification.specification_path);
+  const attachmentBytes=await readFile(specification.specification_path);
+  assert.equal(firstPrompt.prompt_attachment_size_bytes,attachmentBytes.length);
+  assert.equal(firstPrompt.prompt_attachment_sha256,(await import("node:crypto")).createHash("sha256").update(attachmentBytes).digest("hex"));
+  assert.notEqual(firstPrompt.prompt_attachment_sha256,firstPrompt.execution_specification_hash,"raw file identity includes the canonical newline");
+
   assert.match(firstPrompt.prompt, /complete authoritative execution specification/i);
   assert.match(firstPrompt.prompt, /Execution authority: READ_ONLY/);
   assert.match(firstPrompt.prompt, /Console MCP is the mandatory execution plane for the target repository/i);
