@@ -446,7 +446,8 @@ class ProvisionOperatorCustody(unittest.TestCase):
         self.assertNotIn('acquire_request',provision)
         self.assertNotIn('successor_witness',provision)
         for name in ('retired_legacy_proof','retired_terminal_proof',
-                     'retired_prepare_abandonment','m7_canonical_subject','m7_retired_admission'):
+                     'retired_prepare_abandonment','m7_canonical_subject','m7_retired_admission',
+                     'recovery_approval','archive_prepared_recovery'):
             self.assertNotIn(name,provision)
         # Existing receipt resolution and recovery still need these readers.
         for name in ('terminal_history_review','failed_metadata_archive','abandonment_acquisition',
@@ -456,13 +457,16 @@ class ProvisionOperatorCustody(unittest.TestCase):
         tree=ast.parse((D/'release-owner-provision.py').read_text())
         literals={n.value for n in ast.walk(tree) if isinstance(n,ast.Constant) and isinstance(n.value,str)}
         for retired in ('inspect-acquire','apply-acquire','--acquire-sha256','--abandonment-sha256',
-                        'inspect-activate','apply-activate','--activation-admission-sha256','--activation-expires-at'):
+                        'inspect-activate','apply-activate','--activation-admission-sha256','--activation-expires-at',
+                        'apply-validate','apply-recover-validate','--recovery-approval-sha256'):
             self.assertNotIn(retired,literals)
 
 
     def test_no_successor_cas_issuer(self):
         cas=runpy.run_path(str(D/'release-policy-cas.py'))
-        self.assertNotIn('_acquire_owner_with_witness',cas)
+        for name in ('_acquire_owner_with_witness','_advance_owner_validate','_recover_owner_validate',
+                     '_advance_owner_activate','_recover_owner_validated'):
+            self.assertNotIn(name,cas)
 
     def test_both_pins_before_module_execution(self):
         import ast

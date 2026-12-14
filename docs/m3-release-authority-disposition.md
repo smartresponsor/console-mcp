@@ -161,3 +161,18 @@ exclusion, and replay protections are unchanged. Prepare-to-validate
 and expired-prepared resolution still remain pending disposition.
 Exact original code and fixtures are archived at Infrastructure d61fada6
 and Console 648175f6. No runtime or protected historical state was changed.
+
+
+### M9: retire remaining managed validation issuance
+
+Prepare-to-validate and expired-prepared recovery no longer issue
+managed authority. Both apply routes, the recovery approval reader and
+archive writer used only by new issuance, and both CAS issuers are removed.
+The retired actions fail before policy or lock I/O. The two inspect routes
+remain historical observation only, not a new lease or replay permission.
+Existing receipt bytes, historical authority markers, release/retirement
+and durable direct Deployment recovery are preserved. The internal
+unmanaged CAS fixture path is not a supported production issuance route
+and is still pending cleanup. Historical implementation and tests remain
+at Infrastructure d7acca6d and Console 6782e3b3. Native deployment and
+historical receipt disposition remain separate, not implied by this change.
