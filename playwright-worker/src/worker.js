@@ -2113,6 +2113,13 @@ app.use(async (req, res, next) => {
     }
     const background = port === 9224 && ['/page-capture', '/page-capture-dom', '/page-capture-form'].includes(req.path);
     const preserveActiveTarget = isTargetedReadCapture(req.path, req.body);
+    const isolatedDomRead = delegated && port === 9223 && preserveActiveTarget &&
+      req.body?.screenshot !== true &&
+      (req.path === '/page-capture-dom' || (req.path === '/page-capture' && req.body?.captureView === 'dom'));
+    const capability = isolatedDomRead ? 'cdp' : undefined;
+    const isolatedProof = isolatedDomRead
+      ? (await import(await resolveConsoleService('isolated-page-screenshot-policy.js'))).hasIsolatedCdpProof
+      : null;
     let targetId = req.body?.targetId || req.body?.expectedTargetId;
     const preflightTarget = delegated ? req.headers['x-console-browser-target'] : undefined;
     if (delegated && (preflightTarget !== undefined || req.headers['x-console-browser-instance'] !== undefined)) {
@@ -2126,13 +2133,15 @@ app.use(async (req, res, next) => {
     const observedBefore = grants
       ? await grantsPolicy.inspectGrantsTarget({ targetId, expected: preserveActiveTarget ? undefined : boundVisibleRuntime })
       : boundVisibleRuntime && targetId && !preserveActiveTarget
-        ? await inspectVisibleTarget({ port, targetId, correlationId, expected: boundVisibleRuntime, background })
-        : await selectVisibleTarget([port], targetId, correlationId, background);
+        ? await inspectVisibleTarget({ port, targetId, correlationId, expected: boundVisibleRuntime, background, capability })
+        : await selectVisibleTarget([port], targetId, correlationId, background, capability);
     const before = observedBefore.reason === 'VISIBILITY_UNKNOWN'
       && observedBefore.states?.includes('BROWSER_TARGET_EXISTS')
       ? { ...observedBefore, reason: 'NATIVE_WINDOW_EVIDENCE_UNAVAILABLE' }
       : observedBefore;
     if (!before.ok) return res.status(409).json({ ...before, ...failureEnvelope({ code: classifyVisibleFailure(before), message: before.reason || before.status, targetId, evidence: before }), mutation_attempted: false });
+    if (isolatedProof && !isolatedProof(before, targetId))
+      return res.status(409).json({ok:false,status:'WEB_VISIBILITY_PROOF_UNDETERMINED',mutation_attempted:false,automatic_retry_allowed:false});
     if (delegated) {
       const { endpoint, browserInstance } = before.evidence;
       if (endpoint !== delegatedAdmission.endpoint || browserInstance !== delegatedAdmission.browserInstance ||
@@ -2159,9 +2168,14 @@ app.use(async (req, res, next) => {
           const afterId = readPostconditionTargetId(preserveActiveTarget, before.evidence.targetId, activeTargetId);
           after = grants
             ? await grantsPolicy.inspectGrantsTarget({ targetId: afterId, expected: before.evidence })
-            : await inspectVisibleTarget({ port, targetId: afterId, expected: before.evidence, correlationId, background });
+            : await inspectVisibleTarget({ port, targetId: afterId, expected: before.evidence, correlationId, background, capability });
         } catch { after = { ...before, ok: false, status: 'WEB_VISIBLE_SESSION_REQUIRED', reason: 'POST_OPERATION_VISIBILITY_UNKNOWN', visibility_verified: false, user_interaction_ready: false }; }
         if (lease?.ok && !lease.isHeld()) after = { ...after, ok:false, status:'WEB_SHARED_LEASE_LOST', visibility_verified:false, user_interaction_ready:false };
+        if (isolatedProof && (!isolatedProof(after, before.evidence.targetId) ||
+            (body.ok === true && body.targetId !== before.evidence.targetId))) {
+          state.responseBody = {ok:false,status:'WEB_POST_OPERATION_PROOF_LOST',mutation_attempted:false,automatic_retry_allowed:false};
+          return;
+        }
         if (after.ok && !preserveActiveTarget) boundVisibleRuntime = after.evidence;
         state.responseBody = { ...body, ...(after.ok ? {} : { ok: false, status: 'WEB_VISIBLE_SESSION_REQUIRED', outcome_unknown: true, automatic_retry_allowed: false }), visible_session: after };
       } catch {
@@ -2511,10 +2525,10 @@ app.post(['/page-capture', '/page-capture-dom', '/page-capture-form'], guardedPo
     const guard = visibleRequest.getStore();
     const policy = getPolicy();
     const exactId = req.body?.targetId;
-    const eligible = process.platform === 'win32' && policy.externalVisibleChrome &&
-      captureView === 'dom' && req.body?.screenshot !== true && guard?.ok === true &&
+    const exactDomRead = captureView === 'dom' && req.body?.screenshot !== true && guard?.ok === true &&
       guard.preserveActiveTarget === true && exactId === guard.evidence?.targetId &&
       /^[a-f0-9]{32}$/i.test(exactId ?? '');
+    const eligible = process.platform === 'win32' && policy.externalVisibleChrome && exactDomRead;
     const capture = async target => {
     if (!guard?.preserveActiveTarget) await target.bringToFront().catch(() => {});
     const artifact = await capturePageArtifact(target, {
@@ -2554,7 +2568,7 @@ app.post(['/page-capture', '/page-capture-dom', '/page-capture-form'], guardedPo
           })).filter(item => item.text);
         return { links, identifiers, findControls, items };
       });
-      if (eligible && (artifact.targetId !== exactId || target.isClosed() || await getPageTargetId(target) !== exactId))
+      if (exactDomRead && (artifact.targetId !== exactId || target.isClosed() || await getPageTargetId(target) !== exactId))
         throw revisionError('WEB_TARGET_STALE', 'Exact DOM target identity changed during capture.');
       const { fields: _fields, submitCandidates: _submitCandidates, ...pageIdentity } = artifact;
       return { ...pageIdentity, captureView: 'dom', dom: { text: artifact.visibleText, ...dom } };
