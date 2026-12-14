@@ -117,7 +117,7 @@ Return independent workspace/Git results and statuses `WORKSPACE_READY`, `WORKSP
 
 The operational collector and classification regressions are implemented now. **The new MCP capability is designed but not registered or admitted to consumer catalogs in this repair.** Implement its adapter through the existing read-only registration/admission/transcript infrastructure, without adding a general shell-execution capability. The CLI's PID argument is a host diagnostic feature and must not be copied into the MCP contract.
 
-Reproduce operational diagnostics with `python3 -B ops/ubuntu/script/workspace-diagnostics.py` from the canonical Console repository. Reproduce focused regressions with `npm run test:ubuntu-workspace`.
+From the canonical Infrastructure checkout, reproduce operational diagnostics with `python3 -I -B diagnostic/workspace-diagnostics.py` and classification regressions with `python3 -I -B diagnostic/workspace-diagnostics-regression.py`. From Console, run `npm run test:ubuntu-workspace` for its workspace policy and Git inspection regressions. The original Console paths listed in the historical changes above are archived at Console bf8fd99d.
 
 
 ## Activation continuation — administrative boundary
