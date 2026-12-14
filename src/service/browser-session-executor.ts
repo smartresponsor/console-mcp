@@ -933,6 +933,7 @@ const chatGptPromptSubmit = createChatGptPromptSubmit({
   resolveChatGptDocumentTargetWithChatId,
   safeEvaluateInTarget,
   safeSendDevToolsCommand,
+  buildInputSnapshotExpression,
   buildSubmitControlProbeExpression,
   buildComposerEmptyProbeExpression,
   buildSendExpression,
