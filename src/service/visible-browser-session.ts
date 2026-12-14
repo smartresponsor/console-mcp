@@ -147,10 +147,9 @@ async function linuxEvidence(port: number, e: VisibleSessionEvidence, f: Visible
     }
   }
   // Join the actual listening socket inode to a browser PID; a command-line port is not proof.
-  const tables = await Promise.all(["tcp", "tcp6"].map(n => readFile(`/proc/net/${n}`, "utf8").catch(() => "")));
-  // The hardened Gold service intentionally hides global proc socket tables.
-  // Only the dedicated isolated CDP worker has a reviewed equivalent proof.
-  if (cdpOnly && port === 9223 && tables.every(table => table === "")) {
+  // The dedicated Gold isolated CDP service has a reviewed socket/UID/cgroup
+  // proof; use it consistently even if global proc socket tables are readable.
+  if (cdpOnly && port === 9223) {
     const proof = await inspectIsolatedCdpSocket();
     e.verificationStage = proof.reason;
     if (!proof.ok) return;
@@ -158,6 +157,7 @@ async function linuxEvidence(port: number, e: VisibleSessionEvidence, f: Visible
     f.process = true;
     return;
   }
+  const tables = await Promise.all(["tcp", "tcp6"].map(n => readFile(`/proc/net/${n}`, "utf8").catch(() => "")));
   const inodes = new Set(tables.flatMap(text => text.split("\n").slice(1).map(line => line.trim().split(/\s+/)).filter(cols => cols[3] === "0A" && parseInt(cols[1]?.split(":")[1], 16) === port).map(cols => cols[9])));
   const owners: { pid: number; args: string[]; uid: number }[] = [];
   for (const id of (await readdir("/proc")).filter(id => /^\d+$/.test(id))) {
