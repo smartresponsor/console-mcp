@@ -36,6 +36,13 @@ Do not deploy until the matching Infrastructure release installer is reviewed.
 
 The installed profile is `/home/alex/.config/console-mcp-edge-visible`. Never replace it with the normal desktop profile or isolated `/var/lib/console-mcp-browser/edge-profile`.
 
+Both user units are canonical Infrastructure sources in service/user.
+Set CONSOLE_MCP_INFRASTRUCTURE_ROOT to the reviewed Infrastructure
+checkout for the existing desktop-agent static validation (including
+visible-runtime-validation.ps1). Their current checkout-bound ExecStart
+values remain unchanged pending separate sealed user-session acceptance.
+No installation or user-manager restart is implied.
+
 ## Verification
 
 Use `tool/visible-runtime-acceptance.ps1` through the authorized repository runner. It connects to the real bearer MCP endpoint on loopback 3334, lists live schemas, compares worker/CDP target inventories, checks unauthenticated rejection, presents one existing GC AI tab, binds that exact ID, and captures through MCP. No forms are edited or submitted. Screenshot/form data stays in `/var/lib/console-mcp/run/visible-runtime-capture.json`; only evidence summaries are printed. Reports are `visible-runtime-acceptance.json` and `visible-runtime-locked.json` alongside it. These private runtime artifacts are not Git content.

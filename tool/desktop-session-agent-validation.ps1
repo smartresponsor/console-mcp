@@ -1,7 +1,9 @@
 # Static validation only; never starts the GUI agent or browser.
 $ErrorActionPreference = 'Stop'
 $agent = Join-Path $PSScriptRoot '../ops/ubuntu/script/desktop-session-agent.py'
-$unit = Join-Path $PSScriptRoot '../ops/ubuntu/systemd/console-mcp-desktop-agent.service'
+if (-not $env:CONSOLE_MCP_INFRASTRUCTURE_ROOT -or -not [System.IO.Path]::IsPathRooted($env:CONSOLE_MCP_INFRASTRUCTURE_ROOT)) { throw 'Set CONSOLE_MCP_INFRASTRUCTURE_ROOT to reviewed Infrastructure checkout' }
+$infrastructure = (Resolve-Path -LiteralPath $env:CONSOLE_MCP_INFRASTRUCTURE_ROOT).Path
+$unit = Join-Path $infrastructure 'service/user/console-mcp-desktop-agent.service'
 $python = @'
 import ast, pathlib, sys
 source = pathlib.Path(sys.argv[1]).read_text()

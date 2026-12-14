@@ -365,3 +365,17 @@ systemd/CDP and host-command sentinels. No actual Grants worker launch,
 browser writes, form submission, or root installation. The existing
 checkout-bound semantic unit requires native sealed-release qualification
 before any fresh installation; retain the current installed services.
+
+
+### M9: canonical visible user units
+
+Visible Edge and Desktop Agent user units are canonical in
+Infrastructure/service/user. The existing protected package installer
+reads both from that source, performs the original root custody checks
+and installs the same unit bytes. Remove the redundant flat desktop-agent
+definition in Infrastructure and all three Console unit copies.
+Static desktop validation selects the reviewed Infrastructure root;
+the Console layout regression asserts absence of the duplicates.
+Historical Console source: cd41c5c3. Unit ExecStart values still reference
+the checkout; sealed user-session migration is a separate native gate.
+No user service restart, browser action, install or release change.
