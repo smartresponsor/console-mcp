@@ -111,3 +111,21 @@ receipt or policy is rewritten. General CAS locks, receipt verification,
 historical replay denial and independent admission remain unchanged.
 Original source and qualification are retained at Console 59d306fd
 and Infrastructure 004bd6ec. Host receipt disposition remains separate.
+
+
+### M9: retire shared managed-owner acquisition
+
+New managed owner acquisition is removed at both installed provisioning
+CLI and CAS composition boundaries. The old successor request parser,
+witness constructor and acquire mutation API are retired. CAS rejects
+the acquire lifecycle before opening a policy or lock. Previously held
+acquire/renew markers remain readable; witnessed release, phase-bound
+recovery and transaction integrity remain pending separate disposition.
+Read-only archive and M7 verification helpers are kept for now, and
+the private generic CAS fixture path remains in source for atomicity
+tests; neither is an admitted new-acquisition CLI. No replay, receipt
+rewrite, runtime installation or new deployment authorization follows.
+This retires the legacy fresh-acquisition route, not the replacement
+deployment qualification; a reviewed non-owner deployment path must
+be qualified before rolling out this change. Historical source:
+Infrastructure c223981e and Console dbf9a839.

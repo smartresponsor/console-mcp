@@ -140,29 +140,22 @@ class Abandonment(unittest.TestCase):
                     dict(self.obs if obs is None else obs,brokerPolicySha256=cfg.generation),
                     self.base,pin(record),dict(self.desired,authorizedSha=sha or self.next_sha))
 
-    def test_complete_release_and_fresh_prepare_only_acquire(self):
+    def test_complete_release_cannot_issue_fresh_authority(self):
         before = {p:p.read_bytes() for p in self.broker.TRANSACTIONS.iterdir()}
         record = self.record()
         self.assertEqual(record['attempts'],self.attempts)
         released = self.abandon(record)
-        released_policy = json.loads(self.policy_path.read_bytes())
+        raw = self.policy_path.read_bytes()
+        released_policy = json.loads(raw)
         self.assertEqual(released_policy['enabledOperations'],[])
         self.assertNotIn('authorizationLease',released_policy)
-        desired = dict(self.desired,authorizedSha=self.next_sha)
-        witness = dict(schemaVersion=1,kind='abandoned-successor-prepare-only',phase='released',
-                       owner=self.owner,policyGeneration=released['generation'],
-                       releasedMarker=released_policy['ownerLifecycle'],desiredPolicy=desired,
-                       leaseSeconds=60,activationEligible=False,automaticRetryAllowed=False)
-        def attest(*_):
-            self.released_proof(released,record)
-            return witness
-        C._acquire_owner_with_witness(self.policy_path,self.broker_lock,self.controller_lock,
-              released['generation'],self.owner,60,desired,pin(witness),attest,trusted_uid=os.getuid(),
-              terminal=True,after_abandonment=True)
-        new = json.loads(self.policy_path.read_bytes())
-        self.assertEqual(new['enabledOperations'],['prepare'])
-        self.assertNotIn('activationAdmissionSha256',new)
-        self.assertNotIn('authorizedTransactionId',new)
+        self.released_proof(released,record)
+        witness=Mock()
+        with self.assertRaisesRegex(C.PolicyConflict,'OWNER_ACQUISITION_RETIRED'):
+            C._replace_if_generation(self.policy_path,self.broker_lock,released['generation'],
+                self.owner,60,self.desired,200,os.geteuid(),binding_check=witness,lifecycle='acquire')
+        witness.assert_not_called()
+        self.assertEqual(self.policy_path.read_bytes(),raw)
         self.assertEqual(before,{p:p.read_bytes() for p in self.broker.TRANSACTIONS.iterdir()})
 
     def test_release_denies_old_sha_and_older_transaction_sha(self):
@@ -253,30 +246,23 @@ class Abandonment(unittest.TestCase):
     def test_orphan_archive_does_not_release_authority(self):
         record = self.record()
         def crash(*_):
-            O['archive_retirement'](C,self.fd,record,pin(record),self.policy_raw,encode(self.review),trusted_uid=os.getuid())
+            O['archive_retirement'](C,self.fd,record,pin(record),self.policy_raw,encode(self.review),trusted_uid=os.geteuid())
             raise RuntimeError('FIXTURE_INTERRUPTION')
         with self.assertRaisesRegex(RuntimeError,'FIXTURE_INTERRUPTION'):
             C._release_owner_with_witness(self.policy_path,self.broker_lock,self.controller_lock,
-                self.cfg.generation,self.owner,pin(record),crash,trusted_uid=os.getuid(),abandon_prepare=True)
+                self.cfg.generation,self.owner,pin(record),crash,trusted_uid=os.geteuid(),abandon_prepare=True)
         self.assertEqual(self.policy_path.read_bytes(),self.policy_raw)
-        with self.assertRaisesRegex(RuntimeError,'EXPLICIT_RELEASE_REQUIRED'):
-            C._acquire_owner_with_witness(self.policy_path,self.broker_lock,self.controller_lock,
-                self.cfg.generation,self.owner,60,dict(self.desired,authorizedSha=self.next_sha),'0'*64,
-                Mock(),trusted_uid=os.getuid(),terminal=True,after_abandonment=True)
+        witness=Mock()
+        with self.assertRaisesRegex(C.PolicyConflict,'OWNER_ACQUISITION_RETIRED'):
+            C._replace_if_generation(self.policy_path,self.broker_lock,self.cfg.generation,
+                self.owner,60,self.desired,200,os.geteuid(),binding_check=witness,lifecycle='acquire')
+        witness.assert_not_called()
+        self.assertEqual(self.policy_path.read_bytes(),self.policy_raw)
         self.abandon(record)
 
-    def test_fresh_independent_m7_gate_stays_mandatory(self):
-        request = dict(schemaVersion=3,operators={'release-broker.py':'1'*64},
-                       desiredPolicy=dict(self.desired,authorizedSha=self.next_sha),leaseSeconds=60)
-        observer = types.SimpleNamespace(seal_snapshot=lambda _:dict(brokerSha256='1'*64))
-        self.broker.policy = lambda: self.cfg
-        self.broker.premerge_production_snapshot = lambda: self.base
-        m7 = Mock(side_effect=RuntimeError('NO_NEW_M7'))
-        self.patches(O['successor_witness'].__globals__,retired_prepare_abandonment=lambda *_:{},m7_retired_admission=m7)
-        with self.assertRaisesRegex(RuntimeError,'NO_NEW_M7'):
-            O['successor_witness'](C,self.broker,observer,self.fd,self.cfg.generation,self.owner,'9'*64,
-                                    request,'0'*64,held=object())
-        m7.assert_called_once()
+    def test_no_successor_authority_constructor(self):
+        self.assertNotIn('successor_witness',O)
+        self.assertFalse(hasattr(C,'_acquire_owner_with_witness'))
 
 
 if __name__ == '__main__':
