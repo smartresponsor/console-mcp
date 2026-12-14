@@ -1,4 +1,4 @@
-# Prepare-only owner abandonment and reacquisition
+# Historical prepare-only owner abandonment
 
 Console MCP #392. This contract handles an **expired** managed acquisition with
 exactly prepare authority whose attempts ended in `prepare_failed` before a
@@ -27,20 +27,17 @@ receipt, a retry, or a policy reset.
   sorted compact JSON with no newline). Its SHA-256 must equal the held
   policy's acquisition attestation. Do not generate a substitute from live
   fields. If original bytes or their predecessor retirement chain are not
-  available, stop. New terminal acquisitions preserve the exact witness.
-- Reacquisition needs a separate root-pinned schema-3 acquisition request:
-  `independently_admitted_abandoned_successor_acquire`, with
-  `abandonmentWitnessSha256` instead of a historical transaction ID. Inspect
-  and apply pin the exact released generation and this witness. The candidate
-  must be fresh: not the incumbent, abandoned SHA, or a SHA already present
-  in deployment transaction history. New canonical derivation, source,
-  independent M7 and broker identity checks remain mandatory. Qualify M7
-  before taking the abandonment receipt inventory so its records are included.
-  Reacquisition grants **prepare only** and launches no controller operation.
+  available, stop. New managed acquisitions are retired.
+- M9 has retired reacquisition and its successor-only proof helpers.
+  A released generation cannot authorize another managed prepare.
+  The original acquisition and post-release validation tests remain
+  archived at [Console a152538f](https://github.com/smartresponsor/console-mcp/tree/a152538f994aeabd0addf3dc097f3bf66a12994d).
+  Existing abandonment still validates the original acquisition and
+  receipt inventory before release; no historical transaction is replayed.
 
 Source qualification uses private fixtures:
 `TMPDIR=/tmp python3 -I -B tool/successor-prepare-abandonment-regression.py`
 on an ACL-capable native Linux host. The fixture exercises two failed prepares,
 exact retention review, real filesystem CAS and lock exclusion, interrupted
-evidence persistence, receipt drift, and replay denial. It does not read
+evidence persistence, receipt inventory review, and replay denial. It does not read
 production files or run the installed operator, services, or deployments.

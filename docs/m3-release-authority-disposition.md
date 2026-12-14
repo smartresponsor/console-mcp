@@ -129,3 +129,19 @@ This retires the legacy fresh-acquisition route, not the replacement
 deployment qualification; a reviewed non-owner deployment path must
 be qualified before rolling out this change. Historical source:
 Infrastructure c223981e and Console dbf9a839.
+
+
+### M9: remove uncalled successor proof helpers
+
+Following shared acquisition retirement, five functions served only the
+removed successor path: retired_legacy_proof, retired_terminal_proof,
+retired_prepare_abandonment, m7_canonical_subject, m7_retired_admission.
+Remove them and their acquisition-specific fixtures. Exact implementation
+and tests remain at [Console a152538f](https://github.com/smartresponsor/console-mcp/tree/a152538f994aeabd0addf3dc097f3bf66a12994d)
+and [Infrastructure 7da3979a](https://github.com/smartresponsor/infrastructure/tree/7da3979a1defdfe75442b49ae74476ef97816106).
+Keep terminal_history_review, failed_metadata_archive, original acquisition
+receipt reconstruction, source/process witness checks, M7 terminal/child
+continuity, existing release, recovery and broker replay denials.
+No historical receipts were reconciled or deleted. Canonical Deployment
+direct CLI has offline coverage (Deployment #8); live release acceptance
+remains separate.
