@@ -455,7 +455,8 @@ class ProvisionOperatorCustody(unittest.TestCase):
             self.assertTrue(callable(provision[name]),name)
         tree=ast.parse((D/'release-owner-provision.py').read_text())
         literals={n.value for n in ast.walk(tree) if isinstance(n,ast.Constant) and isinstance(n.value,str)}
-        for retired in ('inspect-acquire','apply-acquire','--acquire-sha256','--abandonment-sha256'):
+        for retired in ('inspect-acquire','apply-acquire','--acquire-sha256','--abandonment-sha256',
+                        'inspect-activate','apply-activate','--activation-admission-sha256','--activation-expires-at'):
             self.assertNotIn(retired,literals)
 
 
@@ -496,12 +497,11 @@ class ProvisionOperatorCustody(unittest.TestCase):
                          and isinstance(n.func,ast.Attribute) and n.func.attr=='terminal_owner_handoff_witness')
         self.assertEqual(len(checks),2)
         self.assertLess(checks[0],observation);self.assertLess(observation,checks[1])
-        activation=next(n for n in ast.walk(main) if isinstance(n,ast.FunctionDef) and n.name=='activation_witness')
-        calls=sorted((n.lineno,n.args[1].value) for n in ast.walk(activation) if isinstance(n,ast.Call)
-                     and isinstance(n.func,ast.Name) and n.func.id=='read_pinned')
-        witness=next(n.lineno for n in ast.walk(activation) if isinstance(n,ast.Call)
-                     and isinstance(n.func,ast.Attribute) and n.func.attr=='owner_activate_witness')
-        self.assertEqual([n for _,n in calls],['release-broker.py','release-policy-cas.py']*2)
-        self.assertLess(calls[1][0],witness);self.assertLess(witness,calls[2][0])
+        self.assertFalse(any(isinstance(n,ast.FunctionDef) and n.name=='activation_witness'
+                             for n in ast.walk(main)))
+        self.assertFalse(any(isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute)
+                             and n.func.attr in ('owner_activate_witness','_advance_owner_activate')
+                             for n in ast.walk(main)))
+
 
 if __name__=='__main__':unittest.main(verbosity=2)
