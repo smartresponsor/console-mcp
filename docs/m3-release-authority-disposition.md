@@ -209,3 +209,18 @@ No runtime enablement, historical disposition or native acceptance is
 implied. Recovery of an interrupted old prepare is held for review, not
 silently reauthorized. Original owner-dispatch implementation and
 fixtures are preserved at Deployment 5633a9c and Console ff43b7cd.
+
+### M9: eliminate unreachable owner dispatch branches
+
+Fresh Broker admission and workers no longer compute or write engineering
+owner authority or route activation through the managed ticket branch.
+Direct execution also rejects retired owner policies. The nonowner
+paired route retains the exact registry pin and delegates independent
+activation admission to the existing RootSession. Historical witnesses
+still reconstruct old authority for inspection; old receipts with
+releaseOwner or phaseAuthority (including evidence-only remnants) cannot
+be adopted, superseded or automatically classified as a new prepare.
+Ordinary failed-validation supersession remains evidence-bound. Preserve
+the existing controller and worker locks, receipt integrity and no-replay
+rules, premerge admission and terminal recovery. Exact prior implementation:
+Deployment 0d9a8f6e / Console ac1a4dad. No live migration or enablement.

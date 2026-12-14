@@ -142,6 +142,10 @@ class CompletedPrepareRecovery(unittest.TestCase):
         with patch.dict(g,prepare_completion_witness=witness,dispatch_policy_failure=authorize):
             self.assertTrue(reconcile(tx,policy))
             self.assertEqual(authorize.call_count,2)
+            for historical in (dict(tx,releaseOwner={}),dict(tx,phaseAuthority={}),
+                               dict(tx,evidence={'prepare':dict(evidence,phaseAuthority={})})):
+                self.assertFalse(reconcile(historical,policy))
+            self.assertEqual(authorize.call_count,2)
             for changed in (dict(tx,state='activate_running'),dict(tx,prepareCompletion=None),dict(tx,operation='validate'),
                             dict(tx,evidence={'prepare':dict(evidence,authorizationReviewRequired=True)}),
                             dict(tx,evidence={'prepare':dict(evidence,dispatchAttempted=False)})):
@@ -355,11 +359,9 @@ class ManagedValidateProvision(unittest.TestCase):
             tx['evidence']['prepare']['authorizationReviewRequired']=True
             with self.assertRaisesRegex(RuntimeError,'AUTHORIZATION_UNPROVEN'):witness(generation,'one',txid)
         validate=dict(cfg,enabledOperations=['validate'],authorizedTransactionId=txid)
-        check=B['managed_phase_failure']
-        self.assertIsNone(check(validate,'validate',txid))
-        self.assertEqual(check(validate,'validate','d'*32),'RELEASE_TRANSACTION_PHASE_PIN_MISMATCH')
-        self.assertEqual(check(dict(validate,enabledOperations=['activate']),'activate',txid),'RELEASE_TRANSACTION_MANAGED_PHASE_NOT_ADMITTED')
-        self.assertEqual(check(dict(validate,authorizationLease=None),'validate',txid),'RELEASE_TRANSACTION_MANAGED_POLICY_INVALID')
+        self.assertNotIn('managed_phase_failure',B)
+        self.assertEqual(B['retired_owner_policy_failure'](validate),'RELEASE_OWNER_LIFECYCLE_RETIRED')
+        self.assertEqual(B['historical_transaction_dispatch_failure'](tx),'RELEASE_TRANSACTION_OWNER_REVIEW_REQUIRED')
     def test_checkout_entrypoint_not_admitted(self):
         result=subprocess.run(['/usr/bin/python3','-I','-B',str(D/'release-owner-provision.py'),'inspect-validate'],
                               capture_output=True,text=True,timeout=10)
