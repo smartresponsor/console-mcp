@@ -211,7 +211,7 @@ class Abandonment(unittest.TestCase):
         self.assertEqual(B.handle_transaction(dict(operation='prepare',sha=self.old_sha,confirmed=True))['status'],
                          'RELEASE_POLICY_LEASE_EXPIRED')
 
-    def test_inflight_admission_does_not_publish_receipt_while_cas_holds_lock(self):
+    def test_retired_owner_admission_denied_even_while_cas_holds_lock(self):
         live = B.PolicySnapshot(dict(self.cfg,authorizationLease=dict(owner=self.owner,expiresAt=10**10)),
                                 self.cfg.generation)
         write = Mock()
@@ -220,7 +220,7 @@ class Abandonment(unittest.TestCase):
         with self.broker_lock.open('rb') as held:
             fcntl.flock(held,fcntl.LOCK_EX|fcntl.LOCK_NB)
             reply=B.handle_transaction(dict(operation='prepare',sha=self.old_sha,confirmed=True))
-        self.assertEqual(reply['status'],'RELEASE_OPERATION_BUSY')
+        self.assertEqual(reply['status'],'RELEASE_OWNER_LIFECYCLE_RETIRED')
         write.assert_not_called()
 
     def test_orphan_archive_does_not_release_authority(self):

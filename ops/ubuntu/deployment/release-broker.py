@@ -1474,6 +1474,14 @@ def classify_paired_result(expected,sha,result):
     except (OSError,ValueError,RuntimeError,KeyError,TypeError,subprocess.SubprocessError) as error:
         return fail('RELEASE_PAIRED_RESULT_UNVERIFIED',pairedDisposition='review_required',classificationErrorType=type(error).__name__)
 
+def retired_owner_policy_failure(config):
+    # Historical policy fields are evidence, not a source of new authority.
+    # Premerge uses its separate exact admission contract.
+    if any(k in config for k in ('authorizationLease','ownerLifecycle','authorizedTransactionId')):
+        return 'RELEASE_OWNER_LIFECYCLE_RETIRED'
+    return None
+
+
 def dispatch_policy_failure(config, operation, sha):
     """Revalidate the accepted request under the worker lock before any effects.
     Each phase is independently authorized; no transaction-wide policy pin.
@@ -1490,7 +1498,7 @@ def dispatch_policy_failure(config, operation, sha):
             or getattr(fresh, "generation", None) != generation or dict(fresh) != dict(config)
             or fresh.get("authorizedSha") != sha or operation not in fresh.get("enabledOperations", [])):
         return "RELEASE_DISPATCH_POLICY_SUPERSEDED"
-    return authorization_lease_failure(fresh)
+    return authorization_lease_failure(fresh) or retired_owner_policy_failure(fresh)
 
 
 def observe_post_dispatch_authorization(config, operation, sha):
@@ -1693,7 +1701,7 @@ def handle_transaction(request):
             return {"ok":False,"status":"RELEASE_TRANSACTION_PREPARE_RECEIPT_INVALID","transactionId":transaction_id}
         if not transaction_generation_matches(transaction, sha):
             return {"ok": False, "status": "RELEASE_TRANSACTION_SUPERSEDED", "transactionId": transaction_id}
-    lease_failure = authorization_lease_failure(config)
+    lease_failure = authorization_lease_failure(config) or retired_owner_policy_failure(config)
     if lease_failure:
         return {"ok": False, "status": lease_failure, "authorization": policy_identity(config)}
     if sha != config.get("authorizedSha"):
@@ -1879,7 +1887,7 @@ def handle(request):
     if not isinstance(sha, str) or not SHA.fullmatch(sha):
         return {"ok": False, "status": "RELEASE_FULL_SHA_REQUIRED"}
     config = policy()
-    lease_failure = authorization_lease_failure(config)
+    lease_failure = authorization_lease_failure(config) or retired_owner_policy_failure(config)
     if lease_failure:
         return {"ok": False, "status": lease_failure, "authorization": policy_identity(config)}
     if sha != config.get("authorizedSha"):
@@ -1888,9 +1896,6 @@ def handle(request):
         return {"ok": False, "status": "RELEASE_OPERATION_NOT_ENABLED"}
     if not BUSY.acquire(blocking=False):
         return {"ok": False, "status": "RELEASE_OPERATION_BUSY"}
-    if config.get('authorizationLease') is not None or 'ownerLifecycle' in config or 'authorizedTransactionId' in config:
-        BUSY.release()
-        return {'ok':False,'status':'RELEASE_TRANSACTION_ID_REQUIRED','authorization':policy_identity(config)}
     run_id = uuid.uuid4().hex
     try:
         record(run_id, {"runId": run_id, "operation": operation, "sha": sha,

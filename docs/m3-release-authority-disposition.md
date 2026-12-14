@@ -192,3 +192,20 @@ snapshot in its own temporary directory, not through a production issuer.
 The read-only UID fixture helper is retained. No historical receipt
 has been disposed of and no live release has been installed.
 Archived implementation: Infrastructure 1f8d6bde / Console 58a30263.
+
+### M9: keep Broker, retire fresh owner-policy dispatch
+
+The existing canonical Deployment Broker remains infrastructure. Fresh
+ordinary v1/v2 requests and worker dispatch reject historical policy
+fields authorizationLease, ownerLifecycle and authorizedTransactionId,
+even when the old lease has not expired. Existing invalid/expired lease
+diagnostics are retained. Historical status reads and witness interpreters
+remain; no old owner-bound receipt may be silently adopted by a nonowner
+request. Premerge retains its distinct exact admission contract, not an
+ordinary engineering ownership grant. Nonowner release still requires
+the existing exact SHA, policy generation, protected registry/checkpoint,
+transaction evidence and independent paired activation admission.
+No runtime enablement, historical disposition or native acceptance is
+implied. Recovery of an interrupted old prepare is held for review, not
+silently reauthorized. Original owner-dispatch implementation and
+fixtures are preserved at Deployment 5633a9c and Console ff43b7cd.
