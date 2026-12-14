@@ -153,6 +153,8 @@ type EngineTask = {
   execution_authorized?: boolean;
   execution_authorized_by?: "adopt" | "go";
   execution_authorized_at?: string | null;
+  execution_grant_id?: string | null;
+  execution_grant_sequence?: number | null;
   max_auto_iterations?: number | null;
   auto_iteration_count?: number;
   cycle_round_index?: number;
@@ -1189,17 +1191,28 @@ export async function authorizeEngineTaskExecution(paths: EnginePaths, taskId: s
   if (task.mutation_policy === "read_only" && !hasEngineGitBaseline(task)) {
     return { ok: false, status: "ENGINE_READ_ONLY_BASELINE_UNAVAILABLE", task_id: taskId, execution_authorized: false };
   }
+  if (!Number.isInteger(input.maxAutoIterations) || input.maxAutoIterations < 1 || input.maxAutoIterations > 100)
+    return { ok:false, status:"ENGINE_EXECUTION_BUDGET_INVALID", task_id:taskId, execution_authorized:false };
   const authorizedAt = new Date().toISOString();
-  const maxAutoIterations = Math.max(1, Math.min(input.maxAutoIterations, 100));
+  const maxAutoIterations = input.maxAutoIterations;
+  // Do not invent a sequence for pre-migration or ambiguous grant history.
+  const priorGrants = (await readEvent(paths)).filter(e=>e.task_id===taskId && e.event==="engine_execution_authorized");
+  const previous = priorGrants.at(-1);
+  const grantSequence = priorGrants.length===0 && task.execution_authorized_at==null ? 1 :
+    previous?.event_id===task.execution_grant_id && Number.isSafeInteger(task.execution_grant_sequence) &&
+      Number(task.execution_grant_sequence)>0 && previous?.data.grant_sequence===task.execution_grant_sequence &&
+      priorGrants.length===task.execution_grant_sequence ? Number(task.execution_grant_sequence)+1 : null;
   task.execution_authorized = true;
   task.execution_authorized_by = input.authorizedBy;
   task.execution_authorized_at = authorizedAt;
   task.max_auto_iterations = maxAutoIterations;
   task.updated_at = authorizedAt;
-  const event = await appendEvent(paths, { task_id: task.task_id, event: "engine_execution_authorized", source: "engine", data: { authorized_by: input.authorizedBy, authorized_at: authorizedAt, max_auto_iterations: maxAutoIterations, browser_submit: true } });
+  const event = await appendEvent(paths, { task_id: task.task_id, event: "engine_execution_authorized", source: "engine", data: { authorized_by: input.authorizedBy, authorized_at: authorizedAt, max_auto_iterations: maxAutoIterations, browser_submit: true, grant_sequence:grantSequence } });
+  task.execution_grant_id=event.event_id;
+  task.execution_grant_sequence=grantSequence;
   task.last_event_id = event.event_id;
   await saveTask(paths, task);
-  return { ok: true, task_id: task.task_id, execution_authorized: true, execution_authorized_by: input.authorizedBy, execution_authorized_at: authorizedAt, max_auto_iterations: maxAutoIterations, event_id: event.event_id };
+  return { ok: true, task_id: task.task_id, execution_authorized: true, execution_authorized_by: input.authorizedBy, execution_authorized_at: authorizedAt, max_auto_iterations: maxAutoIterations, event_id: event.event_id, grant_sequence:grantSequence };
 }
 
 export async function recordEngineExecutionSpecification(paths: EnginePaths, taskId: string, input: { content: string; sourcePrompt: string; templateVersion?: string; backgroundDispatchClass?: "red_evidence" | "foreground"; mutationPolicy?: "read_only" | "write_allowed"; conversationPolicy?: "standard" | "one_shot"; browserTargetPolicy?: "persistent" | "ephemeral" }): Promise<Record<string, unknown>> {
@@ -1847,9 +1860,15 @@ export async function getEngineTaskHandoff(paths: EnginePaths, taskId: string): 
   const task = await readTask(paths, taskId);
   if (!task) return { ok: false, error: "task_not_found", task_id: taskId };
   const context = buildEngineConsumerContext(task as unknown as Record<string, unknown>);
+  const events=(await readEvent(paths)).filter(event=>event.task_id===taskId && event.event==="engine_execution_authorized");
+  const reread=await readTask(paths,taskId);
+  const eventsAgain=(await readEvent(paths)).filter(event=>event.task_id===taskId && event.event==="engine_execution_authorized");
+  const stable=JSON.stringify(task)===JSON.stringify(reread) && JSON.stringify(events)===JSON.stringify(eventsAgain);
+  const grantObservation=stable?projectLegacyGrantObservation(task as unknown as Record<string,unknown>,events):{status:"GRANT_OBSERVATION_DRIFT",dispatch_authorized:false};
   return {
     ok: true,
     schema: "cmcp-engine-task-handoff-v1",
+    grant_observation:grantObservation,
     task_id: task.task_id,
     handoff: context,
     recommended_reads: [
@@ -1867,6 +1886,28 @@ export async function getEngineTaskHandoff(paths: EnginePaths, taskId: string): 
       repository_context_tool: "read_.repo.context.capture",
     },
   };
+}
+
+/** Migration evidence only. A committed legacy grant is NOT permission for a
+ * second consumer to spend it. The legacy task file is the publication point. */
+export function projectLegacyGrantObservation(task:Record<string,unknown>,events:readonly EngineEvent[]):Record<string,unknown> {
+  const denied=(status:string)=>({schema:"legacy-grant-observation/v1",status,task_id:task.task_id??null,source_owner:"legacy-console-engine",dispatch_authorized:false});
+  if(task.execution_authorized!==true)return denied("NO_AUTHORIZED_GRANT");
+  const grants=events.filter(e=>e.task_id===task.task_id && e.event==="engine_execution_authorized");
+  const event=grants.at(-1), sequence=task.execution_grant_sequence;
+  if(!event||event.source!=="engine"||event.event_id!==task.execution_grant_id||!Number.isSafeInteger(sequence)||Number(sequence)<1||
+    grants.length!==sequence||new Set(grants.map(e=>e.event_id)).size!==grants.length||
+    grants.some((e,i)=>e.source!=="engine"||e.data.grant_sequence!==i+1))return denied("GRANT_HISTORY_RECONCILIATION_REQUIRED");
+  const origin=task.execution_authorized_by,budget=task.max_auto_iterations;
+  if((origin!=="go"&&origin!=="adopt")||!Number.isInteger(budget)||Number(budget)<1||Number(budget)>100||
+    event.data.authorized_by!==origin||event.data.authorized_at!==task.execution_authorized_at||
+    event.data.max_auto_iterations!==budget||event.data.browser_submit!==true)return denied("GRANT_TASK_EVENT_MISMATCH");
+  return {...denied("COMMITTED_GRANT_OBSERVED"),grant_id:event.event_id,grant_sequence:sequence,origin,budget,
+    authorized_at:task.execution_authorized_at,authority:task.mutation_policy??null,profile:task.conversation_policy==="one_shot"?"one_shot":"interactive",
+    chat_id:task.chat_id??null,target_id:task.target_id??null,task_status:task.status??null,management_state:task.management_state??null,
+    dry_run:task.dry_run??null,auto_iteration_count:task.auto_iteration_count??null,submitted_at:task.submitted_at??null,
+    draft_hash:task.draft_hash??null,reply_back_sent_at:task.reply_back_sent_at??null,execution_completed_at:task.execution_completed_at??null,
+    task_revision:sha256(JSON.stringify(task)),history_complete:true};
 }
 
 export async function tailEngineEvent(paths: EnginePaths, taskId?: string, limit = 30): Promise<{ ok: true; task_id: string | null; count: number; events: EngineEvent[] }> {
