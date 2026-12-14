@@ -1,0 +1,44 @@
+import assert from "node:assert/strict";
+import {createHash} from "node:crypto";
+import {chromium} from "playwright";
+import {buildConversationStateExpression,normalizeConversationState,prepareExactControlWitness,buildExactControlActionExpression} from "../dist/tool/chatgpt-message-capture.js";
+const hash=s=>createHash("sha256").update(s,"utf8").digest("hex");
+const browser=await chromium.launch({executablePath:"/usr/bin/microsoft-edge",headless:true,args:["--no-sandbox","--disable-background-networking","--no-first-run"]});
+try{
+ const context=await browser.newContext({permissions:["clipboard-read","clipboard-write"]});
+ const page=await context.newPage();
+ const url="https://chatgpt.com/c/fixture";
+ await page.route("**/*",route=>route.fulfill({contentType:"text/html",body:'<main><div data-message-author-role="user">Question</div><div data-message-author-role="assistant"><p>Answer</p><div><button aria-label="Copy code" id="copy">Copy</button><code style="display:block">alpha</code></div><button id="go">Go</button></div><form><textarea id="prompt-textarea"></textarea><button type="submit">Send</button></form></main>'}));
+ await page.goto(url);await page.bringToFront();
+ await page.evaluate(()=>{window.count=0;document.querySelector("#copy").onclick=()=>{window.count++;navigator.clipboard.writeText("alpha")};document.querySelector("#go").onclick=()=>{window.count++;const node=document.createElement("div");node.setAttribute("data-message-author-role","user");node.textContent="Verify fixture";document.querySelector("main").insertBefore(node,document.querySelector("form"))}});
+ await page.evaluate(()=>navigator.clipboard.writeText("sentinel"));
+ const observe=async()=>{const raw=await page.evaluate(buildConversationStateExpression(30));return {raw,state:normalizeConversationState(raw,30)}};
+ const req=(state,index)=>({assistantHash:state.latestAssistant.hash,assistantIndex:state.latestAssistant.index,controlsRevision:state.latestAssistantControls.revision,controlIndex:index});
+ const a=await observe(),copy={...req(a.state,0),codeSha256:hash("alpha"),codeByteLength:5};
+ assert.equal(prepareExactControlWitness(a.raw,30,{...copy,controlsRevision:"0".repeat(64)},"copy",url),null);
+ const w=prepareExactControlWitness(a.raw,30,copy,"copy",url);assert.ok(w);
+ await page.evaluate(()=>document.querySelector("code").textContent="changed");
+ const stale=await page.evaluate(buildExactControlActionExpression(30,w));assert.equal(stale.mutation_attempted,false);assert.equal(await page.evaluate(()=>window.count),0);
+ await page.evaluate(()=>document.querySelector("code").textContent="alpha");
+ const copied=await page.evaluate(buildExactControlActionExpression(30,w));assert.equal(copied.status,"EXACT_CODE_COPY_VERIFIED",JSON.stringify(copied));assert.equal(copied.clipboard_verified,true);assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),"alpha");
+ const again=await page.evaluate(buildExactControlActionExpression(30,w));assert.equal(again.status,"CLIPBOARD_ALREADY_MATCHES_NO_FRESH_COPY");assert.equal(await page.evaluate(()=>window.count),1);
+ const b=await observe(),activate={...req(b.state,1),expectedUserMessageHash:hash("Verify fixture"),confirmUnobservedPayloadActivation:true};
+ assert.equal(prepareExactControlWitness(b.raw,30,{...activate,confirmUnobservedPayloadActivation:false},"activate",url),null);
+ const aw=prepareExactControlWitness(b.raw,30,activate,"activate",url);assert.ok(aw);
+ const clicked=await page.evaluate(buildExactControlActionExpression(30,aw));assert.equal(clicked.status,"EXACT_ACTIVATION_USER_MESSAGE_VERIFIED",JSON.stringify(clicked));assert.equal(clicked.user_message_hash,hash("Verify fixture"));
+ assert.equal((await page.evaluate(buildExactControlActionExpression(30,aw))).mutation_attempted,false);
+ assert.equal(await page.evaluate(()=>window.count),2);
+ // A wrong clipboard or message is never a success, even after a real click.
+ await page.reload();
+ await page.evaluate(()=>{window.count=0;document.querySelector("#copy").onclick=()=>{window.count++;navigator.clipboard.writeText("wrong")};document.querySelector("#go").onclick=()=>{window.count++;const node=document.createElement("div");node.setAttribute("data-message-author-role","user");node.textContent="Wrong payload";document.querySelector("main").insertBefore(node,document.querySelector("form"))}});
+ await page.evaluate(()=>navigator.clipboard.writeText("sentinel"));
+ const bad=await observe(),bw=prepareExactControlWitness(bad.raw,30,{...req(bad.state,0),codeSha256:hash("alpha"),codeByteLength:5},"copy",url);
+ const badCopy=await page.evaluate(buildExactControlActionExpression(30,bw));
+ assert.equal(badCopy.status,"CLIPBOARD_POSTCONDITION_MISMATCH");assert.equal(badCopy.outcome_unknown,true);
+ assert.equal(await page.evaluate(()=>window.count),1);
+ const ba=await observe(),badActivate=prepareExactControlWitness(ba.raw,30,{...req(ba.state,1),expectedUserMessageHash:hash("Verify fixture"),confirmUnobservedPayloadActivation:true},"activate",url);
+ const badResult=await page.evaluate(buildExactControlActionExpression(30,badActivate));
+ assert.equal(badResult.status,"EXACT_ACTIVATION_PAYLOAD_MISMATCH");assert.equal(badResult.outcome_unknown,true);
+ assert.equal(await page.evaluate(()=>window.count),2);
+ console.log("EXACT_CONTROLS_REAL_EDGE_CLIPBOARD_AND_POSTCONDITION_PASS");
+}finally{await browser.close()}
