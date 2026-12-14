@@ -18,7 +18,7 @@ Validated on Ubuntu with Node 22.22.2:
 |---|---|
 | `npm run typecheck` / `npm run build` | Pass |
 | `web-secret-fill-regression.mjs` | Pass, 230 assertions |
-| `web-secret-worker-stage-regression.py` | Pass, staging hashes/gates, two-field quotas, quarantine and response filtering |
+| Deployment `release/web-secret-worker-stage-regression.py` | Historical reviewed worker fixture: staging hashes/gates, two-field quotas, quarantine and response filtering; not live GUI acceptance |
 | `visible-binding-regression.ps1` | Pass: binding continuity, visible session, Linux diagnostics, domain bridge, exact-target routing, desktop session client |
 | `web-capability-bridge-regression.mjs` | Pass |
 | `web-outcome-policy-regression.mjs` | Pass, including human action required after secret filling |

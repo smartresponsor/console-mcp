@@ -291,3 +291,21 @@ match the reviewed legacy revision, and the extracted script still has
 obsolete Console-relative resource paths. Preserve the exact source gates
 and existing Console implementation until canonical staging is qualified
 against reviewed source bytes.
+
+
+### M9: canonical web-secret worker staging
+
+The offline stage tool and regression belong to Deployment/release.
+The existing hash pins remain unchanged. Browser MCP
+059251d2f938bdb864c53a43027327c0c1a4a104 matches both the exact worker
+and thirteen-file dependency hashes. Canonical staging now requires
+an explicit --console-root and obtains its runtime module from that
+same selected Console tree. The regression stages only scratch
+artifacts and retains gate ordering, quota, quarantine, redaction,
+source drift and syntax checks. Missing explicit selection or missing
+runtime source fail closed without creating a candidate. The current
+Browser worker is still rejected by the unchanged hash gate.
+Remove the Console staging and regression duplicates; the runtime
+web-secret module remains in Console. Offline fixture qualification is
+not approval of the legacy worker for current production.
+No actual worker or service was started, deployed or enabled.
