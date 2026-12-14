@@ -224,3 +224,22 @@ Ordinary failed-validation supersession remains evidence-bound. Preserve
 the existing controller and worker locks, receipt integrity and no-replay
 rules, premerge admission and terminal recovery. Exact prior implementation:
 Deployment 0d9a8f6e / Console ac1a4dad. No live migration or enablement.
+
+
+### M9: canonical historical desktop fixes and observer regression
+
+Remove three byte-identical October 18 incident scripts from Console:
+deploy-desktop-focus-diagnostics.sh, deploy-desktop-focus-x11-id-fix.sh,
+and deploy-desktop-focus-x11-proof.sh. The canonical archived copies are
+under Deployment controller/historical at
+[5762c4a5](https://github.com/smartresponsor/deployment/tree/5762c4a56e7da307cee575070eeb326e5324dd86/controller/historical).
+These historical scripts must not be replayed against current runtime.
+
+The release observer regression is canonical in Deployment
+[release/release-reconcile-status-regression.py](https://github.com/smartresponsor/deployment/blob/5762c4a56e7da307cee575070eeb326e5324dd86/release/release-reconcile-status-regression.py).
+Run it from the canonical Deployment checkout with python3 -I -B
+release/release-reconcile-status-regression.py. Remove its duplicated
+Console fixture and console_release_observer_regression allowed-check
+entry; no other check changes. The observer implementation and service
+copies remain pending migration of actual installation and assembly
+consumers. No installed service, historical evidence, or runtime changed.
