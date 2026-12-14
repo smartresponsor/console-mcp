@@ -56,7 +56,6 @@ try {
   const maintenance = fs.readFileSync(path.join(root, "ops", "ubuntu", "script", "runtime-maintenance.sh"), "utf8");
   const service = fs.readFileSync(path.join(root, "ops", "ubuntu", "systemd", "console-mcp.service"), "utf8");
   const watchdogService = fs.readFileSync(path.join(root, "ops", "ubuntu", "systemd", "console-mcp-watchdog.service"), "utf8");
-  const installer = fs.readFileSync(path.join(root, "ops", "ubuntu", "script", "install-systemd.sh"), "utf8");
   assert.match(watchdog, /runtime-maintenance\.sh/);
   assert.match(watchdog, /CONSOLE_MCP_WATCHDOG_ALLOW_RESTARTS:-false/);
   assert.match(watchdog, /ADMINISTRATIVELY_PAUSED/);
@@ -66,7 +65,6 @@ try {
   assert.match(maintenance, /plugin-settings-cleanup/);
   assert.match(service, /BindPaths=\/var\/lib\/console-mcp\/run:@@UNIT_DEPLOYMENT_PATH@@\/var\/run/);
   assert.match(watchdogService, /BindPaths=\/var\/lib\/console-mcp\/run:@@UNIT_DEPLOYMENT_PATH@@\/var\/run/);
-  assert.match(installer, /\/var\/lib\/console-mcp\/run/);
   console.log(JSON.stringify({ ok: true, status: "UBUNTU_RUNTIME_PARITY_GREEN", recovery: true, age_aware_backlog: true, shared_capacity: true, browser_reaper: true, plugin_cleanup: true }));
 } finally {
   await rm(tempRoot, { recursive: true, force: true });

@@ -30,13 +30,12 @@ jobs:
         run: |
           node tool/browser-upload-path-regression.mjs
           node tool/chatgpt-browser-executor-tests.mjs
-          node tool/ubuntu-worker-path-regression.mjs
+          # Installer renderer qualification is owned by Infrastructure.
           node tool/engine-prompt-path-regression.mjs
       - name: Bash syntax
         run: |
           bash -n ops/ubuntu/script/watchdog.sh
           bash -n ops/ubuntu/script/runtime-maintenance.sh
-          bash -n ops/ubuntu/script/install-systemd.sh
           bash -n ops/ubuntu/script/doctor.sh
           bash -n ops/ubuntu/script/run-browser.sh
 

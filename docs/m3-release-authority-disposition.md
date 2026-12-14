@@ -330,3 +330,21 @@ source qualification and sealed release procedures instead; no new
 wrapper or installer. Retain the active core, browser, watchdog and
 other units with remaining installer/qualification consumers until those
 consumers migrate. No host service or native acceptance change.
+
+
+### M9: canonical systemd installer source selection
+
+Infrastructure/provision/install-systemd.sh now reads the five canonical
+unit templates from Infrastructure/service and explicitly selected
+Console configuration via CONSOLE_MCP_SOURCE_ROOT. The existing renderer
+regression moved to Infrastructure/qualification with negative checks
+for missing source selection and missing canonical unit (no fallback).
+Remove Console's duplicate installer and test; its npm and parity workflow
+retain runtime/diagnostic checks, while installer qualification is a
+separate Infrastructure source gate. The installer state-path assertion
+also moved with the renderer. Historical source: Console 163015c9.
+No cross-repository dependency added to Console CI. Other core unit
+copies remain until remaining runtime-parity and installer callers migrate.
+Native install still contains legacy account/ACL provisioning and is
+not qualified for current deployment. No privileged installation,
+unit enablement, runtime changes or ownership mutation.

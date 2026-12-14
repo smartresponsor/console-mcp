@@ -28,7 +28,7 @@ Validated on Ubuntu with Node 22.22.2:
 | `system-ready-browser-visible-regression.ps1` | Pass |
 | `chatgpt-delete-security-regression.ps1` | Pass, 3 Pester tests |
 | `infrastructure-security-observations-regression.mjs` | Existing failure at line 10: journal cursor `--since=all` is accepted, while the test expects an exception |
-| `ubuntu-worker-path-regression.mjs` | Existing failure at line 24: rendered worker path does not match the expected unescaped path |
+| `ubuntu-worker-path-regression.mjs` (historical Console fixture, now Infrastructure qualification) | Existing failure at line 24 at time of this report: rendered worker path does not match the expected unescaped path |
 | `grants-bridge-routing-regression.mjs` | Blocked: `EADDRINUSE` on fixed fixture port 8797; test refuses to replace an active listener |
 
 Both existing assertion failures reproduce after building an untouched archive of
