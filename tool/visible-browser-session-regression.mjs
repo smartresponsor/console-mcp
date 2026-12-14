@@ -2,8 +2,15 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { classifyVisibleSession, classifyCdpSession, inspectVisibleTarget, sameCdpRuntime, sameVisibleRuntime, resolveVisibleCandidates, selectVisibleTarget, readLocalCdpJson } from '../dist/service/visible-browser-session.js';
+import { classifyVisibleSession, classifyCdpSession, inspectVisibleTarget, sameCdpRuntime, sameVisibleRuntime, resolveVisibleCandidates, selectVisibleTarget, readLocalCdpJson, parseDesktopLocalGuiSession } from '../dist/service/visible-browser-session.js';
 import { enforceVisibleBrowserTools, requiresVisibleBrowser } from '../dist/service/visible-browser-tools.js';
+const sessionIdentity = { Id:"2", User:"1000", Name:"alex", Type:"x11", Class:"user", Remote:"no", Active:"yes", LockedHint:"no" };
+assert.deepEqual(parseDesktopLocalGuiSession(JSON.stringify(sessionIdentity)), sessionIdentity);
+assert.equal(parseDesktopLocalGuiSession(JSON.stringify({...sessionIdentity, Active:"no", LockedHint:"yes"})).LockedHint,"yes");
+for (const invalid of [null, [], {...sessionIdentity, Id:"--help"}, {...sessionIdentity, User:"993"}, {...sessionIdentity, Name:"other"}, {...sessionIdentity, Type:"wayland"}, {...sessionIdentity, Class:"greeter"}, {...sessionIdentity, Remote:"yes"}, {...sessionIdentity, Active:undefined}, {...sessionIdentity, LockedHint:"unknown"}]) {
+ assert.throws(()=>parseDesktopLocalGuiSession(JSON.stringify(invalid)), "Malformed or foreign session identity cannot be admitted");
+}
+assert.throws(()=>parseDesktopLocalGuiSession("not JSON"));
 const facts = { cdp:true,target:true,process:true,gui:true,window:true,headless:false,sameUser:true,sameDisplay:true,sameWindow:true,locked:false,sessionStateKnown:true,ambiguous:false };
 for (const [patch, reason] of [
   [{window:false},'WINDOW_NOT_VERIFIED'], [{headless:true},'SESSION_NOT_VISIBLE'],
