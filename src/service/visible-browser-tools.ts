@@ -591,7 +591,31 @@ export function enforceVisibleBrowserTools(server: McpServer, probes: {
               }
               const created = record(body.target);
               const afterId = typeof created.id === "string" ? created.id : typeof body.targetId === "string" ? body.targetId : before.evidence.targetId ?? undefined;
-              const observed = await probes.inspect({ port, targetId: afterId, expected: before.evidence, correlationId, background, capability });
+              const verifyAfter = { port, targetId: afterId, expected: before.evidence, correlationId, background, capability };
+              let observed = await probes.inspect(verifyAfter);
+              const exactVisibleBind = name === "write.web.browser.bind" && port === 9224 && !cdpOnly && !background &&
+                typeof targetId === "string" && body.ok === true;
+              const workerTargetMatches = exactVisibleBind && before.evidence.targetId === targetId && afterId === targetId &&
+                body.status === "WEB_TARGET_BOUND" && record(body.bound).targetId === targetId;
+              // The worker can bring the already-verified tab forward. A transient
+              // gap in the next native sample permits one new observation, never
+              // another worker call, click, or publish.
+              if (workerTargetMatches && !observed.ok && observed.reason === "VISIBILITY_UNKNOWN" &&
+                  observed.cdp_observation === "AVAILABLE" && observed.evidence.targetId === targetId &&
+                  observed.evidence.endpoint === before.evidence.endpoint &&
+                  (!processLease || processLease.ok && processLease.isHeld())) {
+                observed = await probes.inspect({ ...verifyAfter, signal: AbortSignal.timeout(14000) });
+              }
+              if (exactVisibleBind && observed.ok &&
+                  (!workerTargetMatches || !observed.visibility_verified || !observed.user_interaction_ready ||
+                  !sameVisibleRuntime(before.evidence, observed.evidence) || observed.evidence.targetId !== targetId ||
+                  before.evidence.windowId === null || observed.evidence.windowId !== before.evidence.windowId ||
+                  before.evidence.cdpWindowId === null || observed.evidence.cdpWindowId !== before.evidence.cdpWindowId)) {
+                observed = { ...observed, ok: false, cdp_ready: false, native_gui_ready: false,
+                  status: "WEB_VISIBLE_TARGET_IDENTITY_CHANGED", reason: "VISIBLE_TARGET_IDENTITY_CHANGED",
+                  states: observed.states.filter(state => !["CDP_TARGET_BOUND", "VISIBLE_TARGET_BOUND", "USER_INTERACTION_READY"].includes(state)),
+                  evidence: { ...observed.evidence, verifiedAt: null }, visibility_verified: false, user_interaction_ready: false };
+              }
               if (isolatedPageScreenshot && (!hasIsolatedScreenshotProof(observed, targetId) ||
                   !sameCdpRuntime(before.evidence, observed.evidence) ||
                   before.evidence.cdpWindowId !== observed.evidence.cdpWindowId ||

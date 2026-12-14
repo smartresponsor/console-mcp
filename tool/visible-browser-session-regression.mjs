@@ -52,6 +52,51 @@ const handlers=new Map();
 const guarded=enforceVisibleBrowserTools({registerTool(name,_config,h){handlers.set(name,h)}},{select:async()=>session(),inspect:async()=>({...session(),ok:postOk,reason:postOk?'VERIFIED':'VISIBILITY_UNKNOWN',visibility_verified:postOk,user_interaction_ready:postOk})});
 guarded.registerTool('write.web.form.submit',{},async input=>{calls++; assert.equal(input.approved,false); return {content:[{type:'text',text:JSON.stringify({ok:false,status:'WEB_APPROVAL_REQUIRED'})}]};});
 const parse=r=>JSON.parse(r.content[0].text);
+{
+ const bindHandlers = new Map();
+ const bindEvidence = {...evidence,endpoint:'http://127.0.0.1:9224',windowId:'0x123',cdpWindowId:123};
+ const proven = {...session(),ok:true,reason:'VERIFIED',visibility_verified:true,user_interaction_ready:true,evidence:bindEvidence};
+ const unknown = {...proven,ok:false,reason:'VISIBILITY_UNKNOWN',cdp_observation:'AVAILABLE',visibility_verified:false,user_interaction_ready:false};
+ let count = 0, bindCalls = 0, recovery = proven, first = unknown, workerTarget = bindEvidence.targetId, submitCalls=0;
+ const guard = enforceVisibleBrowserTools({registerTool(n,_c,h){bindHandlers.set(n,h)}},{
+  select:async()=>proven,
+  inspect:async options=>{
+   assert.equal(options.targetId,bindEvidence.targetId);
+   assert.equal(options.expected.windowId,bindEvidence.windowId);
+   if (++count === 1) return first;
+   assert.ok(options.signal,'Recovery observation must have a deadline');
+   return recovery;
+  },
+ });
+ guard.registerTool('write.web.browser.bind',{},async()=>{
+  bindCalls++;
+  return {content:[{type:'text',text:JSON.stringify({ok:true,status:'WEB_TARGET_BOUND',bound:{targetId:workerTarget}})}]};
+ });
+ guard.registerTool('write.web.page.click',{},async()=>{
+  submitCalls++;
+  return {content:[{type:'text',text:JSON.stringify({ok:true,status:'WEB_CLICKED'})}]};
+ });
+ const input={browserSession:'visible',targetId:bindEvidence.targetId};
+ const bind=async()=>{count=0;bindCalls=0;return parse(await bindHandlers.get('write.web.browser.bind')(input));};
+ count=0;first=unknown;
+ assert.equal(parse(await bindHandlers.get('write.web.page.click')(input)).ok,false);
+ assert.equal(count,1);assert.equal(submitCalls,1,'Never retry an external mutation');
+ assert.equal((await bind()).ok,true);
+ assert.equal(count,2);assert.equal(bindCalls,1);
+ recovery={...proven,evidence:{...bindEvidence,windowId:'0x456'}};
+ assert.equal((await bind()).reasonCode,'WEB_VISIBLE_TARGET_IDENTITY_CHANGED');
+ assert.equal(count,2);assert.equal(bindCalls,1);
+ recovery=unknown;
+ assert.equal((await bind()).ok,false);
+ assert.equal(count,2);assert.equal(bindCalls,1);
+ first={...unknown,reason:'SESSION_LOCKED'};
+ assert.equal((await bind()).ok,false);
+ assert.equal(count,1);assert.equal(bindCalls,1);
+ first=proven;workerTarget='other-target';
+ assert.equal((await bind()).reasonCode,'WEB_VISIBLE_TARGET_IDENTITY_CHANGED');
+ assert.equal(count,1);assert.equal(bindCalls,1);
+}
+
 assert.equal(parse(await handlers.get('write.web.form.submit')({approved:false})).status,'WEB_VISIBILITY_PROOF_UNDETERMINED');
 assert.equal(calls,0,'Invisible CDP must never invoke mutations');
 preOk=true;
