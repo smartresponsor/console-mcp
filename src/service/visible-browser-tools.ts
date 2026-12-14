@@ -347,7 +347,11 @@ export function enforceVisibleBrowserTools(server: McpServer, probes: {
           const exactBind = (name === "write.web.browser.open" || name === "write.web.browser.bind" || name === "write.web.page.click" || name === "write.web.form.proposal.preview" || name === "write.web.form.fill" || name === "write.web.form.review.snapshot" || name === "write.web.form.submit" || name === "write.web.target.open") && Boolean(targetId);
           // Read-only capture can resolve the sole actually visible target per request.
           // Never silently redirect mutations or ambiguous sessions.
-          const discoverCapture = name === "read_.web.page.capture" && !targetId && !input.browserSession;
+          // Exact DOM capture without a session must resolve the owning endpoint,
+          // rather than defaulting to the runtime port. Explicit sessions remain strict.
+          const discoverCapture = !input.browserSession &&
+            ((name === "read_.web.page.capture" && !targetId) ||
+             (name === "read_.web.page.capture.dom" && Boolean(targetId)));
           const candidates = input.browserSession === "visible" ? [visibleCdpPort] : exactBind || discoverCapture ? [...new Set([runtimeCdpPort, visibleCdpPort])] : ports;
           const scope = getMcpRequestContext()?.browserBindingScope;
           const bindings = scope ? authenticatedBindings : localBindings;
