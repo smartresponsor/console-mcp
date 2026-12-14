@@ -1,0 +1,52 @@
+import assert from "node:assert/strict";
+import { chromium } from "playwright";
+import { buildConversationStateExpression, normalizeConversationState, buildWatchProgressEvidence, classifyWatchProbeStatus } from "../dist/tool/chatgpt-message-capture.js";
+
+const browser = await chromium.launch({executablePath:"/usr/bin/microsoft-edge",headless:true,args:["--no-sandbox","--disable-background-networking","--no-first-run"]});
+try {
+  const page = await browser.newPage();
+  await page.route("**/*", route => route.abort());
+  const user = '<div data-message-author-role="user">Никаких действий не выполняй</div>';
+  const idle = '<div data-markdown-text-style="assistant-message"><p>running tests completed</p><div class="toolbox">Reading mode</div><button>Go — продолжить тест</button><button aria-label="Copy code">Copy</button></div>';
+  const composer = '<form><textarea id="prompt-textarea"></textarea><button type="submit">Send</button></form>';
+  const sidebar = '<aside><nav><a>Angi</a><a>Working projects</a></nav></aside>';
+  const read = async html => {
+    await page.setContent(html);
+    return page.evaluate(buildConversationStateExpression(30));
+  };
+  const first = await read(sidebar+'<div class="toolbar"><main>'+user+idle+composer+'</main></div>');
+  assert.equal(first.toolBusy,false);
+  assert.equal(first.generating,false);
+  assert.equal(first.outline.visible,false);
+  assert.deepEqual(first.latestAssistantControls.labels,["Go — продолжить тест","Copy"]);
+  const next = await read(sidebar.replace("Angi","Other project")+'<div style="height:4000px" class="toolbar"><main>'+user+idle+composer+'</main></div>');
+  assert.equal(next.activitySignature,first.activitySignature,"unrelated page height/sidebar cannot reset idle stability");
+  const prevState=normalizeConversationState(first,30);
+  const state=normalizeConversationState(next,30);
+  const prior=prevState.latestAssistant.hash;
+  const input={phase:"reply_watch",taskClass:"short_reply",previousAssistantHash:prior,previousTextLength:prevState.latestAssistant.text.length,previousOutlineSectionCount:0,previousScrollHeight:prevState.scroll.height};
+  const progress=buildWatchProgressEvidence(input,state,state.latestAssistant.hash,state.latestAssistant.text.length,null);
+  assert.equal(progress.progress_seen,false);
+  assert.equal(classifyWatchProbeStatus(input,state,progress),"LIKELY_STABLE");
+  const stale = await read('<main><div data-message-author-role="assistant"><div role="status">Running tool</div></div>'+user+idle+composer+'</main>');
+  assert.equal(stale.toolBusy,false);
+  const hidden=await read('<main>'+user+'<div data-response-body>answer<div style="display:none"><div role="status">Running tool</div></div></div>'+composer+'</main>');
+  assert.equal(hidden.toolBusy,false);
+  const real=await read('<main>'+user+'<div data-response-body>answer<div role="status" data-testid="tool-status">Running tool</div></div>'+composer+'</main>');
+  assert.equal(real.toolBusy,true);
+  const active=normalizeConversationState(real,30);
+  const noChange=buildWatchProgressEvidence({phase:"reply_watch",taskClass:"short_reply"},active,active.latestAssistant.hash,active.latestAssistant.text.length,null);
+  assert.equal(noChange.progress_seen,false,"busy alone is not new progress");
+  assert.equal(classifyWatchProbeStatus(input,active,noChange),"STREAMING_NO_RECENT_PROGRESS");
+  const preText=await read('<main>'+idle+user+'<div data-message-author-role="assistant" aria-busy="true" style="height:12px"></div>'+composer+'</main>');
+  assert.equal(preText.toolBusy,true);
+  const afterUser=await read('<main>'+idle+user+composer+'</main>');
+  assert.equal(afterUser.toolBusy,false);
+  const outline=await read('<main>'+user+'<div data-response-body>answer<nav aria-label="Answer outline"><a>Section A</a><a hidden>Hidden</a></nav></div>'+composer+'</main>');
+  assert.equal(outline.outline.visible,true);
+  assert.equal(outline.outline.sectionCount,1);
+  const stop=await read('<main>'+user+idle+'<form><textarea id="prompt-textarea"></textarea><button aria-label="Stop generating">Stop</button></form></main>');
+  assert.equal(stop.composerActionMode,"stop");
+  assert.equal(classifyWatchProbeStatus(input,normalizeConversationState(stop,30),{progress_seen:false}),"STREAMING_NO_RECENT_PROGRESS");
+  console.log("SCOPED_OBSERVATION_REAL_EDGE_PASS");
+} finally { await browser.close(); }
