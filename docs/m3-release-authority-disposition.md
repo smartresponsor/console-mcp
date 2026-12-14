@@ -379,3 +379,19 @@ the Console layout regression asserts absence of the duplicates.
 Historical Console source: cd41c5c3. Unit ExecStart values still reference
 the checkout; sealed user-session migration is a separate native gate.
 No user service restart, browser action, install or release change.
+
+
+### M9: canonical systemd policy sources
+
+Thirteen byte- and mode-identical upload drop-ins, CDP policy units
+and drop-ins, tunnel tmpfiles and workspace/tunnel drop-ins now have
+one canonical source in Infrastructure/service. Preserve all existing
+unit relationships, confinement and socket permissions as source evidence.
+Historical Console paths are archived at d6e95aa99f06bcd7d62ce5a12c8c2fd6418610ba.
+The October workspace-write and F30/network rollout records are historical,
+not current installation instructions. Their older shared-owner and
+checkout assumptions require review against the current single-owner
+architecture before any deployment. No policy is applied to the host.
+Keep the remaining seven Console unit sources until their actual
+controller/consumer test dependencies migrate, including the Repo
+listener-unset drop-in. No service, firewall, mount or tunnel changes.

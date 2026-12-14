@@ -1,5 +1,7 @@
 # Ubuntu workspace write repair — 2026-10-12
 
+> The October commands below are historical evidence, not current deployment instructions. The source of 50-workspace-write.conf is now Infrastructure/service/console-mcp.service.d/. Do not replay the old trust exception or apply a workspace override without current owner and confinement qualification. The original Console source is archived at d6e95aa9.
+
 ## Result: activation blocked, not ready
 
 All operations targeted the actual Ubuntu host `alex-HP-Spectre-x360-Convertible-15-df1xxx` and canonical repositories under `/home/alex/smartresponse`. Host shell and connected Ubuntu MCP health both identify service PID `4162404`. No Windows paths, copied repositories, commits, pushes, or production-source write probes were used.

@@ -1,5 +1,7 @@
 # F30 Looping Unix Tunnel — guarded release handoff
 
+> M9 source disposition: the tmpfiles and 65-looping-tunnel.conf sources now reside in Infrastructure/service and Infrastructure/service/console-mcp.service.d respectively. This historical F30 handoff is not current authorization; requalify the owner, transport and release contracts before applying anything. Original Console source: d6e95aa9.
+
 Status: REVIEW CANDIDATE ONLY. Not activated. Base commit: `2fe30b3ca7d541c4d943b743332c0fa64192aa71`.
 
 ## Scope and invariants
