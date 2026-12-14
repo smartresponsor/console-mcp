@@ -1,7 +1,9 @@
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $launcher = Join-Path $root 'ops/ubuntu/script/run-browser.sh'
-$unit = Join-Path $root 'ops/ubuntu/systemd/console-mcp-browser.service'
+if (-not $env:CONSOLE_MCP_INFRASTRUCTURE_ROOT -or -not [System.IO.Path]::IsPathRooted($env:CONSOLE_MCP_INFRASTRUCTURE_ROOT)) { throw 'Set CONSOLE_MCP_INFRASTRUCTURE_ROOT to reviewed Infrastructure checkout' }
+$infrastructure = (Resolve-Path -LiteralPath $env:CONSOLE_MCP_INFRASTRUCTURE_ROOT).Path
+$unit = Join-Path $infrastructure 'service/console-mcp-browser.service'
 & bash -n $launcher
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $script = Get-Content -LiteralPath $launcher -Raw

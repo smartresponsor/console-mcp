@@ -395,3 +395,23 @@ architecture before any deployment. No policy is applied to the host.
 Keep the remaining seven Console unit sources until their actual
 controller/consumer test dependencies migrate, including the Repo
 listener-unset drop-in. No service, firewall, mount or tunnel changes.
+
+
+### M9: final systemd source deduplication
+
+All seven remaining systemd definitions are byte- and mode-identical
+to Infrastructure/service and removed from Console. The canonical
+Infrastructure renderer retains the core/watchdog shared-state assertions;
+qualification/systemd-worker-unit-regression.mjs retains the persistent
+worker unit check. Console retains its functional runtime parity and
+repository-worker isolation tests. Browser recovery static validation
+requires explicit CONSOLE_MCP_INFRASTRUCTURE_ROOT.
+Deployment/regression.py contains all 26 previous Console controller
+tests (the Repo listener-unset case reads the canonical Infrastructure
+drop-in), three direct CLI tests and seven relocated worker compatibility
+tests. Remove the older Console suite, embedded Node/Python transaction
+fixture and redundant wrappers; run the canonical suite with python3 -I -B
+regression.py from Deployment. No cross-repository dependency added to
+Console CI/npm. The historical worker remains disabled by design;
+these tests do not authorize enabling it. Original sources: dd2f3814.
+No installed service, watchdog, rollback policy or runtime change.
