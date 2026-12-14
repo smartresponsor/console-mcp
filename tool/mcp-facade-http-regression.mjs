@@ -212,6 +212,10 @@ async function verifyFacade() {
   const headers = { authorization: `Bearer ${token}` };
   const initialized = await mcp(oauthPort, `/mcp/${group}`, { method: "initialize", id: 2, params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "facade-regression", version: "1" } } }, headers);
   assert.equal(initialized.status, 200); assert.ok(initialized.body.result?.protocolVersion);
+  if (group === "looping") {
+    assert.equal(initialized.body.result.serverInfo.name, "loop-facade");
+    assert.equal(initialized.body.result.serverInfo.title, "Loop Facade");
+  }
   if (group === "runtime") assert.equal(initialized.headers.get("mcp-session-id"), null);
   const listed = await mcp(oauthPort, `/mcp/${group}`, { method: "tools/list", id: 3 }, headers);
   assert.equal(listed.status, 200);
