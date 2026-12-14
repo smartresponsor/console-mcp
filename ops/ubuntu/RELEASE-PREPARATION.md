@@ -6,32 +6,30 @@ rights, or submit passwords to the MCP script runner. An administrative `alex`
 session must exist independently. Tailscale SSH identity checks precede sudo and
 cannot be satisfied by a sudo credential.
 
-From Windows, authenticate the pinned SSH host and account:
+## Canonical release preparation (M9)
 
-```powershell
-ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=C:/Users/Admin/console-mcp-global-20261030/ubuntu-known-hosts alex@100.66.177.19
-```
+The administrative sealer is maintained in Deployment/release, not in
+the Console checkout. A future native installation must separately review
+and install the exact committed sealer and assembler bytes as protected
+root-owned regular files in /opt/console-mcp-deploy. Do not execute a
+mutable checkout copy as root.
 
-In that session, after the candidate has been fast-forwarded to the recorded
-canonical master, set SHA to the exact value in final-status.md:
+New sealing requires explicit absolute clean source paths and exact merged
+commit identities for Console (--source/--sha), Deployment
+(--deployment/--deployment-sha) and Infrastructure
+(--infrastructure/--infrastructure-sha), plus the reviewed
+--assembler-sha256. The installed assembler must match both that pin and
+the selected Deployment commit. The installed sealer must also match
+the selected commit. Git reads retain the original source-owner boundary.
 
-```sh
-sudo -v
-repo=/home/alex/smartresponse/mcp/console-mcp-global-validation-20261030
-sha=FULL_CANONICAL_SHA
-sudo /usr/bin/python3 -I "$repo/ops/ubuntu/script/prepare-console-release.py" --source "$repo" --sha "$sha"
-sudo /usr/bin/python3 -I "$repo/ops/ubuntu/script/prepare-console-release.py" --source "$repo" --sha "$sha" --seal
-```
-
-The first script invocation is a read-only plan. The second creates a new unique
-staging directory under the root-owned deploy root, extracts committed bytes,
-installs pinned dependencies and compiles as unprivileged `alex` with a clean
-environment and lifecycle hooks disabled, removes development dependencies in
-that new staging directory, then seals ownership/modes/hashes. It verifies the
-manifest with the existing root deployer's verifier and atomically publishes
-`/opt/console-mcp-deploy/releases/FULL_CANONICAL_SHA`. Existing releases are never
-overwritten. Failure preserves staging for review. No profile, session, service,
-unit, active source tree or deployment registry is changed.
+The source-only plan without --seal is still available; it does not prove
+canonical assembly admission. The root sealing path is not native-qualified
+by M9 offline tests. Do not install or seal until the independent native
+gate has passed. The 39 operator files and eight additional sources are
+materialized at their original release paths and provenance is included
+in the sealed file inventory, without changing the release.json schema.
+Existing releases are never overwritten. No profile, session, service,
+unit, active source tree or deployment registry is changed by preparation.
 
 Python isolated mode excludes repository-local import shadowing. Git runs as the
 unprivileged source owner, and build commands run as alex; both use no-new-privileges
