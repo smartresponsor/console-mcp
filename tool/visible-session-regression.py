@@ -1,5 +1,8 @@
 """Fixture regression for native filtering and authoritative D-Bus identity."""
 import ctypes
+import contextlib
+import io
+import json
 import importlib.util
 from pathlib import Path
 import time
@@ -96,6 +99,26 @@ class Discovery(unittest.TestCase):
         with self.assertRaises(TimeoutError):
             m.classify_inventory(n,p,time.monotonic()-1)
         n.classify.assert_not_called()
+
+    def test_fixed_cli_returns_fresh_session_only(self):
+        out=io.StringIO()
+        with patch.object(m, "session", return_value=props()) as discover, patch("sys.argv", ["visible-session.py"]), contextlib.redirect_stdout(out):
+            m.main()
+        discover.assert_called_once_with()
+        self.assertEqual(json.loads(out.getvalue()), props())
+
+    def test_fixed_cli_failure_has_no_success_payload(self):
+        out=io.StringIO()
+        with patch.object(m, "session", side_effect=RuntimeError("denied")), patch("sys.argv", ["visible-session.py"]), contextlib.redirect_stdout(out):
+            with self.assertRaises(RuntimeError):
+                m.main()
+        self.assertEqual(out.getvalue(), "")
+
+    def test_fixed_cli_rejects_arguments(self):
+        with patch.object(m, "session") as discover, patch("sys.argv", ["visible-session.py", "unexpected"]):
+            with self.assertRaises(SystemExit):
+                m.main()
+        discover.assert_not_called()
 
     def test_wrong_uid_no_bus(self):
         with patch.object(m.os,"getuid",return_value=993),patch.object(m,"Logind") as bus:
