@@ -501,3 +501,25 @@ source access and qualify actual CI before removing those copies.
 Do not expand credential scope, bypass security checks, or introduce a
 new service. See Infrastructure/scanner/README.md. No live scans or
 production mutation in this source pass.
+
+
+### M9: self-contained public security workflow
+
+The canonical range script lives in Infrastructure/scanner. The existing
+Console reusable workflow publishes its exact script bytes in a single
+anchored Bash block shared by the two scanner jobs. The former tracked
+Console range script is removed (historical source a58e145e). The two
+repositories had identical script bytes before this publication.
+
+Infrastructure is private and the existing public callers cannot
+depend on a private repository checkout. This published workflow
+therefore needs no additional access token, credential scope, new
+repository or caller-local scanner. The existing jobs, read-only
+permissions, checkout settings, scanner versions, range inputs and
+caller workflow references are unchanged. The Infrastructure regression
+requires exact bytes and checks the public workflow contract and
+command behavior in disposable caller repositories.
+
+This is an offline-qualified publication, not a live CI receipt.
+No scan gate or historical receipt is reinterpreted. Single/fleet
+allowed-check and npm consumers remain pending source migration.
