@@ -1,5 +1,7 @@
 # Console MCP branch consolidation checkpoint — 2026-10-14
 
+> Historical evidence: the workspace scanner discussed below is archived at Console 8e714462; use the canonical Infrastructure scanner after explicit scope selection. The old exit-code-only receipts are not requalified.
+
 Repo: `D:\PhpstormProjects\www\mcp\console-mcp`
 Master at audit: `7e3f0874920684f14ddf419881e259c899d1cb89`
 
