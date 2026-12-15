@@ -16,7 +16,8 @@ pinned to `454ac8900dc40a3adc1ee6f3b1b1d52e96ae7661`. It is not a statement abou
 See the [Windows smoke implementation](../tool/dev-console.d/54-smoke-probes.ps1),
 [Windows readiness producer](../tool/dev-console.d/40-watchdog-readiness.ps1),
 [Ubuntu diagnostics](../src/cli/ubuntu-dev-console-cli.ts), and
-[Ubuntu install doctor](../ops/ubuntu/script/doctor.sh).
+[canonical Ubuntu install doctor](https://github.com/smartresponsor/infrastructure/blob/master/diagnostic/doctor.sh).
+The doctor requires the absolute selected runtime root in CONSOLE_MCP_ROOT.
 
 ## Windows profile verdicts
 

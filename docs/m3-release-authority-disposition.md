@@ -460,3 +460,23 @@ remaining M7 checks and pair admission/runtime tests. The assembler
 still places the sealer at its historical path in administrative
 release fixtures, and the source parity audit records its retirement.
 Original Console source: 2c4117b6. No installed changes or native seal.
+
+
+### M9: canonical Ubuntu doctor and successor admission design
+
+The standalone Ubuntu doctor and its 16 CDP fixture cases now belong to
+Infrastructure/diagnostic. It requires an explicitly selected absolute
+CONSOLE_MCP_ROOT instead of inferring the old Console-relative root.
+The canonical fixture also rejects missing and relative runtime roots
+before host observation. Console retains its own systemd observation
+suite; Doctor source checks are separate Infrastructure qualification.
+The Windows runtime routing inventory assertion now checks the remaining
+tracked runtime-maintenance.sh and bin/cmcp.ps1 assets instead of the
+retired doctor path. No Windows native qualification is implied.
+Historical source: Console 712402d7.
+
+Infrastructure/documentation/deployment/PREMERGE-SUCCESSOR-CONTRACT.md
+records a proposed separate versioned admission design, not authority
+to implement or enable it. Preserve historical v3 source and receipt
+interpretation, the three signed premerge operators and all old pins.
+No privileged policy, production runtime or installed diagnostic change.

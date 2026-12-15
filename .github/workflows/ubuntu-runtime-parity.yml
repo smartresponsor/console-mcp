@@ -36,7 +36,7 @@ jobs:
         run: |
           bash -n ops/ubuntu/script/watchdog.sh
           bash -n ops/ubuntu/script/runtime-maintenance.sh
-          bash -n ops/ubuntu/script/doctor.sh
+          # Doctor syntax and CDP fixtures are qualified in Infrastructure.
           bash -n ops/ubuntu/script/run-browser.sh
 
   regression:
