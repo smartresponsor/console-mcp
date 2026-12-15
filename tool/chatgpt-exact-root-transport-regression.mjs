@@ -8,7 +8,8 @@ import {chromium} from "playwright";
 import {draftBrowserSessionInput,submitBrowserSession} from "../dist/tool/chatgpt-chat-open.js";
 const tmp=await mkdtemp(path.join(os.tmpdir(),"root-exact-fixture-")),profile=path.join(tmp,"edge");
 await mkdir(profile,{mode:0o700});
-const edge=spawn("/usr/bin/microsoft-edge",["--headless=new","--no-sandbox","--disable-background-networking","--disable-component-update","--no-first-run","--remote-debugging-address=127.0.0.1","--remote-debugging-port=0","--user-data-dir="+profile,"about:blank"],{stdio:"ignore"});
+const executable=process.env.CONSOLE_MCP_EDGE_EXECUTABLE??(process.platform==="win32"?path.join(process.env["ProgramFiles(x86)"]??"C:\\Program Files (x86)","Microsoft","Edge","Application","msedge.exe"):"/usr/bin/microsoft-edge");
+const edge=spawn(executable,["--headless=new","--no-sandbox","--disable-background-networking","--disable-component-update","--no-first-run","--remote-debugging-address=127.0.0.1","--remote-debugging-port=0","--user-data-dir="+profile,"about:blank"],{stdio:"ignore"});
 let browser;
 try{
  let port;
@@ -38,4 +39,9 @@ try{
  const wrong=await draftBrowserSessionInput({...bound,draftText:prompt,allowOverwrite:false,confirmDraft:true});
  assert.equal(wrong.mutation_attempted,false);
  console.log("EXACT_ROOT_SAME_TARGET_MATERIALIZATION_NO_REPLAY_PASS");
-}finally{await browser?.close().catch(()=>{});edge.kill("SIGTERM");await new Promise(r=>setTimeout(r,500));await rm(tmp,{recursive:true,force:true})}
+}finally{
+ if(browser){try{const session=await browser.newBrowserCDPSession();await session.send("Browser.close")}catch{};await browser.close().catch(()=>{});}
+ if(edge.exitCode===null)edge.kill("SIGTERM");
+ await new Promise(r=>setTimeout(r,500));
+ await rm(tmp,{recursive:true,force:true,maxRetries:10,retryDelay:250});
+}
