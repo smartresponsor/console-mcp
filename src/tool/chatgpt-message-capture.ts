@@ -321,6 +321,7 @@ export function buildExactBoundSubmitExpression(href:string,hash:string,length:n
        !visible(composer)||!composer.matches('#prompt-textarea,[data-testid="prompt-textarea"]')||state.messages.length>=100||
        (expected.root?state.messages.length!==0:(state.messages.length>0&&state.messages.at(-1).role!=='assistant')))return null;
     const form=composer.closest('form');if(!form||form.querySelector('[data-testid*="attachment" i],[data-testid*="file-chip" i],[aria-busy="true"]'))return null;
+    if(Array.from(form.querySelectorAll('input[type="file"]')).some(input=>input.files?.length>0))return null;
     if(Array.from(document.querySelectorAll('[role="dialog"],[aria-modal="true"]')).some(visible))return null;
     const candidates=Array.from(form.querySelectorAll('button[data-testid="send-button"],button[data-testid="composer-submit-button"],button[aria-label="Send prompt"],button[aria-label="Send message"],button[type="submit"]')).filter(visible);
     if(candidates.length!==1)return null;
