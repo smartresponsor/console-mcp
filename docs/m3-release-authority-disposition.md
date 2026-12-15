@@ -480,3 +480,24 @@ records a proposed separate versioned admission design, not authority
 to implement or enable it. Preserve historical v3 source and receipt
 interpretation, the three signed premerge operators and all old pins.
 No privileged policy, production runtime or installed diagnostic change.
+
+
+### M9: security scanner source disposition, first batch
+
+Infrastructure/scanner owns the canonical local scanner, fleet scanner
+and CI range planner. The canonical fleet now requires explicit absolute
+scope, nonempty coverage and exact structured child receipts; it refuses
+directory reparse traversal, missing history evidence and unproven
+Semgrep results. The existing canonical range regression replaces the
+duplicate Console fixture. Retire the unreferenced historical workspace
+scanner (exit-code-only evidence) without replaying any scan or changing
+its recorded results. Historical source at 8e714462.
+
+Keep Console's three transitional scanner copies and existing allowed-check,
+npm, workflow and local scanner test consumers. Browser MCP and Looping
+currently reference a reusable workflow that expects a range script
+absent from their tracked master trees. Review trusted pinned workflow
+source access and qualify actual CI before removing those copies.
+Do not expand credential scope, bypass security checks, or introduce a
+new service. See Infrastructure/scanner/README.md. No live scans or
+production mutation in this source pass.
