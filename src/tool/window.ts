@@ -6,6 +6,7 @@ import { z } from "zod";
 import type { ConsoleAuthConfig } from "../Security/Auth/ConsoleAuth.js";
 import { buildConsoleMutationToolRegistration, buildConsoleToolRegistration, textResult } from "./common.js";
 import { assertConsoleToolCatalogContains } from "./catalog.js";
+import { inspectVisibleTarget, type VisibleSessionResult } from "../service/visible-browser-session.js";
 
 const windowId = z.string().regex(/^0x[0-9a-fA-F]{1,16}$/);
 const targetId = z.string().regex(/^[A-Fa-f0-9]{32}$/);
@@ -57,8 +58,26 @@ async function arrangeWindows(apply:boolean,selected?:string[]):Promise<Record<s
     return {...reply,visibility_verified:false,user_interaction_ready:false};
   }catch{return {ok:false,status:"WINDOW_ARRANGEMENT_FAILED"};}
 }
-async function verifyDesktopTarget(id: string): Promise<Record<string, unknown>> {
+// Reuse the existing Windows native admission, never the default CDP-only
+// capability. No window activation, tab selection or keyboard/mouse input.
+export async function verifyWindowsDesktopTarget(id: string, inspect: typeof inspectVisibleTarget = inspectVisibleTarget): Promise<Record<string, unknown>> {
+  const denied = { ok:false, status:"DESKTOP_VERIFY_UNAVAILABLE", visibility_verified:false, user_interaction_ready:false, native_gui_ready:false };
+  if(!/^[A-Fa-f0-9]{32}$/.test(id))return denied;
+  try {
+    const proof: VisibleSessionResult = await inspect({port:9223,targetId:id,background:false,capability:"native-gui"});
+    const e=proof.evidence;
+    if(proof.ok!==true)return {...proof,ok:false,visibility_verified:false,user_interaction_ready:false,native_gui_ready:false};
+    if(proof.status!=="VISIBLE_TARGET_BOUND"||proof.capability!=="native-gui"||proof.native_gui_ready!==true||
+       proof.visibility_verified!==true||proof.user_interaction_ready!==true||proof.cdp_ready!==true||
+       e?.os!=="win32"||e.endpoint!=="http://127.0.0.1:9223"||e.targetId!==id||
+       !e.userId||!e.guiSessionId||!e.browserPid||!e.windowId||!e.browserInstance||!e.processStartedAt||!e.verifiedAt)
+      return {...denied,status:"DESKTOP_VERIFY_IDENTITY_MISMATCH"};
+    return proof;
+  }catch{return denied;}
+}
+export async function verifyDesktopTarget(id: string): Promise<Record<string, unknown>> {
   const denied = { ok: false, status: "DESKTOP_VERIFY_UNAVAILABLE", visibility_verified: false, user_interaction_ready: false };
+  if (process.platform === "win32") return verifyWindowsDesktopTarget(id);
   if (process.platform !== "linux") return { ...denied, status: "DESKTOP_VERIFY_UNSUPPORTED" };
   const body = { version: 1, operation: "verify", requestId: randomUUID(), targetId: id };
   const script = fileURLToPath(new URL("../../ops/ubuntu/script/desktop-agent-client.py", import.meta.url));
@@ -81,7 +100,7 @@ async function verifyDesktopTarget(id: string): Promise<Record<string, unknown>>
 export function registerWindowTools(server: McpServer, auth: ConsoleAuthConfig): void {
   assertConsoleToolCatalogContains(names);
   server.registerTool("read_.window.target.verify", {
-    description: "Read-only native Linux foreground admission for an exact browser target. No activation or input.",
+    description: "Read-only native foreground admission for an exact supervised browser target on Linux or Windows. No activation or input.",
     inputSchema: z.object({ targetId }).strict(), ...buildConsoleToolRegistration(auth),
   }, async ({ targetId }) => textResult(await verifyDesktopTarget(targetId)));
   server.registerTool("write.window.arrange.all",{
