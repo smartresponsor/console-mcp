@@ -65,7 +65,7 @@ import { resolveGuardedUploadArtifact } from './upload-artifact.js';
 import { assertSafeUploadActivator, chooseUploadField, selectGuardedUploadFile } from './upload-control.js';
 import { classifyHumanBoundary, humanBoundaryErrorCode, isSafeGoogleSsoTrigger, canInspectCaptchaServiceError } from './human-boundary.js';
 import { enumerateFrameTree, resolveFrameByPath } from './frame-path.js';
-import { settleSubmitPostcondition } from './submit-postcondition.js';
+import { observeBoundSubmitOutcome, settleSubmitPostcondition } from './submit-postcondition.js';
 import {
   approvalPayloadHash,
   assertFillAuthorization,
@@ -3117,13 +3117,25 @@ app.post('/submit-after-approval', guardedPost(async (req, res) => {
     await assertSubmitControl(target,selected);
     visibleRequest.getStore().actionAttempted=true;actionAttempted = true;
     await selected.handle.click();
-    await target.waitForLoadState('domcontentloaded', { timeout: 15000 }).catch(() => {});
-    await ensureNotChallenge(target);
+    // Explicit outcomes can be observed directly on the exact target. The
+    // guarded observer checks human boundaries on every poll.
+    if (!expected) {
+      await target.waitForLoadState('domcontentloaded', { timeout: 15000 }).catch(() => {});
+      await ensureNotChallenge(target);
+    }
     const postcondition = await settleSubmitPostcondition({
       before,
       requireIdentity: true,
       expectedOutcome: expected,
       readSnapshot: async () => {
+        if (expected) return observeBoundSubmitOutcome({
+          target, before, expected,
+          readIdentity: async () => ({
+            targetId: await getPageTargetId(target),
+            browserSessionId: sessionIdentity(target.context())
+          }),
+          assertNoBoundary: () => ensureNotChallenge(target)
+        });
         // Capture the URL, form and visible text together. A delayed SPA
         // redirect must not mix a pre-navigation artifact with post-navigation
         // confirmation text from a different document.
