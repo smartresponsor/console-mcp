@@ -1,6 +1,6 @@
 import { request } from "node:http";
 import path from "node:path";
-import { readdir } from "node:fs/promises";
+import { readdir, lstat, realpath } from "node:fs/promises";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { authorizeEngineTaskExecution, bindEngineChatSession, createEnginePaths, enqueueTask, findActiveEngineTaskByChatBinding, findActiveEngineTaskByComponentWorkspace, isEngineTaskPreSubmitReconfigurable, isPreparedEngineAdoptionPromotable, promotePreparedEngineAdoption, getEngineTaskStatus, hashEngineExecutionSpecification, recordEngineExecutionSpecification, resetEngineTaskForPreSubmitReconfiguration, runWorkerLoop, type EnginePaths } from "../engine/engine-core.js";
@@ -10,11 +10,11 @@ import { extractChatGptChatId, hashChatGptArtifactText } from "../Consumer/ChatG
 import { buildPrefixedChatTitle, normalizeChatGptLocation, recordChatGptComponentChatToken, resolveChatGptComponentLabel, resolveRegisteredChatGptLocation, shouldRecordChatGptComponentChatToken } from "../Consumer/ChatGpt/ComponentLabel/ChatGptComponentLabel.js";
 import { buildChatGptEntrypointPlan, stripExecutorControlSyntax } from "../Consumer/ChatGpt/Entrypoint/ChatGptEntrypointPreset.js";
 import { buildChatGptConversationExistenceProbeExpression, classifyChatGptConversationExistence } from "../service/chatgpt-conversation-existence.js";
-import { attemptChatGptSidebarUiRename, dismissChatGptStorageQuotaDialog as executorDismissChatGptStorageQuotaDialog, draftInput as executorDraftInput, enforceChatGptReasoning, ensureChatGptChatExperience, inspectChatGptExperience, inspectComposerPreflight as executorInspectComposerPreflight, inventoryChatGptTargets as executorInventoryChatGptTargets, sendPrompt as executorSendPrompt, submitDraft as executorSubmitDraft, waitForComposerReady as executorWaitForComposerReady } from "../service/browser-session-executor.js";
+import { attachExactPromptFile, verifyExactAttachmentSelection, attemptChatGptSidebarUiRename, dismissChatGptStorageQuotaDialog as executorDismissChatGptStorageQuotaDialog, draftInput as executorDraftInput, enforceChatGptReasoning, ensureChatGptChatExperience, inspectChatGptExperience, inspectComposerPreflight as executorInspectComposerPreflight, inventoryChatGptTargets as executorInventoryChatGptTargets, sendPrompt as executorSendPrompt, submitDraft as executorSubmitDraft, waitForComposerReady as executorWaitForComposerReady } from "../service/browser-session-executor.js";
 import type { ConsolePolicy } from "../Policy/ConsolePolicy.js";
 import { runSupervisedCommand } from "../Infrastructure/Process/SupervisedCommand.js";
 import { recordCmcpGoTrace } from "../Infrastructure/Diagnostics/RuntimeDiagnostics.js";
-import { assertAllowedRoot } from "../Policy/PathGuard.js";
+import { assertAllowedRoot, assertReadablePath } from "../Policy/PathGuard.js";
 import { buildConsoleMutationToolRegistration, buildConsoleToolRegistration, textResult } from "./common.js";
 import { submitExactBoundDraft } from "./chatgpt-message-capture.js";
 import {legacyOrchestrationHeld,legacyOrchestrationDenied} from "../engine/legacy-orchestration-admission.js";
@@ -152,6 +152,7 @@ const chatGptConnectorRefreshInputSchema = z.object({
 }).strict();
 
 const browserSessionInputDraftSchema = z.object({
+  attachment: z.object({filePath:z.string().min(1).max(2000),sha256:z.string().regex(/^[a-f0-9]{64}$/),sizeBytes:z.number().int().min(1).max(20*1024*1024)}).strict().optional(),
   expectedRoot: z.literal(true).optional(),
   expectedChatId: z.string().regex(/^[A-Za-z0-9-]{1,160}$/).optional(),
   ports: z.array(z.number().int().min(1024).max(65535)).max(20).default([9222, 9223]),
@@ -531,10 +532,10 @@ export function registerChatGptChatOpenTool(server: McpServer, policy: ConsolePo
   }, async (input) => textResult(await openChatGptChat(policy, input)));
 
   server.registerTool("write.browser.session.input.draft", {
-    description: "Write text into the current bound page input. Draft-only: this tool cannot submit anything.",
+    description: "Write exact text into the bound page input; optional admitted content-addressed prompt file selection with browser byte receipt. Draft-only, never submits or claims server upload.",
     inputSchema: browserSessionInputDraftSchema,
     ...buildConsoleMutationToolRegistration(authConfig),
-  }, async (input) => textResult(await draftBrowserSessionInput(input)));
+  }, async (input) => textResult(await draftBrowserSessionInput(input,policy)));
 
   server.registerTool("write.browser.session.submit", {
     description: "Submit the current bound page state after explicit user confirmation. This tool does not accept text.",
@@ -2671,9 +2672,26 @@ export async function openChatGptChat(policy: ConsolePolicy, input: z.infer<type
   return { ok: false, status: "NEED_DEVTOOLS_BROWSER", target_url: targetUrl, attempts, will_submit: false, policy: buildChatOpenPolicy() };
 }
 
-export async function draftBrowserSessionInput(input: z.infer<typeof browserSessionInputDraftSchema>): Promise<Record<string, unknown>> {
+export async function draftBrowserSessionInput(input: z.infer<typeof browserSessionInputDraftSchema>, policy?:ConsolePolicy): Promise<Record<string, unknown>> {
   if (!input.confirmDraft) {
     return { ok: false, status: "CONFIRM_INPUT_DRAFT_REQUIRED", policy: buildBrowserSessionInputDraftPolicy() };
+  }
+  let exactAttachment:Parameters<typeof verifyExactAttachmentSelection>[0]|undefined;
+  if(input.attachment){
+    const denied={ok:false,status:"EXACT_ATTACHMENT_ADMISSION_REQUIRED",submitted:false,mutation_attempted:false,automatic_retry_allowed:false};
+    if(!policy||input.allowOverwrite||input.ports.length!==1||(input.expectedRoot===true)===Boolean(input.expectedChatId))return denied;
+    const {filePath,sha256,sizeBytes}=input.attachment;
+    try{
+      if(!path.isAbsolute(filePath)||path.resolve(filePath)!==filePath||
+        assertReadablePath(filePath,policy.deniedPath,policy.allowedRoots)!==filePath||await realpath(filePath)!==filePath)return denied;
+      const st=await lstat(filePath),fileName=path.basename(filePath);
+      if(!st.isFile()||st.isSymbolicLink()||st.nlink!==1||st.size!==sizeBytes||
+        !new RegExp("^prompt-"+sha256+"[.](txt|md|markdown)$").test(fileName))return denied;
+      exactAttachment={ports:input.ports,targetId:input.expectedTargetId,expectedRoot:input.expectedRoot,expectedChatId:input.expectedChatId,
+        timeoutMs:input.timeoutMs,attachment:{fileName,sha256,sizeBytes}};
+    }catch{return denied;}
+    const receipt=await attachExactPromptFile({...exactAttachment,filePath});
+    if(receipt.ok!==true)return receipt;
   }
   const result = await executorDraftInput({
     ports: input.ports,
@@ -2685,6 +2703,11 @@ export async function draftBrowserSessionInput(input: z.infer<typeof browserSess
     expectedExistingHash: input.expectedExistingHash,
     timeoutMs: input.timeoutMs,
   });
+  if(exactAttachment){
+    const receipt=await verifyExactAttachmentSelection(exactAttachment);
+    if(result.ok!==true||receipt.ok!==true)return {ok:false,status:"EXACT_ATTACHMENT_DRAFT_OUTCOME_UNVERIFIED",submitted:false,mutation_attempted:true,automatic_retry_allowed:false};
+    return {...result,attachment_selection_receipt:receipt,server_upload_verified:false,automatic_retry_allowed:false};
+  }
   return { ...result, current_url: (result.selected as { url?: unknown } | undefined)?.url ?? null, policy: buildBrowserSessionInputDraftPolicy() };
 }
 

@@ -1124,7 +1124,68 @@ export async function sendPromptFileAttachment(input: BrowserSessionOptions & { 
   });
 }
 
-export async function attachPromptFile(input: BrowserSessionOptions & { filePath: string; fileSha256?: string; fileSizeBytes?: number }): Promise<Record<string, unknown>> {
+export type ExactAttachmentIdentity = { fileName:string; sha256:string; sizeBytes:number };
+type ExactAttachmentBinding = BrowserSessionOptions & { attachment:ExactAttachmentIdentity };
+export function buildExactAttachmentSelectionExpression(href:string,attachment:ExactAttachmentIdentity,empty=false):string {
+  return "(async()=>{const expected="+JSON.stringify({href,attachment,empty})+";"+String.raw`
+    const fail=status=>({ok:false,status});
+    const visible=n=>{if(!n)return false;for(let p=n;p;p=p.parentElement){const s=getComputedStyle(p);if(p.hidden||p.getAttribute('aria-hidden')==='true'||s.display==='none'||s.visibility==='hidden'||Number(s.opacity)===0)return false;}const r=n.getBoundingClientRect();return r.width>0&&r.height>0;};
+    const current=()=>{
+      if(location.href!==expected.href||document.visibilityState!=='visible'||!document.hasFocus())return null;
+      const composers=Array.from(document.querySelectorAll('#prompt-textarea,[data-testid="prompt-textarea"]')).filter(visible);
+      if(composers.length!==1)return null;
+      const composer=composers[0],form=composer.closest('form');if(!form)return null;
+      const inputs=Array.from(form.querySelectorAll('input[type="file"]'));
+      if(inputs.length!==1||!inputs[0].files)return null;
+      const selector='[data-testid*="attachment" i],[data-testid*="file-chip" i]';
+      const chips=Array.from(form.querySelectorAll(selector)).filter(n=>visible(n)&&!n.parentElement?.closest(selector));
+      return {composer,form,input:inputs[0],files:Array.from(inputs[0].files),names:chips.map(n=>String(n.textContent||n.getAttribute('aria-label')||'').trim())};
+    };
+    const before=current();if(!before)return fail('EXACT_ATTACHMENT_COMPOSER_UNVERIFIED');
+    if(expected.empty)return before.files.length===0&&before.names.length===0?{ok:true,status:'EXACT_ATTACHMENT_EMPTY'}:fail('EXACT_ATTACHMENT_FOREIGN_OR_EXISTING_STATE');
+    if(before.files.length!==1||before.names.length!==1||before.names[0]!==expected.attachment.fileName)return fail('EXACT_ATTACHMENT_CHIP_OR_FILE_MISMATCH');
+    const file=before.files[0];
+    if(file.name!==expected.attachment.fileName||file.size!==expected.attachment.sizeBytes)return fail('EXACT_ATTACHMENT_FILE_IDENTITY_MISMATCH');
+    const bytes=await file.arrayBuffer();
+    const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),v=>v.toString(16).padStart(2,'0')).join('');
+    const after=current();
+    if(!after||after.composer!==before.composer||after.form!==before.form||after.input!==before.input||
+       after.files.length!==1||after.files[0]!==file||JSON.stringify(after.names)!==JSON.stringify(before.names))
+      return fail('EXACT_ATTACHMENT_SELECTION_CHANGED');
+    if(hash!==expected.attachment.sha256||bytes.byteLength!==expected.attachment.sizeBytes)return fail('EXACT_ATTACHMENT_BYTES_MISMATCH');
+    return {ok:true,status:'EXACT_ATTACHMENT_SELECTION_VERIFIED',file_name:file.name,sha256:hash,size_bytes:bytes.byteLength,
+      browser_file_bytes_verified:true,composer_chip_verified:true,server_upload_verified:false,submitted:false};
+  })()`;
+}
+export async function verifyExactAttachmentSelection(input:ExactAttachmentBinding,empty=false):Promise<Record<string,unknown>> {
+  const denied={ok:false,status:"EXACT_ATTACHMENT_BINDING_UNVERIFIED",submitted:false,automatic_retry_allowed:false};
+  const root=input.expectedRoot===true,identity=input.attachment;
+  if(root===Boolean(input.expectedChatId)||!input.targetId||input.ports?.length!==1||
+    !/^[a-f0-9]{64}$/.test(identity.sha256)||!Number.isSafeInteger(identity.sizeBytes)||identity.sizeBytes<1||identity.sizeBytes>FILE_ATTACHMENT_MAX_BYTES||
+    !new RegExp("^prompt-"+identity.sha256+"[.](txt|md|markdown)$").test(identity.fileName))return denied;
+  const href=root?"https://chatgpt.com/":"https://chatgpt.com/c/"+input.expectedChatId;
+  const timeout=normalizeTimeout(input.timeoutMs);
+  const target=await findDevToolsTargetById(input.ports,input.targetId,timeout);
+  if(!target?.web_socket_debugger_url||target.url!==href||target.chat_id!==(root?null:input.expectedChatId))return denied;
+  const observed=asRecord(await safeEvaluateInTarget(target.web_socket_debugger_url,buildExactAttachmentSelectionExpression(href,identity,empty),timeout,"EXACT_ATTACHMENT_PROBE_FAILED"));
+  const after=await findDevToolsTargetById(input.ports,input.targetId,timeout);
+  if(!after||after.url!==href||after.web_socket_debugger_url!==target.web_socket_debugger_url||after.chat_id!==target.chat_id)return denied;
+  return {...observed,target_id:target.id,chat_id:target.chat_id,submitted:false,automatic_retry_allowed:false};
+}
+export async function attachExactPromptFile(input:ExactAttachmentBinding&{filePath:string}):Promise<Record<string,unknown>> {
+  const before=await verifyExactAttachmentSelection(input,true);
+  if(before.ok!==true)return {...before,mutation_attempted:false};
+  const pre=await inspectComposerPreflight(input);
+  if(pre.ok!==true||asRecord(pre.selected).id!==input.targetId||asRecord(pre.selected).chat_id!==(input.expectedRoot===true?null:input.expectedChatId)||
+    asRecord(pre.auth_state).authenticated!==true||asRecord(pre.composer).textLength!==0||
+    (input.expectedRoot===true&&pre.message_count!==0))return {ok:false,status:"EXACT_ATTACHMENT_PREFLIGHT_UNVERIFIED",mutation_attempted:false,submitted:false,automatic_retry_allowed:false};
+  const attached=await attachPromptFile({...input,fileSha256:input.attachment.sha256,fileSizeBytes:input.attachment.sizeBytes,requireComposerScopedFileInput:true,exactAttachmentSelection:true});
+  if(attached.ok!==true)return {ok:false,status:String(attached.status??"EXACT_ATTACHMENT_NOT_CONFIRMED"),mutation_attempted:true,submitted:false,automatic_retry_allowed:false};
+  const receipt=await verifyExactAttachmentSelection(input);
+  return {...receipt,mutation_attempted:true,automatic_retry_allowed:false};
+}
+
+export async function attachPromptFile(input: BrowserSessionOptions & { filePath: string; fileSha256?: string; fileSizeBytes?: number; exactAttachmentSelection?:boolean }): Promise<Record<string, unknown>> {
   const timeoutMs = normalizeTimeout(input.timeoutMs);
   const selected = await resolveTarget(input);
   const absolutePath = path.resolve(input.filePath);
@@ -1145,6 +1206,9 @@ export async function attachPromptFile(input: BrowserSessionOptions & { filePath
     return { ...selected, ok: false, status: "CHATGPT_ATTACHMENT_TARGET_NOT_READY", prompt_transport_state: state };
   }
   const target = selected.target;
+  const exactHref=input.exactAttachmentSelection===true?(input.expectedRoot===true?"https://chatgpt.com/":input.expectedChatId?"https://chatgpt.com/c/"+input.expectedChatId:null):undefined;
+  if(input.exactAttachmentSelection===true&&(!exactHref||input.ports?.length!==1||target.id!==input.targetId||target.url!==exactHref))
+    return {ok:false,status:"EXACT_ATTACHMENT_TARGET_MISMATCH",mutation_attempted:false,retryable:false};
   if (!target.web_socket_debugger_url) {
     const state = compactTransportState({ ...baseState, status: "FILE_ATTACHMENT_WEBSOCKET_MISSING", retryable: true, nextAction: "select a ChatGPT target with a DevTools websocket" });
     return { ok: false, status: "CHATGPT_ATTACHMENT_WEBSOCKET_MISSING", selected: compactChatGptTarget(target), prompt_transport_state: state };
@@ -1184,7 +1248,7 @@ export async function attachPromptFile(input: BrowserSessionOptions & { filePath
     const again=await readFile(absolutePath);
     if(again.length!==localBytes.length||createHash("sha256").update(again).digest("hex")!==localSha)throw Error("ATTACHMENT_DRIFT");
   }catch{return {ok:false,status:"FILE_ATTACHMENT_LOCAL_IDENTITY_CHANGED",retryable:false,mutation_attempted:false};}
-  const inputSession = await setFileInputFilesInDomSession(target.web_socket_debugger_url, browserPath, timeoutMs, input.requireComposerScopedFileInput === true);
+  const inputSession = await setFileInputFilesInDomSession(target.web_socket_debugger_url, browserPath, timeoutMs, input.requireComposerScopedFileInput === true,exactHref??undefined);
   const inputDiscovery = { probe, cleanup: cleanupRecord, ...asRecord(inputSession.input_discovery) };
   if (inputSession.status === "CHATGPT_ATTACHMENT_DOM_ENABLE_FAILED") {
     const state = compactTransportState({ ...baseState, status: "FILE_ATTACHMENT_INPUT_NOT_READY", retryable: true, nextAction: "retry after DOM domain is enabled" });
@@ -1914,7 +1978,7 @@ async function safeSendDevToolsCommand(webSocketUrl: string, method: string, par
   }
 }
 
-function setFileInputFilesInDomSession(webSocketUrl: string, filePath: string, timeoutMs: number, requireComposerScopedFileInput = false): Promise<Record<string, unknown>> {
+function setFileInputFilesInDomSession(webSocketUrl: string, filePath: string, timeoutMs: number, requireComposerScopedFileInput = false, expectedHref?:string): Promise<Record<string, unknown>> {
   return withDevToolsSession(webSocketUrl, timeoutMs, async (send) => {
     const commandTimeoutMs = Math.min(Math.max(timeoutMs, 3000), 15000);
     const domEnable = await send("DOM.enable", {}, Math.min(Math.max(timeoutMs, 1000), 5000), "CHATGPT_ATTACHMENT_DOM_ENABLE_FAILED");
@@ -1955,6 +2019,15 @@ function setFileInputFilesInDomSession(webSocketUrl: string, filePath: string, t
       nodeId = numberOrNull(asRecord(requestNode.result).nodeId);
 
       const inputDiscovery = inputDiscoveryBase();
+      if(expectedHref){
+        // Verify the exact RemoteObject immediately before file selection in
+        // the same DevTools session. Navigation invalidates the object handle.
+        const bound=await send("Runtime.callFunctionOn",{objectId,returnByValue:true,arguments:[{value:expectedHref}],
+          functionDeclaration:"function(href){if(location.href!==href||document.visibilityState!=='visible'||!document.hasFocus()||!this.isConnected||this.disabled||this.files?.length!==0)return false;const form=this.closest('form');const composer=form?.querySelector('#prompt-textarea,[data-testid=prompt-textarea]');return !!composer&&form.querySelectorAll('input[type=file]').length===1&&form.querySelectorAll('[data-testid*=attachment i],[data-testid*=file-chip i]').length===0&&String(composer.value??composer.innerText??composer.textContent??'')==='';}"},
+          commandTimeoutMs,"EXACT_ATTACHMENT_PRESELECT_UNVERIFIED");
+        if(bound.ok!==true||asRecord(asRecord(bound.result).result).value!==true)
+          return {ok:false,status:"EXACT_ATTACHMENT_PRESELECT_UNVERIFIED",input_discovery:inputDiscovery,node_id:nodeId,set_files:null};
+      }
       const setFiles = await send("DOM.setFileInputFiles", { objectId, files: [filePath] }, commandTimeoutMs, "CHATGPT_ATTACHMENT_SET_FILES_FAILED");
       const postSetProbe = setFiles.ok === true
         ? await send("Runtime.evaluate", { expression: buildAttachmentPostSetProbeExpression(), returnByValue: true, awaitPromise: false }, commandTimeoutMs, "CHATGPT_ATTACHMENT_POST_SET_PROBE_FAILED")
