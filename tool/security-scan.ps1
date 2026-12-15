@@ -1,5 +1,7 @@
 param(
-    [string] $Repository = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path,
+    [Parameter(Mandatory=$true)]
+    [ValidateNotNullOrEmpty()]
+    [string] $Repository,
     [switch] $NoHistory
 )
 $ErrorActionPreference = 'Stop'

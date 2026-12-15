@@ -653,25 +653,34 @@
       "command": "pwsh",
       "args": [
         "-NoProfile",
+        "-NonInteractive",
         "-ExecutionPolicy",
         "Bypass",
         "-File",
         "tool/security-scan.ps1"
       ],
       "cwdMode": "workspaceRoot",
-      "timeoutMs": 600000
+      "timeoutMs": 600000,
+      "runtimeAssetSha256": {
+        "tool/security-scan.ps1": "78c58a411c26a89b6721a2fc062c0d736f218e4f2e657dbbb970c3de0638b343"
+      }
     },
     "security_fleet_scan": {
       "command": "pwsh",
       "args": [
         "-NoProfile",
+        "-NonInteractive",
         "-ExecutionPolicy",
         "Bypass",
         "-File",
         "tool/security-scan-fleet.ps1"
       ],
       "cwdMode": "workspaceRoot",
-      "timeoutMs": 1800000
+      "timeoutMs": 1800000,
+      "runtimeAssetSha256": {
+        "tool/security-scan.ps1": "78c58a411c26a89b6721a2fc062c0d736f218e4f2e657dbbb970c3de0638b343",
+        "tool/security-scan-fleet.ps1": "bda3fab309942cb6199dba20fa78242acdd33d8e4ccfda72802b8ff3c348c0ae"
+      }
     },
     "composer_validate": {
       "command": "composer",

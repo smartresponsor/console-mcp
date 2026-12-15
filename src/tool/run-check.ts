@@ -1,6 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { existsSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { ConsoleAuthConfig } from "../Security/Auth/ConsoleAuth.js";
@@ -39,7 +40,7 @@ export function registerRunCheckTool(server: McpServer, policy: ConsolePolicy, b
       }).strict(),
       ...mutationRegistration,
     },
-    async ({ workspacePath, checkName, timeoutMs, approvalId }) => textResult(await startNamedCheck(policy, workspacePath, checkName, timeoutMs, approvalId))
+    async ({ workspacePath, checkName, timeoutMs, approvalId }) => textResult(await startNamedCheck(policy, baseDir, workspacePath, checkName, timeoutMs, approvalId))
   );
 
   server.registerTool(
@@ -81,7 +82,7 @@ export function registerRunCheckTool(server: McpServer, policy: ConsolePolicy, b
 
 export async function executeNamedCheck(policy: ConsolePolicy, baseDir: string, workspacePath: string, checkName: string): Promise<Record<string, unknown>> {
   const workspace = assertAllowedRoot(workspacePath, policy.allowedRoots);
-  const check = await resolveCheckDefinition(policy, workspace, checkName);
+  const check = await resolveCheckDefinition(policy, baseDir, workspace, checkName);
 
   if (!check) {
     throw new Error(`Unknown check name: ${checkName}`);
@@ -113,17 +114,22 @@ export async function executeNamedCheck(policy: ConsolePolicy, baseDir: string, 
   };
 }
 
-async function startNamedCheck(policy: ConsolePolicy, workspacePath: string, checkName: string, timeoutMs?: number, approvalId?: string): Promise<Record<string, unknown>> {
+async function startNamedCheck(policy: ConsolePolicy, baseDir: string, workspacePath: string, checkName: string, timeoutMs?: number, approvalId?: string): Promise<Record<string, unknown>> {
   const workspace = assertAllowedRoot(workspacePath, policy.allowedRoots);
   if(checkName==="messaging.phpunit.catalog"){
     if(!useIsolatedExecution(workspace)||workspace!=="/home/alex/smartresponse/messaging")throw new Error("ISOLATED_CATALOG_SCOPE_REQUIRED");
     return startIsolatedExecution(workspace,"gate-check",checkName,timeoutMs??120000,approvalId);
   }
-  const check = await resolveCheckDefinition(policy, workspace, checkName);
+  const check = await resolveCheckDefinition(policy, baseDir, workspace, checkName);
   if (!check) {
     throw new Error(`Unknown check name: ${checkName}`);
   }
-  if(useIsolatedExecution(workspace))return startIsolatedExecution(workspace,"gate-check",checkName,timeoutMs ?? check.timeoutMs ?? policy.allowedChecks.defaultTimeoutMs,approvalId);
+  if(useIsolatedExecution(workspace)){
+    // The separate isolated executor resolves its own policy by ID. It has
+    // not been qualified to consume the runtime-bound scanner assets.
+    if (isScannerCheck(checkName)) throw new Error("SCANNER_ISOLATED_SOURCE_BINDING_UNQUALIFIED");
+    return startIsolatedExecution(workspace,"gate-check",checkName,timeoutMs ?? check.timeoutMs ?? policy.allowedChecks.defaultTimeoutMs,approvalId);
+  }
   const scope = await resolveRepositoryScopeWithBinding(policy, { workspacePath: workspace });
   const operationInputs = {
     operation: "repo.gate.check",
@@ -131,6 +137,7 @@ async function startNamedCheck(policy: ConsolePolicy, workspacePath: string, che
     command: check.command,
     args: check.args,
     timeoutMs: timeoutMs ?? check.timeoutMs ?? policy.allowedChecks.defaultTimeoutMs,
+    ...(isScannerCheck(checkName) ? { runtimeAssetSha256: check.runtimeAssetSha256 } : {}),
   };
   const repositoryFingerprint = await buildRepositoryExecutionFingerprint(workspace, operationInputs);
 
@@ -145,18 +152,59 @@ async function startNamedCheck(policy: ConsolePolicy, workspacePath: string, che
       dedupe: {
         operationKey: JSON.stringify(operationInputs),
         repositoryFingerprint,
-        reuseSuccessful: true,
+        reuseSuccessful: !isScannerCheck(checkName),
         recentResultTtlMs: 10 * 60 * 1000,
       },
     })),
   };
 }
 
-async function resolveCheckDefinition(policy: ConsolePolicy, workspace: string, checkName: string): Promise<AllowedCheck | null> {
+function isScannerCheck(name: string): boolean {
+  return name === "security_static_scan" || name === "security_fleet_scan";
+}
+
+/** Fixed scanner IDs bind only their release-local assets, never target scripts.
+ * The runtime root/policy are selected by the existing deployment authority.
+ * Hash checks complement that custody; they are not a replacement for sealing.
+ */
+function bindScannerCheck(baseDir: string, workspace: string, name: string, check: AllowedCheck): AllowedCheck {
+  const single = "tool/security-scan.ps1";
+  const fleet = "tool/security-scan-fleet.ps1";
+  const entry = name === "security_static_scan" ? single : fleet;
+  const members = name === "security_static_scan" ? [single] : [single, fleet];
+  const prefix = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", entry];
+  const pins = check.runtimeAssetSha256;
+  if (check.command !== "pwsh" || check.cwdMode !== "workspaceRoot" ||
+      JSON.stringify(check.args) !== JSON.stringify(prefix) || !pins ||
+      Object.keys(pins).sort().join("\n") !== [...members].sort().join("\n")) {
+    throw new Error("SCANNER_RUNTIME_POLICY_INVALID");
+  }
+  if (!path.isAbsolute(baseDir) || !path.isAbsolute(workspace)) throw new Error("SCANNER_RUNTIME_ROOT_INVALID");
+  const root = realpathSync(baseDir);
+  const folder = path.join(root, "tool");
+  const folderStat = lstatSync(folder);
+  if (!folderStat.isDirectory() || folderStat.isSymbolicLink() || realpathSync(folder) !== folder)
+    throw new Error("SCANNER_RUNTIME_ASSET_UNSAFE");
+  for (const relative of members) {
+    const file = path.join(root, relative);
+    const stat = lstatSync(file);
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || realpathSync(file) !== file)
+      throw new Error("SCANNER_RUNTIME_ASSET_UNSAFE");
+    const expected = pins[relative];
+    if (!/^[a-f0-9]{64}$/.test(expected) || createHash("sha256").update(readFileSync(file)).digest("hex") !== expected)
+      throw new Error("SCANNER_RUNTIME_ASSET_DRIFT");
+  }
+  return { ...check, args: [...prefix.slice(0, -1), path.join(root, entry),
+    name === "security_static_scan" ? "-Repository" : "-Root", workspace] };
+}
+
+export async function resolveCheckDefinition(policy: ConsolePolicy, baseDir: string, workspace: string, checkName: string): Promise<AllowedCheck | null> {
   const direct = policy.allowedChecks.checks[checkName];
   if (direct) {
-    return direct;
+    return isScannerCheck(checkName) ? bindScannerCheck(baseDir, workspace, checkName, direct) : direct;
   }
+  // A missing scanner policy must not fall through to a target Composer script.
+  if (isScannerCheck(checkName)) throw new Error("SCANNER_RUNTIME_POLICY_INVALID");
 
   if (!isSafeComposerScriptName(checkName)) {
     return null;
