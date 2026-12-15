@@ -523,3 +523,35 @@ command behavior in disposable caller repositories.
 This is an offline-qualified publication, not a live CI receipt.
 No scan gate or historical receipt is reinterpreted. Single/fleet
 allowed-check and npm consumers remain pending source migration.
+
+
+### M9: scanner allowed-check runtime binding
+
+Both existing scanner check IDs retain their command and timeout limits.
+Resolve only the fixed runtime-local script names from the already
+selected Console runtime root, verify regular file identity and the
+policy's exact SHA-256 pins before dispatch, and pass the admitted target
+workspace explicitly as Repository or Root. Fleet also binds its child
+single-scanner bytes. Target-local scripts and missing-policy Composer
+fallback are denied. Successful cached scanner results are not reused;
+existing in-flight deduplication and managed deployment admission remain.
+The separate isolated executor resolves its own policy by check ID;
+scanner use through that unqualified route fails closed.
+
+Fleet scope is now the selected allowed workspace, not a parent inferred
+from a script's installation path. For npm fleet scans, supply an
+explicit absolute scope via `npm run security:scan:fleet -- -Root PATH`.
+The two temporary Console scanner copies match the exact canonical
+Infrastructure sources at 0ffe342ed483675d2b007906b0d6490e88abd58f.
+Their pins are part of the selected runtime policy, not caller input.
+This deliberately retains release-local copies until all administrative,
+premerge and Windows release producers and their verification contracts
+admit the same exact external scanner assets. Do not replace them with
+a mutable sibling path. No change to existing installed runtime or
+historical releases. Hash checks complement release custody; mutable
+development files do not establish a sealed execution witness.
+
+Run `npm run test:security-scanner-binding` for source and local fixture
+checks, and the canonical Infrastructure scanner tests for evidence
+semantics. No actual scan, isolated worker positive acceptance,
+Windows native execution, sealing or activation is implied.

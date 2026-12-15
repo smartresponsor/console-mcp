@@ -20,6 +20,7 @@ export type AllowedCheck = {
   args: string[];
   cwdMode: "workspaceRoot";
   timeoutMs: number;
+  runtimeAssetSha256?: Record<string, string>;
 };
 
 export type AllowedCheckPolicy = {
