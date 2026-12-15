@@ -1,5 +1,7 @@
 # Stage 07 — release publication readiness (2026-11-18)
 
+> Historical record. The Stage07 audit, plan-guard and signed-commit wrappers are archived in Console 2c4117b6. Do not replay those fixed-checkout commands. The sealer and source attestation regression now belong to Deployment/release.
+
 ## Exact provenance
 - Remote `smartresponsor/console-mcp` master at inspection: `df90d4706bf3c476ddcf9ef6ba09f6be039d8fec` (PR #298).
 - Stage 04 local signed commit: `9050b66cd41004ed806d44cf961fe8e297286d5e`.

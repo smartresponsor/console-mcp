@@ -436,3 +436,47 @@ Read-only plan compatibility is retained; new privileged sealing requires
 explicit canonical pins. Offline qualification is not authorization for
 native install, seal or activation. Other historical premerge producer
 paths still require independent review before removing operator copies.
+
+
+### M9: independent premerge producer and sealer source retirement
+
+The historical policy-v3 premerge producer requires the three signed
+Console operator members to match the installed operator pins, and
+rejects additional non-dist artifact members. Do not inject the
+administrative canonical payload/provenance into this evidence producer.
+Infrastructure/qualification/premerge-source-boundary-regression.py
+exercises these unchanged contracts. The premerge admission, provision
+and launcher copies and all historical pins remain pending successor
+admission review; no change to the live or historical contract.
+
+The administrative sealer itself is not required by this gate. Retire
+its temporary Console source copy and three fixed-checkout Stage07
+wrappers. The nine original source-attestation checks, master-only
+assertion and worker package fixture now live in
+Deployment/release/prepare-console-release-regression.py. Select the
+Console source explicitly via CONSOLE_MCP_SOURCE_ROOT for the actual
+worker package check. Console keeps the incumbent verification,
+remaining M7 checks and pair admission/runtime tests. The assembler
+still places the sealer at its historical path in administrative
+release fixtures, and the source parity audit records its retirement.
+Original Console source: 2c4117b6. No installed changes or native seal.
+
+
+### M9: canonical Ubuntu doctor and successor admission design
+
+The standalone Ubuntu doctor and its 16 CDP fixture cases now belong to
+Infrastructure/diagnostic. It requires an explicitly selected absolute
+CONSOLE_MCP_ROOT instead of inferring the old Console-relative root.
+The canonical fixture also rejects missing and relative runtime roots
+before host observation. Console retains its own systemd observation
+suite; Doctor source checks are separate Infrastructure qualification.
+The Windows runtime routing inventory assertion now checks the remaining
+tracked runtime-maintenance.sh and bin/cmcp.ps1 assets instead of the
+retired doctor path. No Windows native qualification is implied.
+Historical source: Console 712402d7.
+
+Infrastructure/documentation/deployment/PREMERGE-SUCCESSOR-CONTRACT.md
+records a proposed separate versioned admission design, not authority
+to implement or enable it. Preserve historical v3 source and receipt
+interpretation, the three signed premerge operators and all old pins.
+No privileged policy, production runtime or installed diagnostic change.
