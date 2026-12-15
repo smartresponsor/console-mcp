@@ -31,9 +31,12 @@ export function createChatGptPromptDraft(deps: PromptDraftDependencies) {
     if (!target.web_socket_debugger_url) return { ok: false, status: "NEED_DEVTOOLS_WEBSOCKET", selected: deps.compactChatGptTarget(target), submitted: false };
     const before = await deps.readInputSnapshot(target, input.timeoutMs);
     const beforeText = typeof before.text === "string" ? before.text : "";
-    const exactHref=input.expectedChatId ? "https://chatgpt.com/c/"+input.expectedChatId : null;
+    if(input.expectedRoot===true && input.expectedChatId!==undefined)
+      return {ok:false,status:"EXACT_DRAFT_BINDING_CONFLICT",submitted:false,mutation_attempted:false,automatic_retry_allowed:false};
+    const exactHref=input.expectedRoot===true ? "https://chatgpt.com/" : input.expectedChatId ? "https://chatgpt.com/c/"+input.expectedChatId : null;
+    const expectedChat=input.expectedRoot===true ? null : input.expectedChatId;
     const rawHash=(value:string)=>createHash("sha256").update(value,"utf8").digest("hex");
-    if(exactHref && (input.allowOverwrite===true || target.id!==input.targetId || target.chat_id!==input.expectedChatId || before.href!==exactHref || before.ok!==true || before.visibleCandidateCount!==1))
+    if(exactHref && (input.allowOverwrite===true || target.id!==input.targetId || target.chat_id!==expectedChat || before.href!==exactHref || before.ok!==true || before.visibleCandidateCount!==1))
       return {ok:false,status:"EXACT_DRAFT_BINDING_UNVERIFIED",submitted:false,mutation_attempted:false,automatic_retry_allowed:false};
     if(exactHref && beforeText.length>0) {
       if(beforeText!==input.prompt) return {ok:false,status:"EXACT_DRAFT_COMPOSER_NOT_EMPTY",submitted:false,mutation_attempted:false,automatic_retry_allowed:false};

@@ -152,6 +152,7 @@ const chatGptConnectorRefreshInputSchema = z.object({
 }).strict();
 
 const browserSessionInputDraftSchema = z.object({
+  expectedRoot: z.literal(true).optional(),
   expectedChatId: z.string().regex(/^[A-Za-z0-9-]{1,160}$/).optional(),
   ports: z.array(z.number().int().min(1024).max(65535)).max(20).default([9222, 9223]),
   expectedTargetId: z.string().min(1),
@@ -163,6 +164,7 @@ const browserSessionInputDraftSchema = z.object({
 }).strict();
 
 const browserSessionSubmitSchema = z.object({
+  expectedRoot: z.literal(true).optional(),
   expectedChatId: z.string().regex(/^[A-Za-z0-9-]{1,160}$/).optional(),
   ports: z.array(z.number().int().min(1024).max(65535)).max(20).default([9222, 9223]),
   expectedTargetId: z.string().min(1),
@@ -2678,6 +2680,7 @@ export async function draftBrowserSessionInput(input: z.infer<typeof browserSess
     targetId: input.expectedTargetId,
     prompt: input.draftText,
     expectedChatId: input.expectedChatId,
+    expectedRoot: input.expectedRoot,
     allowOverwrite: input.allowOverwrite,
     expectedExistingHash: input.expectedExistingHash,
     timeoutMs: input.timeoutMs,
@@ -2705,11 +2708,13 @@ export async function submitBrowserSession(input: z.infer<typeof browserSessionS
   if (!input.confirmSubmit) {
     return { ok: false, status: "CONFIRM_SUBMIT_REQUIRED", policy: buildBrowserSessionSubmitPolicy() };
   }
-  if(input.expectedChatId) {
+  if(input.expectedRoot===true && input.expectedChatId!==undefined)
+    return {ok:false,status:"EXACT_SUBMIT_BINDING_CONFLICT",submitted:false,mutation_attempted:false,automatic_retry_allowed:false};
+  if(input.expectedChatId || input.expectedRoot===true) {
     if(!input.expectedDraftHash || !/^[a-f0-9]{64}$/.test(input.expectedDraftHash) ||
        !input.expectedDraftLength || input.expectedDraftLength>12000)
       return {ok:false,status:"EXACT_SUBMIT_HASH_LENGTH_REQUIRED",submitted:false,mutation_attempted:false,automatic_retry_allowed:false};
-    return submitExactBoundDraft({ports:input.ports,targetId:input.expectedTargetId,chatId:input.expectedChatId,
+    return submitExactBoundDraft({ports:input.ports,targetId:input.expectedTargetId,chatId:input.expectedChatId,root:input.expectedRoot,
       hash:input.expectedDraftHash,length:input.expectedDraftLength,timeoutMs:input.timeoutMs});
   }
   const result = await executorSubmitDraft({
