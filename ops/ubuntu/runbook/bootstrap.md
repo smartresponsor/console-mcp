@@ -40,7 +40,7 @@ This contour replaces the Windows Scheduled Task and interactive-session relay w
    configured credentials, set the intended workspace root, and verify
    the service identity has only the required path access. Do not widen
    workspace roots or add blanket Git trust to make a check pass.
-7. Run the [doctor](../script/doctor.sh) for the intended installation before
+7. Run the [canonical Infrastructure doctor](https://github.com/smartresponsor/infrastructure/blob/master/diagnostic/doctor.sh) with CONSOLE_MCP_ROOT set to the absolute selected runtime root for the intended installation before
    any approved activation. Start only the units selected for that profile,
    then verify their state and the configured endpoint.
 
@@ -48,8 +48,9 @@ This contour replaces the Windows Scheduled Task and interactive-session relay w
 
 From a disposable Linux checkout with Node 22, npm, Bash and Python 3, run
 `npm ci --ignore-scripts` and `npm run test:ubuntu-diagnostics`. The suite
-builds once and runs the loopback binding and systemd
-state-observation fixtures. Separately run the canonical Infrastructure
+builds once and runs the systemd state-observation fixtures. Separately, from
+Infrastructure, run `bash -n diagnostic/doctor.sh` and
+`node diagnostic/ubuntu-doctor-cdp-regression.mjs` for the loopback binding fixtures. Separately run the canonical Infrastructure
 `qualification/ubuntu-worker-path-regression.mjs` with explicit
 `CONSOLE_MCP_SOURCE_ROOT` for installer-template qualification. It uses temporary files and mocked observations,
 not live systemd, browser, or tunnel calls. Record this as an offline result;
@@ -67,7 +68,8 @@ Every watchdog timer pass now updates the same durable runtime-capacity snapshot
     sudo systemctl start console-mcp-watchdog.service
     sudo journalctl -u console-mcp.service -n 200 --no-pager
     sudo journalctl -u console-mcp-watchdog.service -n 200 --no-pager
-    sudo ./ops/ubuntu/script/doctor.sh  # from the approved deployment checkout
+    # From the reviewed Infrastructure source, with the exact approved runtime root:
+    bash diagnostic/doctor.sh  # requires explicit CONSOLE_MCP_ROOT
 
 ## Browser Boundary
 
