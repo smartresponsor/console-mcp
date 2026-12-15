@@ -1,4 +1,4 @@
-import {legacyOrchestrationAdmission} from "./legacy-orchestration-admission.js";
+import {legacyOrchestrationAdmission,legacyOrchestrationHeld,legacyOrchestrationDenied} from "./legacy-orchestration-admission.js";
 import { assertDeploymentProducerSupported, deploymentAdmissionRequired } from "../Infrastructure/Process/DeploymentCommissioning.js";
 import { assertEngineOwnedDirectory, durableEngineWrite, durableEngineAppend, readEngineRevision, acquireDurableEngineLock, releaseDurableEngineLock, syncEngineDirectory } from "./EngineDurablePublication.js";
 import { maintenanceReplayHeld, maintenanceReplayDenied, maintenanceReplayNewTaskSuffix } from "./maintenance-replay-hold.js";
@@ -1342,6 +1342,7 @@ export function buildEngineWorkspaceAccessLines(workspacePath: string, workspace
 }
 
 export async function buildEnginePhasePrompt(paths: EnginePaths, taskId: string): Promise<Record<string, unknown>> {
+  if (legacyOrchestrationHeld()) return legacyOrchestrationDenied();
   await ensureReadRuntime(paths);
   const task = await readTask(paths, taskId);
   if (!task) return { ok: false, error: "task_not_found", task_id: taskId };
@@ -1930,6 +1931,7 @@ export async function tailEngineEvent(paths: EnginePaths, taskId?: string, limit
 }
 
 async function ensureWriteRuntime(paths: EnginePaths): Promise<void> {
+  if (legacyOrchestrationHeld()) throw new Error("LEGACY_ORCHESTRATION_RETIRED_OR_INVALID");
   await Promise.all([
     mkdir(paths.taskDir, { recursive: true }),
     mkdir(paths.lockDir, { recursive: true }),
@@ -2112,6 +2114,7 @@ async function saveTask(paths: EnginePaths, task: EngineTask, expectedRevision?:
 }
 
 async function writeTaskFile(paths: EnginePaths, task: EngineTask): Promise<void> {
+  if (legacyOrchestrationHeld()) throw new Error("LEGACY_ORCHESTRATION_RETIRED_OR_INVALID");
   const finalPath = path.join(paths.taskDir, task.task_id + ".json");
   if(process.platform==="linux"){
     await durableEngineWrite(finalPath,JSON.stringify(task,null,2)+"\n",true);return;
@@ -2122,6 +2125,7 @@ async function writeTaskFile(paths: EnginePaths, task: EngineTask): Promise<void
 }
 
 async function appendEvent(paths: EnginePaths, input: Omit<EngineEvent, "event_id" | "ts">): Promise<EngineEvent> {
+  if (legacyOrchestrationHeld()) throw new Error("LEGACY_ORCHESTRATION_RETIRED_OR_INVALID");
   const event: EngineEvent = { event_id: "event-" + stamp() + "-" + crypto.randomBytes(4).toString("hex"), ts: new Date().toISOString(), ...input };
   if(process.platform==="linux")await durableEngineAppend(paths.eventLog,JSON.stringify(event)+"\n");
   else await writeFile(paths.eventLog, JSON.stringify(event) + "\n", { encoding: "utf8", flag: "a" });
@@ -2129,6 +2133,7 @@ async function appendEvent(paths: EnginePaths, input: Omit<EngineEvent, "event_i
 }
 
 async function appendWorkerLog(paths: EnginePaths, data: Record<string, unknown>): Promise<void> {
+  if (legacyOrchestrationHeld()) throw new Error("LEGACY_ORCHESTRATION_RETIRED_OR_INVALID");
   await writeFile(paths.workerLog, JSON.stringify({ ts: new Date().toISOString(), ...data }) + "\n", { encoding: "utf8", flag: "a" });
 }
 
