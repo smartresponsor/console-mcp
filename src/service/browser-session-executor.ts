@@ -1837,7 +1837,7 @@ function classifyCandidateRejection(preflight: Record<string, unknown>, snapshot
   return "UNKNOWN";
 }
 
-function buildCandidateRejection(target: ChatGptTarget, preflight: Record<string, unknown>, snapshot: Record<string, unknown>, reason: string): Record<string, unknown> {
+export function buildCandidateRejection(target: ChatGptTarget, preflight: Record<string, unknown>, snapshot: Record<string, unknown>, reason: string): Record<string, unknown> {
   const composer = asRecord(preflight.composer);
   const overlay = asRecord(preflight.overlay);
   const sendControl = asRecord(preflight.sendControl ?? preflight.send_control);

@@ -3,6 +3,7 @@ import "./browser-upload-path-regression.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
+  buildCandidateRejection,
   classifyChatGptAuthState,
   buildAuthState,
   classifyComposerReadiness,
@@ -173,14 +174,15 @@ assert.deepEqual(
   { keep_target_id: "a", keep_reason: "stable_root_target" },
 );
 
-const rejected = spawnSync(process.execPath, ["dist/cli/chatgpt-browser-session-cli.js", "chatgpt-send-smoke", "--confirm-send"], { encoding: "utf8" });
-assert.equal(rejected.status, 0);
-const rejectedJson = JSON.parse(rejected.stdout);
-if (rejectedJson.status === "TARGET_SELECTION_REJECTED_COMPOSER_NOT_EMPTY" || rejectedJson.status === "CHATGPT_SEND_TARGET_NOT_READY") {
-  const rejections = rejectedJson.candidate_rejections ?? rejectedJson.target_selection?.candidate_rejections ?? [];
-  if (rejections.length > 0) {
-    const rejection = rejections[0];
-    for (const key of [
+// Exercise the actual rejection serializer without accessing a live browser.
+const fixtureTarget = { id: "fixture", url: "https://chatgpt.com/", title: "Fixture", port: 1, chat_id: null, web_socket_debugger_url: "ws://127.0.0.1:1/fixture" };
+for (const reason of ["COMPOSER_NOT_EMPTY", "COMPOSER_NOT_VISIBLE"]) {
+  const rejection = buildCandidateRejection(fixtureTarget, emptyRootPreflight, { text: "x".repeat(150), textLength: 150 }, reason);
+  assert.equal(rejection.rejection_reason, reason);
+  assert.equal(rejection.rejection_status, `TARGET_SELECTION_REJECTED_${reason}`);
+  assert.equal(rejection.target_id, "fixture");
+  assert.equal(rejection.composer_text_length, 150);
+  for (const key of [
       "target_id",
       "url",
       "title",
@@ -201,7 +203,7 @@ if (rejectedJson.status === "TARGET_SELECTION_REJECTED_COMPOSER_NOT_EMPTY" || re
       "readyState",
     ]) assert.ok(Object.hasOwn(rejection, key), `missing rejection key ${key}`);
     assert.ok(String(rejection.composer_text_sample_redacted_or_preview ?? "").length <= 120);
-  }
+  assert.equal(rejection.composer_text_sample_redacted_or_preview.length, 120);
 }
 
 function pick(value, keys) {
