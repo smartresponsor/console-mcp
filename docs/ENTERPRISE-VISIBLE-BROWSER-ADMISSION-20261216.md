@@ -16,3 +16,14 @@
 ## Qualification and rollout
  
 Build and inert regression tests cover positive/negative routing, bounded discovery, malformed sockets, unknown evidence, abort, binding continuity, native identity, and existing Windows behavior. The production runtime must not be activated from this change. Paired Gold runtime qualification must still verify end-to-end worker bind, fresh/post proof, timeout budget, concurrent lease denial, and byte-exact rollback. No automatic retries of uncertain outcomes.
+
+## Gold qualification evidence (2026-12-16)
+
+- Console candidate source `7a69aa9fff41f8c1224b93e19939613af3bc703b`, Browser candidate `5bf31b644a809ce72f822b3a20fe4601760f9c30`. Both signed and remote push SHA verified. Engineering-only isolated checkouts.
+- PASS: TypeScript build, exact foreground discovery and target routing, binding continuity, MCP browser admission (two clients, contention, 11 typed denials), real cross-process flock and crash recovery, desktop client, browser status deadline.
+- PASS: paired actual fixture HTTP dispatch (17 public tools), explicitly rejecting the internal attach diagnostic route and unapproved fill before worker dispatch. No public routes or approval rules were widened.
+- PASS: 101 Python tests across canonical native session/passive protocol, pair admission, activation admission, runtime, cutover and retained rollback baseline. These are fixtures, not an installed production rollback.
+- PASS: 32 Browser Worker tests against the compiled Console candidate, including real kernel-lock contention.
+- BLOCKED: isolated real Edge launch with Chromium sandbox enabled, Bootstrap rejects process/network namespace transition (EPERM / zygote exit 82). Do not disable Chromium sandbox, change Bootstrap restrictions, or use production browser as a fixture. Owner-side isolated rollout/acceptance remains separately required.
+- Browser master advanced two commits (package.json, diagnostics projection and test only); no file overlap with the worker change. Local guarded fetch rejected GIT_NAMESPACE_PROTECTION_REQUIRED. Exact new master integration and requalification remain required.
+- Production Console PID 3818995 and visible-worker PID 3819039 unchanged. No service restart, activation, or Release Broker. The 8793 live timeout is not yet proven eliminated.
