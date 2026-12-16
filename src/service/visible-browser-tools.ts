@@ -16,7 +16,7 @@ import { browserWorkflowReservations, type WorkflowFence, type WorkflowResource 
 import { createChatPromptScreenshotBudget, type ScreenshotBudget } from "../engine/chat-prompt-screenshot-target.js";
 import { observeWithinScreenshotBudget } from "../engine/chat-prompt-screenshot-budget.js";
 import { isIsolatedPageScreenshot, hasIsolatedScreenshotProof, isIsolatedDomRead, hasIsolatedCdpProof } from "./isolated-page-screenshot-policy.js";
-import { inspectVisibleTarget, readLocalCdpJson, selectVisibleTarget, sameVisibleRuntime, sameCdpRuntime, type VisibleSessionEvidence, type VisibleSessionResult } from "./visible-browser-session.js";
+import { defaultWebBrowserOpenPorts, inspectVisibleTarget, readLocalCdpJson, selectVisibleTarget, sameVisibleRuntime, sameCdpRuntime, type VisibleSessionEvidence, type VisibleSessionResult } from "./visible-browser-session.js";
 
 const backgroundWebTools = new Set(["read_.web.page.capture", "read_.web.page.capture.dom", "read_.web.page.capture.form", "read_.web.form.inspect", "read_.web.form.extract", "read_.web.page.wait", "read_.web.chatgpt.snapshot"]);
 const cdpWebTools = new Set([...backgroundWebTools,
@@ -334,7 +334,7 @@ export function enforceVisibleBrowserTools(server: McpServer, probes: {
           const correlationId = getMcpRequestContext()?.correlationId ?? randomUUID();
           const runtimeCdpPort = Number(process.env.BROWSER_MCP_REMOTE_DEBUGGING_PORT || 9223);
           const visibleCdpPort = process.platform === "win32" ? runtimeCdpPort : 9224;
-          const ports = name === "write.browser.tab.close" ? [visibleCdpPort] : name.includes(".web.") && name !== "write.web.browser.open" ? [input.browserSession === "visible" || (!input.browserSession && (name === "read_.web.form.inspect" || name === "read_.web.page.capture" || name === "write.web.form.proposal.preview")) ? visibleCdpPort : runtimeCdpPort] : Array.isArray(input.ports) ? input.ports.filter((p): p is number => typeof p === "number") : [9222, 9223];
+          const ports = name === "write.browser.tab.close" ? [visibleCdpPort] : name.includes(".web.") && name !== "write.web.browser.open" ? [input.browserSession === "visible" || (!input.browserSession && (name === "read_.web.form.inspect" || name === "read_.web.page.capture" || name === "write.web.form.proposal.preview")) ? visibleCdpPort : runtimeCdpPort] : Array.isArray(input.ports) ? input.ports.filter((p): p is number => typeof p === "number") : name === "write.web.browser.open" ? defaultWebBrowserOpenPorts() : [9222, 9223];
           const targetId = typeof input.targetId === "string" ? input.targetId : typeof input.expectedTargetId === "string" ? input.expectedTargetId : undefined;
           // Reviewed web bridge operations use CDP admission. Unclassified tools
           // retain desktop admission; caller input cannot select capability.
@@ -360,7 +360,7 @@ export function enforceVisibleBrowserTools(server: McpServer, probes: {
           const discoverCapture = !input.browserSession &&
             ((name === "read_.web.page.capture" && !targetId) ||
              (name === "read_.web.page.capture.dom" && Boolean(targetId)));
-          const candidates = input.browserSession === "visible" ? [visibleCdpPort] : exactBind || discoverCapture ? [...new Set([runtimeCdpPort, visibleCdpPort])] : ports;
+          const candidates = input.browserSession === "visible" ? [visibleCdpPort] : name === "write.web.browser.open" && Array.isArray(input.ports) ? ports : exactBind || discoverCapture ? [...new Set([runtimeCdpPort, visibleCdpPort])] : ports;
           const scope = getMcpRequestContext()?.browserBindingScope;
           const bindings = scope ? authenticatedBindings : localBindings;
           const key = (port: number) => `${scope ?? "local"}:${port}`;
@@ -545,8 +545,8 @@ export function enforceVisibleBrowserTools(server: McpServer, probes: {
               constrained.browserSession = port === 9224 ? "visible" : "isolated";
               constrained.targetId = before.evidence.targetId;
             }
-            if ("ports" in input) constrained.ports = [port];
-            if ("targetId" in input) constrained.targetId = before.evidence.targetId;
+            if ("ports" in input || name === "write.web.browser.open") constrained.ports = [port];
+            if ("targetId" in input || name === "write.web.browser.open") constrained.targetId = before.evidence.targetId;
             // The delegated worker must independently acquire and verify its own lease.
             // Retain local admission; never dispatch under a competing kernel lock.
             const delegatedPreflight = processLease?.ok && workerOwnsLease(name,before.evidence.endpoint);
