@@ -1,5 +1,5 @@
 import { resolveWebFailureReason } from "../Consumer/Web/WebFailureReason.js";
-import { inspectVisibleTarget, selectVisibleTarget, visibleCdpCommand } from "../service/visible-browser-session.js";
+import { defaultWebBrowserOpenPorts, inspectVisibleTarget, selectVisibleTarget, visibleCdpCommand } from "../service/visible-browser-session.js";
 import { inspectWindowsPassiveStatus } from "../service/windows-passive-status.js";
 import { inspectDesktopSessionAgent, inspectDesktopPassiveTarget } from "../service/desktop-session-client.js";
 import { resolveMcpSiblingRepository } from "../service/mcp-sibling-repository.js";
@@ -31,9 +31,6 @@ type NormalizedTarget = {
   has_web_socket_debugger_url: boolean;
 };
 
-// Read-only discovery includes the opt-in desktop CDP endpoint. Mutation defaults
-// remain confined to the legacy managed endpoints until runtime selection is explicit.
-const defaultWebBrowserPorts = [9222, 9223] as const;
 const discoveryWebBrowserPorts = [9222, 9223, 9224] as const;
 
 const webBrowserStatusSchema = z.object({
@@ -55,7 +52,7 @@ const webExecutionCorrelationSchema = z.object({
 }).strict();
 
 const webBrowserOpenSchema = z.object({
-  ports: z.array(z.number().int().min(1024).max(65535)).max(20).default([...defaultWebBrowserPorts]),
+  ports: z.array(z.number().int().min(1024).max(65535)).min(1).max(20).optional(),
   url: z.string().min(1).max(2000),
   timeoutMs: z.number().int().min(250).max(10000).default(3000),
   confirmOpen: z.boolean().default(false),
@@ -445,7 +442,7 @@ async function openWebBrowserPage(input: z.infer<typeof webBrowserOpenSchema>): 
   }
 
   const targetUrl = normalizeNavigableUrl(input.url);
-  const ports = normalizePorts(input.ports);
+  const ports = normalizePorts(input.ports ?? defaultWebBrowserOpenPorts());
   const timeoutMs = normalizeTimeout(input.timeoutMs);
   const attempts: Array<Record<string, unknown>> = [];
 
