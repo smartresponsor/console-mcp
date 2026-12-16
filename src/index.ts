@@ -20,6 +20,7 @@ import { installRuntimeProcessEventLogging, recordRuntimeProcessEventSync } from
 import { CanonicalToolRegistry, createConsumerFilteredServer, type ConsumerName, type ConsumerToolProjection } from "./engine/canonical-tool-registry.js";
 import { buildChatGptFacadeProjections, excludeLoopingFromMainChatGpt } from "./engine/mcp-facades.js";
 import { buildExclusiveNetworkProjections } from "./engine/network-facade-ownership.js";
+import { loadNetworkConsumerRuntime } from "./engine/network-consumer-runtime.js";
 import type { ConsoleRuntimeInfo } from "./tool/health.js";
 import { registerDescribeTool } from "./tool/describe.js";
 import { registerHealthTool } from "./tool/health.js";
@@ -658,6 +659,16 @@ function createProfileServer(profile: RuntimeProfile) {
   return server;
 }
 
+// Internal Network consumer is opt-in, loopback only and counted by the same
+// ingress fence as canonical profiles. It is never an OpenAI tunnel.
+const networkConsumerRuntime = loadNetworkConsumerRuntime(process.env,
+  networkFacadeEnabled && (isolatedReleaseProbe || (managedRuntimeToken === "systemd" && explicitAuthMode !== "bearer")),
+  [...profiles.flatMap(profile => profile.authConfig.mode === "bearer" ? profile.authConfig.bearerTokens : []),
+    process.env.CONSOLE_MCP_BEARER_TOKEN?.trim(), process.env.CONSOLE_MCP_BEARER_TOKEN_PREVIOUS?.trim()].filter((value): value is string => Boolean(value)),
+  policy.transcriptDir, runtimeToolIngress);
+if (networkConsumerRuntime && profiles.some(profile => !profile.socketPath && profile.port === networkConsumerRuntime.port)) {
+  throw new Error("Network consumer port conflicts with canonical profile.");
+}
 const servers = profiles.map(createProfileServer);
 
 for (const [index, server] of servers.entries()) {
@@ -685,6 +696,16 @@ for (const [index, server] of servers.entries()) {
       endpoint: policy.endpoint,
     });
     console.log(`console-mcp ${profile.name} listening on http://${profile.host}:${profile.port}${policy.endpoint}`);
+  });
+}
+
+if (networkConsumerRuntime) {
+  const { server, port } = networkConsumerRuntime;
+  servers.push(server);
+  server.on("error", () => closeServersAndExit(1, "network_consumer_server_error"));
+  server.listen(port, "127.0.0.1", () => {
+    recordRuntimeProcessEventSync("network_consumer_listening", { host: "127.0.0.1", port, toolCount: networkConsumerRuntime.projection.toolCount });
+    console.log("console-mcp internal Network consumer listening on protected loopback");
   });
 }
 

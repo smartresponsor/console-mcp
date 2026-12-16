@@ -12,7 +12,7 @@ const passiveNames=new Set(["host.interfaces","host.routes","host.neighbors","se
 
 /** Candidate only. Owner supplies a dedicated credential and a private listener;
  * no environment fallback, public routing, or tunnel credentials are accepted here. */
-export function composeNetworkConsumer(token:string,otherBearerTokens:readonly string[],transcriptDir:string){
+export function composeNetworkConsumer(token:string,otherBearerTokens:readonly string[],transcriptDir:string,wrap:(server:McpServer)=>McpServer = server=>server){
   if(typeof token!=="string"||token.length<32||token.length>16384||/\s/.test(token)||otherBearerTokens.includes(token))throw Error("Independent Network credential required");
   const auth:BearerAuthConfig={mode:"bearer",bearerTokens:[token]};
   const register=(server:McpServer)=>registerNetworkHostTools(server,auth);
@@ -25,7 +25,7 @@ export function composeNetworkConsumer(token:string,otherBearerTokens:readonly s
     if(!decision.authorized)return reject(res,401);
     if(req.method!=="POST")return reject(res,405);
     const server=new McpServer({name:"console-network-consumer",version:"1"});
-    register(createConsumerFilteredServer(server,projection));
+    register(createConsumerFilteredServer(wrap(server),projection));
     const transport=new StreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true});
     let closed=false;
     const close=async()=>{if(closed)return;closed=true;await server.close();};
