@@ -24,6 +24,10 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run build
+      - name: Canonical Network consumer admission and Unix projection regression
+        run: |
+          node --test tool/network-consumer-admission-regression.mjs tool/network-consumer-runtime-regression.mjs
+          node tool/network-tunnel-unix-regression.mjs
       - name: Runtime parity regression
         run: node tool/ubuntu-runtime-parity-regression.mjs
       - name: Browser and Linux attachment regressions
