@@ -94,3 +94,20 @@ for (const [source, admitted] of [["/proc/net/route", "/run/network-route"], ["/
 }
 await assert.rejects(readAdmittedLinuxSnapshot("/etc/passwd", async () => assert.fail("unexpected read")), /SOURCE_DENIED/);
 console.log("NETWORK_PROC_ADMISSION_REGRESSION_PASS");
+
+if (process.platform === "linux") {
+  for (const [inspect, header, rows] of [
+    [inspectHostRoutes, "Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT", "routes"],
+    [inspectHostNeighbors, "IP address HW type Flags HW address Mask Device", "neighbors"],
+  ]) {
+    for (const invalid of ["", "\n", "wrong header\n"]) {
+      const result = await inspect(async () => invalid);
+      assert.equal(result.ok, false);
+      assert.equal(result.snapshotFailure, "io_error");
+    }
+    const empty = await inspect(async () => header + "\n");
+    assert.equal(empty.ok, true);
+    assert.deepEqual(empty[rows], []);
+  }
+}
+console.log("NETWORK_SNAPSHOT_HEADER_REGRESSION_PASS");
