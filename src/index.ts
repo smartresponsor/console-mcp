@@ -321,6 +321,13 @@ const repoFacadeNames = repoFacadeEnabled
       canonicalRegistry.forConsumer("chatgpt").toolNames) : repoOwnedNames)
   : new Set<string>();
 const repoFacadeProjection = canonicalRegistry.forConsumerIncluding("chatgpt", repoFacadeNames);
+// External Git publication is exclusive even when the owner listener is disabled.
+// Keep the protected legacy socket projection for internal transport compatibility.
+const legacyRepoSocketProjection = chatGptFacadeProjections.get(`${policy.endpoint.replace(/\/$/, "")}/repo`);
+consumerProjections.chatgpt = excludeGitFacadeOwnerTools(canonicalRegistry, consumerProjections.chatgpt);
+for (const [route, projection] of chatGptFacadeProjections) {
+  chatGptFacadeProjections.set(route, excludeGitFacadeOwnerTools(canonicalRegistry, projection));
+}
 if (repoOwnerRouting) {
   for (const consumer of ["chatgpt", "codex", "runner"] as const) {
     consumerProjections[consumer] = excludeGitFacadeOwnerTools(canonicalRegistry, consumerProjections[consumer]);
@@ -524,7 +531,7 @@ function createProfileServer(profile: RuntimeProfile) {
     if (repoOwnerRouting && repoFacadeEnabled && !repoFacadeRequest) {
       res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" }); res.end("Not found."); return;
     }
-    const facadeProjection = chatGptFacadeRequest ? chatGptFacadeProjections.get(url.pathname) : undefined;
+    const facadeProjection = chatGptFacadeRequest ? (trustedRepoSocket && !repoOwnerRouting ? legacyRepoSocketProjection : chatGptFacadeProjections.get(url.pathname)) : undefined;
     if (url.pathname !== policy.endpoint && !facadeProjection && !transportFacadeRequest && !releaseFacadeRequest && !repoFacadeRequest) {
       res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
       res.end("Not found.");
