@@ -28,7 +28,14 @@ function validIpv4(ip: string): boolean {
   return IPV4.test(ip) && ip.split(".").every((part) => Number(part) >= 0 && Number(part) <= 255);
 }
 
+function assertSnapshotHeader(input: string, expected: string): void {
+  if (input.split(/\r?\n/, 1)[0].trim().replace(/\s+/g, " ") !== expected) {
+    throw new Error("KERNEL_SNAPSHOT_HEADER_INVALID");
+  }
+}
+
 export function parseLinuxRoutes(input: string): { routes: Route[]; truncated: boolean; discarded: number } {
+  assertSnapshotHeader(input, "Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT");
   const lines = input.split(/\r?\n/).slice(1).filter((line) => line.trim() !== "");
   const routes: Route[] = [];
   let discarded = 0;
@@ -53,6 +60,7 @@ export function parseLinuxRoutes(input: string): { routes: Route[]; truncated: b
 }
 
 export function parseLinuxArp(input: string): { neighbors: Neighbor[]; truncated: boolean; discarded: number } {
+  assertSnapshotHeader(input, "IP address HW type Flags HW address Mask Device");
   const lines = input.split(/\r?\n/).slice(1).filter((line) => line.trim() !== "");
   const neighbors: Neighbor[] = [];
   let discarded = 0;
