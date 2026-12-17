@@ -9,7 +9,7 @@ import { assertAllowedRoot } from "../Policy/PathGuard.js";
 import { assertNotWorkspaceUmbrellaRoot } from "../Application/CodeMemory/CodeMemoryScope.js";
 import { runSupervisedCommand } from "../Infrastructure/Process/SupervisedCommand.js";
 import { admitNewOwnerRepository, assertPrivateGitDirectory, isOwnerManagedGitPath } from "../Infrastructure/Process/GitOwnershipContract.js";
-import { assertOwnerRepositoryMutationRoot } from "../Infrastructure/Process/RepositoryMutationContract.js";
+import { assertOwnerRepositoryMutationRoot, assertWorktreeRegistrationParent } from "../Infrastructure/Process/RepositoryMutationContract.js";
 import { buildConsoleMutationToolRegistration, buildConsoleToolRegistration, textResult } from "./common.js";
 
 const branchSchema = z.string().min(1).max(200).regex(/^[A-Za-z0-9][A-Za-z0-9._/-]*$/)
@@ -87,6 +87,8 @@ export async function createGitWorktree(policy: ConsolePolicy, input: { workspac
   const plan = { source: repoRoot, destination, branchName: input.branchName, startPoint: input.startPoint, commit, policy: { sourceWorktreeMutated: false, sourceBranchSwitched: false, reset: false, clean: false, force: false } };
   if (!input.confirmCreate) return { ok: false, status: "CONFIRM_GIT_WORKTREE_CREATE_REQUIRED", ...plan, requires: { ...input, confirmCreate: true } };
   if (isOwnerManagedGitPath(repoRoot)) {
+    const common = await resolvePrivateWorktreeCommon(policy, repoRoot);
+    assertWorktreeRegistrationParent(common);
     admitNewOwnerRepository(path.dirname(destination), true);
     admitNewOwnerRepository(destination, true);
   } else await mkdir(path.dirname(destination), { recursive: true });
@@ -96,6 +98,13 @@ export async function createGitWorktree(policy: ConsolePolicy, input: { workspac
   try { destinationOwnership=inspectCreatedWorktreeOwnership(destination); }
   catch { return {ok:false,status:"GIT_WORKTREE_POSTCONDITION_FAILED",...plan,destinationOwnership:null}; }
   if (!destinationOwnership.ok) return {ok:false,status:"GIT_WORKTREE_OWNER_UID_MISMATCH",...plan,destinationOwnership};
+  if (isOwnerManagedGitPath(repoRoot)) {
+    try { assertOwnerRepositoryMutationRoot(destination); }
+    catch (error) {
+      return {ok:false,status:"GIT_WORKTREE_POSTCONDITION_FAILED",...plan,destinationOwnership,
+        reason:error instanceof Error ? error.message : String(error)};
+    }
+  }
   const [head, branch, status, marker] = await Promise.all([
     runSupervisedCommand(destination, "git", ["rev-parse", "HEAD"], 15000, 1024 * 1024),
     runSupervisedCommand(destination, "git", ["branch", "--show-current"], 15000, 1024 * 1024),
@@ -116,6 +125,10 @@ export async function createGitWorktree(policy: ConsolePolicy, input: { workspac
 }
 async function canonicalWorktreePlacementRoot(policy: ConsolePolicy, repoRoot: string): Promise<string> {
   if (!isOwnerManagedGitPath(repoRoot)) return path.dirname(repoRoot);
+  return path.dirname(path.dirname(await resolvePrivateWorktreeCommon(policy, repoRoot)));
+}
+
+async function resolvePrivateWorktreeCommon(policy: ConsolePolicy, repoRoot: string): Promise<string> {
   admitNewOwnerRepository(repoRoot, false);
   const common = await runSupervisedCommand(repoRoot, "git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], 15000, 1024 * 1024);
   if (!common.ok) throw new Error("GIT_COMMON_DIR_UNAVAILABLE");
@@ -128,7 +141,7 @@ async function canonicalWorktreePlacementRoot(policy: ConsolePolicy, repoRoot: s
   admitNewOwnerRepository(path.dirname(raw), false);
   const sharing = await runSupervisedCommand(repoRoot, "git", ["config", "--local", "--get", "core.sharedRepository"], 15000, 1024 * 1024);
   if (!sharing.ok || sharing.stdout.trim() !== "0") throw new Error("GIT_SHARED_METADATA_POLICY_REQUIRED");
-  return path.dirname(path.dirname(raw));
+  return raw;
 }
 
 async function listGitWorktrees(policy: ConsolePolicy, workspacePath: string): Promise<Record<string, unknown>> {

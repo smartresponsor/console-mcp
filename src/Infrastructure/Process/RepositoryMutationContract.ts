@@ -35,6 +35,21 @@ function ownedEntry(p: string, dev: number): Stats {
   return s;
 }
 
+/** Refuse ACL inheritance before Git can create registration metadata. */
+export function assertWorktreeRegistrationParent(common: string): void {
+  assertPrivateGitDirectory(common);
+  const dev = lstatSync(common).dev;
+  if (!ownedEntry(common, dev).isDirectory()) throw new Error("GIT_MUTATION_COMMON_INVALID");
+  const parent = path.join(common, "worktrees");
+  try { lstatSync(parent); }
+  catch (error) {
+    if (!missing(error)) throw error;
+    // Git may create its first registry under the already admitted common dir.
+    return;
+  }
+  if (!ownedEntry(parent, dev).isDirectory()) throw new Error("GIT_MUTATION_COMMON_INVALID");
+}
+
 /** Resolve the marker without executing repository config or following symlinks. */
 export function assertOwnerRepositoryMutationRoot(cwd: string): boolean {
   if (!requireRepositoryOwnerActor(cwd)) return false;
