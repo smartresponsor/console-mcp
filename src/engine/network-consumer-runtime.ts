@@ -1,3 +1,4 @@
+import {lstatSync,realpathSync,type Stats} from "node:fs";
 import fs from "node:fs";
 import path from "node:path";
 import {createServer} from "node:http";
@@ -17,7 +18,7 @@ export function loadNetworkConsumerRuntime(env:NodeJS.ProcessEnv,allowed:boolean
  let token:string;
  try{
   const st=fs.fstatSync(fd);
-  if(!st.isFile()||st.uid!==process.getuid?.()||![0o400,0o600].includes(st.mode&0o777)||st.nlink!==1||st.size<32||st.size>16385)throw Error("Network consumer credential file not owner-private");
+  if(!st.isFile()||!((st.uid===process.getuid?.()&&[0o400,0o600].includes(st.mode&0o777))||systemdCredential(file,st,"console-mcp.service",env))||st.nlink!==1||st.size<32||st.size>16385)throw Error("Network consumer credential file not owner-private");
   token=fs.readFileSync(fd,"utf8").trim();
  }finally{fs.closeSync(fd);}
  const candidate=composeNetworkConsumer(token,otherBearerTokens,transcriptDir,ingress.wrap);
@@ -33,4 +34,13 @@ export function loadNetworkConsumerRuntime(env:NodeJS.ProcessEnv,allowed:boolean
 function blocked(res:ServerResponse){
  res.writeHead(503,{"content-type":"application/json","connection":"close","cache-control":"no-store"});
  res.end(JSON.stringify({ok:false,status:"RUNTIME_INGRESS_QUIESCED",mutation_attempted:false,automatic_retry_allowed:false}));
+}
+
+function systemdCredential(file:string,st:Stats,unit:string,env:NodeJS.ProcessEnv):boolean{
+ const directory="/run/credentials/"+unit;
+ if(env.CREDENTIALS_DIRECTORY!==directory||file!==directory+"/network-consumer"||st.uid!==0||st.gid!==0||(st.mode&0o777)!==0o440)return false;
+ try{
+  const parent=lstatSync(directory);
+  return parent.isDirectory()&&parent.uid===0&&(parent.mode&0o022)===0&&realpathSync(directory)===directory;
+ }catch{return false;}
 }
