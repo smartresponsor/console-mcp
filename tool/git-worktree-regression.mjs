@@ -89,3 +89,46 @@ test("created worktree ownership is verified against the executing identity", as
   await rm(fixture, {recursive:true, force:true});
  }
 });
+
+test("Gold rejects inherited registration ACL before creating refs or worktree", {
+ skip: process.env.CONSOLE_GOLD_OWNER_WORKTREE_TEST !== "1"
+}, async () => {
+ const { chmod, lstat } = await import("node:fs/promises");
+ const { SMARTRESPONSE_ROOT } = await import("../dist/Infrastructure/Process/GitOwnershipContract.js");
+ const { assertOwnerRepositoryMutationRoot } = await import("../dist/Infrastructure/Process/RepositoryMutationContract.js");
+ const fixture = await mkdtemp(path.join(SMARTRESPONSE_ROOT, "mcp", ".worktrees", "owner-acl-regression-"));
+ const source = path.join(fixture, "source");
+ const registry = path.join(source, ".git", "worktrees");
+ const destination = path.join(fixture, ".worktrees", "acl-test");
+ const git = (...args) => execFileSync("git", args, {cwd:source,encoding:"utf8",stdio:["ignore","pipe","pipe"]}).trim();
+ const acl = (...args) => execFileSync("/usr/bin/setfacl",args);
+ const policy = {workspaceRoot:SMARTRESPONSE_ROOT, allowedRoots:[SMARTRESPONSE_ROOT]};
+ const input = {workspacePath:source, worktreePath:".worktrees/acl-test",
+   branchName:"fixture/acl-test", startPoint:"HEAD", confirmCreate:true};
+ try {
+  acl("-b","-k","--",fixture);
+  await chmod(fixture,0o2750);
+  await mkdir(source,{mode:0o2750});
+  git("init","-b","master");
+  git("config","core.sharedRepository","0");
+  git("config","user.name","Fixture");
+  git("config","user.email","fixture@example.test");
+  await chmod(path.join(source,".git"),0o2700);
+  await writeFile(path.join(source,"seed.txt"),"seed\n");
+  git("add","seed.txt");
+  git("update-ref","HEAD",git("commit-tree",git("write-tree"),"-m","seed"));
+  const before=git("show-ref");
+  const registered=git("worktree","list","--porcelain");
+  await mkdir(registry,{mode:0o2700});
+  acl("-m","d:u::rwx,d:g::rwx,d:o::---","--",registry);
+  await assert.rejects(createGitWorktree(policy,input),/GIT_MUTATION_DEFAULT_ACL_UNSAFE/);
+  assert.equal(git("show-ref"),before);
+  assert.equal(git("worktree","list","--porcelain"),registered);
+  await assert.rejects(lstat(destination),{code:"ENOENT"});
+  acl("-k","--",registry);
+  const result=await createGitWorktree(policy,input);
+  assert.equal(result.status,"GIT_WORKTREE_CREATED",JSON.stringify(result));
+  assert.equal(assertOwnerRepositoryMutationRoot(destination),true);
+  assert.equal(git("branch","--show-current"),"master");
+ } finally { await rm(fixture,{recursive:true,force:true}); }
+});
