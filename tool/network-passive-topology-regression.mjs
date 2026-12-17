@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {
-  parseLinuxRoutes, parseLinuxArp, inspectHostRoutes, inspectHostNeighbors,
+  parseLinuxRoutes, parseLinuxArp, inspectHostRoutes, inspectHostNeighbors, readAdmittedLinuxSnapshot,
 } from "../dist/tool/network-passive-topology.js";
 
 const routes = parseLinuxRoutes([
@@ -78,3 +78,19 @@ console.log("NETWORK_PASSIVE_TOPOLOGY_PASS", JSON.stringify({
   platform: process.platform, routes: liveRoutes.routes.length,
   arpNeighbors: liveArp.neighbors.length, sources: [liveRoutes.source, liveArp.source],
 }));
+
+for (const [source, admitted] of [["/proc/net/route", "/run/network-route"], ["/proc/net/arp", "/run/network-arp"]]) {
+  const calls = [];
+  assert.equal(await readAdmittedLinuxSnapshot(source, async path => {
+    calls.push(path);
+    if (path === source) throw Object.assign(new Error(), {code: "ENOENT"});
+    return "snapshot";
+  }), "snapshot");
+  assert.deepEqual(calls, [source, admitted]);
+  await assert.rejects(readAdmittedLinuxSnapshot(source, async path => {
+    assert.equal(path, source);
+    throw Object.assign(new Error(), {code: "EACCES"});
+  }), {code: "EACCES"});
+}
+await assert.rejects(readAdmittedLinuxSnapshot("/etc/passwd", async () => assert.fail("unexpected read")), /SOURCE_DENIED/);
+console.log("NETWORK_PROC_ADMISSION_REGRESSION_PASS");

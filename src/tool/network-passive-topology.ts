@@ -82,6 +82,18 @@ function classifySnapshotFailure(error: unknown): SnapshotFailure {
   return "io_error";
 }
 
+// Only the two owner-provisioned kernel sources may use the sandbox admission.
+// The public source labels and injected regression readers remain unchanged.
+export async function readAdmittedLinuxSnapshot(file: string, read = boundedRead): Promise<string> {
+  const admitted = file === "/proc/net/route" ? "/run/network-route" :
+    file === "/proc/net/arp" ? "/run/network-arp" : null;
+  if (admitted === null) throw new Error("KERNEL_SNAPSHOT_SOURCE_DENIED");
+  try { return await read(file); } catch (error) {
+    if (classifySnapshotFailure(error) !== "source_unavailable") throw error;
+    return await read(admitted);
+  }
+}
+
 async function boundedRead(file: string): Promise<string> {
   // Kernel pseudo-files report size 0: read at most MAX_BYTES+1 bytes
   // rather than loading arbitrary kernel table sizes into process memory.
@@ -103,7 +115,7 @@ async function boundedRead(file: string): Promise<string> {
   }
 }
 
-export async function inspectHostRoutes(readLinuxSnapshot = boundedRead): Promise<{
+export async function inspectHostRoutes(readLinuxSnapshot = readAdmittedLinuxSnapshot): Promise<{
   ok: boolean; platform: string; source: string; reason?: string; snapshotFailure?: SnapshotFailure; truncated: boolean;
   discarded: number; routes: Route[];
 }> {
@@ -120,7 +132,7 @@ export async function inspectHostRoutes(readLinuxSnapshot = boundedRead): Promis
   }
 }
 
-export async function inspectHostNeighbors(readLinuxSnapshot = boundedRead): Promise<{
+export async function inspectHostNeighbors(readLinuxSnapshot = readAdmittedLinuxSnapshot): Promise<{
   ok: boolean; platform: string; source: string; reason?: string; snapshotFailure?: SnapshotFailure; truncated: boolean;
   discarded: number; neighbors: Neighbor[];
 }> {
