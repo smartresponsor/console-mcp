@@ -45,4 +45,16 @@ const mutation = {
   ],
 };
 assert.throws(() => buildExclusiveNetworkProjections(mutation, true), /mutating write tools/);
+// Do not accept a projection adapter whose reported count matches while
+// the actual name set silently drops an admitted capability.
+const incompleteFacade = {
+  descriptors: registry.descriptors,
+  forConsumerExcluding: registry.forConsumerExcluding.bind(registry),
+  forSecondToken: () => ({
+    ...network,
+    toolNames: new Set([...network.toolNames].filter(name => name !== "read_.network.host.routes")),
+  }),
+};
+assert.throws(() => buildExclusiveNetworkProjections(incompleteFacade, true), /differs from canonical ownership/);
+assert.equal(buildExclusiveNetworkProjections(incompleteFacade, false).facade, undefined);
 console.log("NETWORK_FACADE_PROJECTION_PASS");
