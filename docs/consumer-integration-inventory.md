@@ -16,6 +16,26 @@ Both workers have the same lockfile blob
 different implementation blobs. Matching dependencies do not prove which
 worker serves requests.
 
+## Source refresh: 2026-12-19 UTC
+
+GitHub `master` refs observed from Ubuntu Gold. These are independent
+checkout references, not a qualified deployment pair. The December 9
+snapshot above is retained for comparison.
+
+| Repository | Commit | SHA-256 of `playwright-worker/src/worker.js` |
+| --- | --- | --- |
+| Console MCP | [`9383a71b6d4bde28df96a2a9c3ce719b4ed31578`](https://github.com/smartresponsor/console-mcp/commit/9383a71b6d4bde28df96a2a9c3ce719b4ed31578) | `36903f05888aeae119a5a1a8ae062664589c7ff0b5cbe2cdb6e4570ac4755f47` |
+| Browsing | [`9fb43c001b7c8863b9cebaba227f056db241be89`](https://github.com/smartresponsor/browsing/commit/9fb43c001b7c8863b9cebaba227f056db241be89) | `26892ce5ce63951718e8e5a17e2e258445256118e4ba651b65f077835c60b77b` |
+| Looping | [`0e59f3196b970df29ca873beff9807dca0d9e892`](https://github.com/smartresponsor/looping/commit/0e59f3196b970df29ca873beff9807dca0d9e892) | Not a worker pin |
+
+The worker source hashes differ; both worker lockfiles still match
+(SHA-256 `645befc558c4b661e82c037cab42ea8ceb8605ee10e5e9427ef55585590e72b3`,
+Playwright `1.64.1`). These are Git-object bytes, not installed-file
+measurements. Looping's source pin does not qualify the separate Loop MCP
+service or Loop Facade. No independent LinkedIn source pin or served
+release identity was established. Ubuntu Gold and Windows Silver live
+handoff and recovery remain unverified by this snapshot.
+
 ## Repeatable local control
 
 From an isolated, locked Console checkout, build and run:
