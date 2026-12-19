@@ -43,10 +43,13 @@ excludes authenticated tool invocation and remote tunnel verification.
 The [verify/heal workflow](../tool/dev-console.d/40-watchdog-verification.ps1)
 uses the operational verdict for its separate alert channel, not as repair
 authorization or as its legacy retry result. The [alert implementation](../tool/dev-console.d/55-process-support.ps1)
-records the last attempt for the profile/verdict, including failed delivery.
-Consecutive attempts with the same key are suppressed for 30 minutes; a
-different verdict can alert sooner, and a healthy verdict clears this state.
-A contention or persistence failure does not authorize a notification retry loop.
+records notification attempts by profile and verdict, including failed delivery.
+An attempt for the same key is suppressed for 30 minutes, even if a different
+verdict was reported in between. A new key can alert immediately if the
+bounded history has room; live cooldowns are never evicted to make room.
+A `HEALTHY` or `REMOTE_ONLY` observation clears operational alert history,
+not the legacy alert state. Contention defers delivery; a persistence failure
+does not authorize a notification retry loop.
 
 ## Isolated verification
 
