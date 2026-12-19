@@ -4,8 +4,12 @@ import { readFileSync } from 'node:fs';
 
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const objectSchema = value => object(value) && value.type === 'object';
-const stable = value => Array.isArray(value) ? value.map(stable)
-  : object(value) ? Object.fromEntries(Object.keys(value).sort().map(key => [key, stable(value[key])])) : value;
+const stable = value => {
+  if (typeof value === 'number' && !Number.isFinite(value)) throw new Error('non-finite schema number');
+  if (Array.isArray(value)) return value.map(stable);
+  if (object(value)) return Object.fromEntries(Object.keys(value).sort().map(key => [key, stable(value[key])]));
+  return value;
+};
 const sha = value => createHash('sha256').update(JSON.stringify(stable(value))).digest('hex');
 
 function index(capture, side) {
@@ -87,6 +91,19 @@ function selfTest() {
   for (const outputSchema of [{}, { type: 'string' }, null]) {
     assert.throws(() => compare(base, single({ ...tool('shared'), outputSchema })), /invalid tool schema/);
   }
+  // The JSON parser can overflow a legal number token. Serializing that
+  // value would silently turn it into null and could report false parity.
+  const overflow = JSON.parse('1e400');
+  const overflowInput = single(tool('shared', { type: 'object', examples: [{ limit: overflow }] }));
+  const overflowOutput = single({ ...tool('shared'), outputSchema: {
+    type: 'object', properties: { limit: { default: overflow } },
+  } });
+  for (const capture of [overflowInput, overflowOutput]) {
+    assert.throws(() => compare(capture, capture), /non-finite schema number/);
+  }
+  const finite = single(tool('shared', { type: 'object', examples: [{ limit: 1e100 }] }));
+  const nullable = single(tool('shared', { type: 'object', examples: [{ limit: null }] }));
+  assert.deepEqual(compare(finite, nullable).changedSchemas, [{ name: 'shared', input: true, output: false }]);
   const withNestedArray = single({
     ...tool('shared', { type: 'object', properties: { items: { type: 'array' } } }),
     outputSchema: { type: 'object', properties: { items: { type: 'array' } } },
