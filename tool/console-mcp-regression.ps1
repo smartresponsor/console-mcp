@@ -350,7 +350,7 @@ try {
     if ($summary.errors.describe) { throw "describe tool failed: $($summary.errors.describe)" }
     if ($summary.errors.workspace_status) { throw "workspace status tool failed: $($summary.errors.workspace_status)" }
     if ($summary.errors.read_file) { throw "read file tool failed: $($summary.errors.read_file)" }
-    if ($summary.errors.run_check) { throw "console.run_check failed: $($summary.errors.run_check)" }
+    if ($summary.errors.run_check) { throw "read_.repo.gate.check.run failed: $($summary.errors.run_check)" }
     if ($summary.errors.rc_diagnose) { throw "console.rc failed: $($summary.errors.rc_diagnose)" }
     if ($summary.errors.replace_dry_run) { throw "replace text dry-run failed: $($summary.errors.replace_dry_run)" }
     if ($summary.errors.replace_apply) { throw "replace text apply failed: $($summary.errors.replace_apply)" }
@@ -372,7 +372,7 @@ try {
     }
 
     if ($summary.run_check.check_name -ne 'phpstan') {
-        throw "console.run_check did not accept phpstan."
+        throw "read_.repo.gate.check.run did not accept phpstan."
     }
 
     $rcBlockers = @()
