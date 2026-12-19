@@ -33,7 +33,7 @@ This repository is the implementation of the local `console-mcp` connector. Trea
 ## Windows execution checks
 
 - This project runs primarily on Windows and PowerShell.
-- Allowed command execution must go through `console.run_check` and `policy/allowed-check.json`; do not add unrestricted shell execution.
+- For synchronous named checks, use `read_.repo.gate.check.run` with an allowed `checkName` and explicit `workspacePath`. The named-check policy is in `policy/allowed-check.json`; do not add unrestricted shell execution.
 - When adding checks for npm scripts, remember that Windows resolves npm to `npm.cmd`; executor behavior must handle `.cmd` / `.bat` safely.
 - After changing TypeScript runtime source, rebuild locally and restart the running connector before expecting the live MCP server to use the new code.
 - Interpret the previous line as a live-behavior boundary only, not as a default post-patch restart rule.
