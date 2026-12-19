@@ -26,8 +26,8 @@ export function buildExclusiveNetworkProjections(
     throw new Error("Network tools leaked into main ChatGPT projection");
   }
   const facade = facadeEnabled ? registry.forSecondToken("chatgpt", "network") : undefined;
-  if (facade && (facade.toolCount !== names.size ||
-      [...facade.toolNames].some((name) => !names.has(name)))) {
+  if (facade && (facade.toolCount !== names.size || facade.toolNames.size !== names.size ||
+      [...names].some((name) => !facade.toolNames.has(name)))) {
     throw new Error("Network facade projection differs from canonical ownership");
   }
   return { main, facade };
