@@ -12,7 +12,13 @@ const selected=await foregroundDiscoveryCandidates(pages,9224,signal,async (url,
 });
 assert.deepEqual(selected,[pages[23].id]);assert.equal(calls,34);assert.ok(maxInFlight<=8);
 assert.deepEqual(await foregroundDiscoveryCandidates(pages,9224,signal,async()=>({result:{value:false}})),[]);
-await assert.rejects(foregroundDiscoveryCandidates(pages,9224,signal,async()=>({result:{value:'visible'}})),/Unknown/);
+assert.deepEqual(await foregroundDiscoveryCandidates(pages,9224,signal,async()=>({result:{value:'visible'}})),pages.map(p=>p.id));
+const mixed=await foregroundDiscoveryCandidates(pages,9224,signal,async url=>{
+ if(url.endsWith(pages[0].id))throw Error('CDP verification timeout');
+ if(url.endsWith(pages[13].id))return {exceptionDetails:{}};
+ return {result:{value:url.endsWith(pages[23].id)}};
+});
+assert.deepEqual(mixed,[pages[23].id,pages[0].id,pages[13].id]);
 await assert.rejects(foregroundDiscoveryCandidates([pages[0],pages[0]],9224,signal,async()=>({})),/inventory/);
 await assert.rejects(foregroundDiscoveryCandidates([{...pages[0],webSocketDebuggerUrl:'ws://example.invalid:9224/devtools/page/'+pages[0].id}],9224,signal,async()=>({})),/socket/);
 await assert.rejects(foregroundDiscoveryCandidates(Array.from({length:129},(_,i)=>target(i+1)),9224,signal,async()=>({})),/inventory/);

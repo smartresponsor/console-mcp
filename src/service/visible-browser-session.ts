@@ -419,8 +419,9 @@ export async function inspectVisibleTarget(options: { port: number; targetId?: s
   return verdict;
 }
 // Read-only candidate narrowing. CDP visibility is never authorization: each
-// selected candidate still requires the complete native verifier. Unknown or
-// malformed evidence aborts discovery rather than silently discarding a target.
+// selected candidate still requires the complete native verifier. A page with
+// unknown visibility stays a candidate for native verification; malformed socket
+// identity still aborts the inventory.
 export async function foregroundDiscoveryCandidates(targets: unknown[], port: number, signal: AbortSignal,
     probe: typeof visibleCdpCommand = visibleCdpCommand): Promise<string[]> {
   const pages = targets.filter((target: any) => target?.type === "page") as {id: string; webSocketDebuggerUrl: string}[];
@@ -433,17 +434,20 @@ export async function foregroundDiscoveryCandidates(targets: unknown[], port: nu
       throw Error("Invalid page socket");
     return socket.href;
   });
-  const visible: string[] = [];
-  for (let offset = 0; offset < pages.length; offset += 8) {
+  const visible: string[] = [], unknown: string[] = [];
+  for (let offset = 0; offset < sockets.length; offset += 8) {
     signal.throwIfAborted();
-    const batch = await Promise.all(sockets.slice(offset, offset + 8).map(socket => probe(socket, "Runtime.evaluate",
+    const batch = await Promise.allSettled(sockets.slice(offset, offset + 8).map(async socket => probe(socket, "Runtime.evaluate",
       { expression: "document.visibilityState === 'visible'", returnByValue: true }, false, signal)));
-    batch.forEach((reply, i) => {
-      if (reply?.exceptionDetails || typeof reply?.result?.value !== "boolean") throw Error("Unknown page visibility");
-      if (reply.result.value) visible.push(pages[offset + i].id);
+    signal.throwIfAborted();
+    batch.forEach((entry, i) => {
+      const id = pages[offset + i].id;
+      const reply = entry.status === "fulfilled" ? entry.value : null;
+      if (!reply || reply.exceptionDetails || typeof reply.result?.value !== "boolean") unknown.push(id);
+      else if (reply.result.value) visible.push(id);
     });
   }
-  return visible;
+  return [...visible, ...unknown];
 }
 export async function selectVisibleTarget(ports: number[], targetId?: string, correlationId?: string, background = false, capability?: BrowserCapability): Promise<VisibleSessionResult> {
   const probes: VisibleSessionResult[] = [];
