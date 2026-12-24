@@ -21,6 +21,8 @@ export type VisibleSessionEvidence = {
   targetId: string | null; verifiedAt: string | null; verificationStage?: string; x11Diagnostic?: { stage: string; candidateCount?: number; matchedCount?: number; activeWindowFound?: boolean; activeWindowPresent?: boolean; browserPidWindowCount?: number; activeWindowIsBrowser?: boolean };
 };
 export type BrowserCapability = "cdp" | "native-gui";
+// Linux native interaction belongs to the desktop endpoint, never Xvfb.
+export const defaultWebBrowserOpenPorts = () => platform() === "linux" ? [9224] : [9222, 9223];
 export type VisibleSessionResult = {
   capability?: BrowserCapability; cdp_ready?: boolean; native_gui_ready?: boolean;
   ok: boolean; status: string; reason: string; states: string[]; evidence: VisibleSessionEvidence;
@@ -91,8 +93,8 @@ export function assertVisibleSession(session: VisibleSessionResult): void {
   if (session.ok) return;
   throw Object.assign(new Error(session.reason), { status: session.status, visibleSession: session });
 }
-async function command(bin: string, args: string[], env = process.env): Promise<string> {
-  return (await exec(bin, args, { timeout: 2500, maxBuffer: 1024 * 1024, env })).stdout.trim();
+async function command(bin: string, args: string[], env = process.env, timeout = 2500): Promise<string> {
+  return (await exec(bin, args, { timeout, maxBuffer: 1024 * 1024, env })).stdout.trim();
 }
 const properties = (text: string): Record<string, string> => Object.fromEntries(text.split("\n").map(line => { const i = line.indexOf("="); return [line.slice(0, i), line.slice(i + 1)]; }));
 async function json(endpoint: string, route: string, signal?: AbortSignal): Promise<any> {
@@ -130,11 +132,22 @@ async function linuxEvidence(port: number, e: VisibleSessionEvidence, f: Visible
   // CDP transport admission is independent of logind and desktop availability.
   // Native GUI admission retains the full logind/session checks below.
   if (!cdpOnly) {
-    const sessions = (await command("loginctl", ["list-sessions", "--no-legend"])).split("\n").map(line => line.trim().split(/\s+/)[0]).filter(id => /^[\w-]+$/.test(id));
     const eligible: Record<string, string>[] = [];
-    for (const id of sessions) {
-      const session = properties(await command("loginctl", ["show-session", id, "-p", "Id", "-p", "User", "-p", "Name", "-p", "Type", "-p", "Active", "-p", "Remote", "-p", "Class", "-p", "LockedHint"]));
-      if (session.Active === "yes" && session.Remote === "no" && session.Class === "user" && ["x11", "wayland"].includes(session.Type)) eligible.push(session);
+    if (port === 9224 && process.env.CONSOLE_MCP_DESKTOP_LOCAL === "1" && process.getuid?.() === 1000) {
+      // Use the same bounded sd-login/D-Bus authority as the desktop agent.
+      // Never enumerate hundreds of stale SSH sessions via individual CLI calls.
+      // No fallback to a less restrictive resolver is permitted on this route.
+      const session = JSON.parse(await command("/usr/bin/python3",
+        [fileURLToPath(new URL("../../ops/ubuntu/script/visible-session.py", import.meta.url))], process.env, 4000));
+      if (session.User === "1000" && session.Name === "alex" && session.Type === "x11" &&
+          session.Class === "user" && session.Remote === "no" && session.Active === "yes" &&
+          ["yes", "no"].includes(session.LockedHint) && /^[\w-]+$/.test(session.Id)) eligible.push(session);
+    } else {
+      const sessions = (await command("loginctl", ["list-sessions", "--no-legend"])).split("\n").map(line => line.trim().split(/\s+/)[0]).filter(id => /^[\w-]+$/.test(id));
+      for (const id of sessions) {
+        const session = properties(await command("loginctl", ["show-session", id, "-p", "Id", "-p", "User", "-p", "Name", "-p", "Type", "-p", "Active", "-p", "Remote", "-p", "Class", "-p", "LockedHint"]));
+        if (session.Active === "yes" && session.Remote === "no" && session.Class === "user" && ["x11", "wayland"].includes(session.Type)) eligible.push(session);
+      }
     }
     const intended = process.env.CONSOLE_MCP_INTERACTIVE_USER;
     const selected = intended ? eligible.filter(session => session.Name === intended) : eligible;
@@ -405,6 +418,33 @@ export async function inspectVisibleTarget(options: { port: number; targetId?: s
         (!cdpOnly && options.expected.windowId !== e.windowId))) return invalidate(verdict, "VISIBLE_TARGET_IDENTITY_CHANGED");
   return verdict;
 }
+// Read-only candidate narrowing. CDP visibility is never authorization: each
+// selected candidate still requires the complete native verifier. Unknown or
+// malformed evidence aborts discovery rather than silently discarding a target.
+export async function foregroundDiscoveryCandidates(targets: unknown[], port: number, signal: AbortSignal,
+    probe: typeof visibleCdpCommand = visibleCdpCommand): Promise<string[]> {
+  const pages = targets.filter((target: any) => target?.type === "page") as {id: string; webSocketDebuggerUrl: string}[];
+  if (pages.length > 128 || new Set(pages.map(t => t.id)).size !== pages.length) throw Error("Invalid page inventory");
+  const sockets = pages.map(t => {
+    const socket = new URL(t.webSocketDebuggerUrl);
+    if (!/^[A-Fa-f0-9]{32}$/.test(t.id) || socket.protocol !== "ws:" ||
+        !["127.0.0.1", "localhost", "[::1]"].includes(socket.hostname) || Number(socket.port) !== port ||
+        socket.pathname !== "/devtools/page/" + t.id || socket.username || socket.password || socket.search || socket.hash)
+      throw Error("Invalid page socket");
+    return socket.href;
+  });
+  const visible: string[] = [];
+  for (let offset = 0; offset < pages.length; offset += 8) {
+    signal.throwIfAborted();
+    const batch = await Promise.all(sockets.slice(offset, offset + 8).map(socket => probe(socket, "Runtime.evaluate",
+      { expression: "document.visibilityState === 'visible'", returnByValue: true }, false, signal)));
+    batch.forEach((reply, i) => {
+      if (reply?.exceptionDetails || typeof reply?.result?.value !== "boolean") throw Error("Unknown page visibility");
+      if (reply.result.value) visible.push(pages[offset + i].id);
+    });
+  }
+  return visible;
+}
 export async function selectVisibleTarget(ports: number[], targetId?: string, correlationId?: string, background = false, capability?: BrowserCapability): Promise<VisibleSessionResult> {
   const probes: VisibleSessionResult[] = [];
   const correlation = correlationId ?? randomUUID();
@@ -427,7 +467,20 @@ export async function selectVisibleTarget(ports: number[], targetId?: string, co
       if (!targetId) {
         try {
           const targets = await json(pending.evidence.endpoint, "/json/list", signal);
-          ids = [...new Set<string>(targets.filter((target: any) => target.type === "page" && typeof target.id === "string").map((target: any) => target.id))];
+          if (platform() === "linux" && port === 9224 && mode === "native-gui" && !background) {
+            try { ids = await foregroundDiscoveryCandidates(targets, port, signal); }
+            catch {
+              if (signal.aborted) return;
+              probes.push(invalidate(pending, "VISIBILITY_UNKNOWN"));
+              continue;
+            }
+            if (!ids.length) {
+              probes.push(invalidate(pending, "PAGE_NOT_VISIBLE"));
+              continue;
+            }
+          } else {
+            ids = [...new Set<string>(targets.filter((target: any) => target.type === "page" && typeof target.id === "string").map((target: any) => target.id))];
+          }
         } catch {
           if (signal.aborted) return;
           probes.push(pending);

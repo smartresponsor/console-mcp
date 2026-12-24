@@ -39,7 +39,11 @@ try{
  const url=new URL(env.BROWSER_MCP_BROWSER_WORKER_URL),lease=inspectVisibleProcessLeaseRoot();
  assert.ok(lease);
  for(const r of guarded){assert.deepEqual(dispatch(r,'write',url,'token',lease),{ok:true,route:'/lease-v1'+r,leaseIdentity:lease.identity});assert.equal(dispatch(r,'read',url,'token',null).ok,false);}
- for(const r of diagnostic){assert.deepEqual(dispatch(r,'read',url,'token',null),{ok:true,route:r});assert.equal(dispatch(r,'write',url,'token',lease).ok,false);}
+ // Explicitly private worker inventory route: it is neither an execution
+ // authority nor a public Console web-domain projection. Deny both accesses.
+ const internalDiagnostic=new Set(['/browser-cdp-attach-admission']);
+ for(const r of internalDiagnostic){assert.ok(diagnostic.has(r));assert.equal(dispatch(r,'read',url,'token',null).status,'WEB_SHARED_LEASE_ROUTE_DENIED');assert.equal(dispatch(r,'write',url,'token',lease).status,'WEB_SHARED_LEASE_ROUTE_DENIED');}
+ for(const r of diagnostic){if(!internalDiagnostic.has(r))assert.deepEqual(dispatch(r,'read',url,'token',null),{ok:true,route:r});assert.equal(dispatch(r,'write',url,'token',lease).ok,false);}
  for(const r of ['/unknown','/lease-v1/click','/browser-restart','/click?x=1','/../click','/secret-fill'])assert.equal(dispatch(r,'write',url,'token',lease).status,'WEB_SHARED_LEASE_ROUTE_DENIED');
  for(const endpoint of ['http://localhost:8791','http://127.0.0.1:8792','http://127.0.0.1:8791/base','http://user@127.0.0.1:8791/','http://127.0.0.1:8791/?x=1','http://127.0.0.1:8791/#x']){
   for(const r of ['/click','/browser-targets'])assert.equal(dispatch(r,'read',new URL(endpoint),'token',lease).ok,false);
@@ -47,9 +51,14 @@ try{
  assert.equal(dispatch('/browser-targets','read',url,'',null).ok,false);
  const definitions=createRequire(defsPath)(defsPath).createWebCoreDomainToolDefinitions();
  assert.equal(definitions.length,17);
+ for(const d of definitions)assert.equal(internalDiagnostic.has(d.route),false,"private diagnostic must not be projected");
  const registered=new Map();
  registerWebDomainBridgeTools({registerTool(name,config,handler){registered.set(name,{config,handler});}},{mode:'bearer',bearerTokens:['fixture']});
- const inputs={'write.web.target.open':{url:'https://example.invalid/'},'write.web.job.open':{url:'https://example.invalid/'},'write.web.form.proposal.preview':{fields:[]},'write.web.form.fill':{approved:false,approvalText:'',fields:[]},'write.web.form.upload':{approved:false,approvalText:'',artifactRef:'fixture.txt'},'write.web.form.submit':{approved:false,approvalText:''}};
+ const fill=registered.get('write.web.form.fill');
+ const fillBefore=calls.length;
+ const deniedFill=JSON.parse((await fill.handler(fill.config.inputSchema.parse({approved:false,approvalText:'',fields:[],browserSession:'isolated'}))).content[0].text);
+ assert.equal(deniedFill.status,'WEB_APPROVAL_REQUIRED');assert.equal(calls.length,fillBefore,'unapproved fields must never reach the worker');
+ const inputs={'write.web.target.open':{url:'https://example.invalid/'},'write.web.job.open':{url:'https://example.invalid/'},'write.web.form.proposal.preview':{fields:[]},'write.web.form.fill':{approved:true,approvalText:'APPLY',approvalReceiptId:'fixture-receipt',expectedTargetId:'a'.repeat(32),expectedPageRevision:'b'.repeat(64),expectedFormRevision:'c'.repeat(64),fields:[]},'write.web.form.upload':{approved:false,approvalText:'',artifactRef:'fixture.txt'},'write.web.form.submit':{approved:false,approvalText:''}};
  for(const d of definitions){
   const t=registered.get(d.consoleName);
   assert.ok(t);

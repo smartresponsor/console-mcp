@@ -189,3 +189,8 @@ def session(timeout=3.0):
     finally:
         if logind is not None:
             logind.close()
+
+
+if __name__ == '__main__':
+    import json
+    print(json.dumps(session(), separators=(',', ':')))

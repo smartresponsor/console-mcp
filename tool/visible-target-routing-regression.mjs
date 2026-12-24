@@ -24,6 +24,23 @@ assert.equal(opened.ok,true);
 assert.equal(opened.visible_session.evidence.endpoint,`http://127.0.0.1:${availablePort}`);
 assert.deepEqual(calls,expectedCalls,'An explicit new-tab target must resolve its exact Console-owned session');
 
+// Native open defaults to the desktop endpoint, pins the exact verified tab,
+ // and never silently falls back from an explicitly selected runtime.
+const opens=[];
+guard.registerTool('write.web.browser.open',{},async input=>{
+ opens.push(input); return {content:[{type:'text',text:JSON.stringify({ok:true})}]};
+});
+calls.length=0;
+const defaultOpen=JSON.parse((await handlers.get('write.web.browser.open')({url:'https://fixture.invalid',confirmOpen:true})).content[0].text);
+if (process.platform==='linux') {
+ assert.equal(defaultOpen.ok,true);
+ assert.deepEqual(calls,[9224]);
+ assert.deepEqual(opens[0].ports,[9224]); assert.equal(opens[0].targetId,'nelis-target');
+ calls.length=0;
+ const wrongPort=JSON.parse((await handlers.get('write.web.browser.open')({ports:[9223],targetId:'nelis-target',url:'https://fixture.invalid',confirmOpen:true})).content[0].text);
+ assert.equal(wrongPort.ok,false); assert.deepEqual(calls,[9223]); assert.equal(opens.length,1);
+}
+
  // Exact unbound DOM capture must route to the independently verified owner.
  const domTarget = 'A'.repeat(32);
  async function captureDomFixture(owners, browserSession) {
