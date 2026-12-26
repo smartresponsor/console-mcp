@@ -1,0 +1,87 @@
+[
+  {
+    "input": {
+      "ok": true,
+      "task_id": "engine-example",
+      "execution_authorized": true,
+      "execution_authorized_by": "go",
+      "max_auto_iterations": 1,
+      "event_id": "evt-1",
+      "grant_sequence": 1
+    },
+    "result_ref": "authorizeEngineTaskExecution",
+    "expect": {
+      "ok": true,
+      "task_id": "engine-example",
+      "execution_authorized": true,
+      "execution_authorized_by": "go",
+      "max_auto_iterations": 1,
+      "event_id": "evt-1",
+      "grant_sequence": 1,
+      "schema": "aeqh.result/v1",
+      "stable_id": "OK",
+      "exit_category": "succeeded",
+      "exit_code": 0,
+      "result_ref": "authorizeEngineTaskExecution"
+    }
+  },
+  {
+    "input": {
+      "ok": false,
+      "status": "ENGINE_EXECUTION_BUDGET_INVALID",
+      "task_id": "engine-example",
+      "execution_authorized": false
+    },
+    "result_ref": "authorizeEngineTaskExecution",
+    "expect": {
+      "ok": false,
+      "status": "ENGINE_EXECUTION_BUDGET_INVALID",
+      "task_id": "engine-example",
+      "execution_authorized": false,
+      "schema": "aeqh.result/v1",
+      "stable_id": "ENGINE_EXECUTION_BUDGET_INVALID",
+      "exit_category": "rejected",
+      "exit_code": 2,
+      "result_ref": "authorizeEngineTaskExecution"
+    }
+  },
+  {
+    "input": {
+      "ok": false,
+      "error": "task_not_found",
+      "task_id": "missing"
+    },
+    "result_ref": "readTask",
+    "expect": {
+      "ok": false,
+      "error": "task_not_found",
+      "task_id": "missing",
+      "schema": "aeqh.result/v1",
+      "stable_id": "task_not_found",
+      "exit_category": "missing",
+      "exit_code": 4,
+      "result_ref": "readTask"
+    }
+  },
+  {
+    "input": {
+      "ok": false,
+      "status": "ENGINE_MAINTENANCE_REPLAY_HOLD",
+      "schema": "aeqh.result/v1",
+      "stable_id": "KEPT",
+      "exit_category": "held",
+      "exit_code": 3,
+      "result_ref": "prior"
+    },
+    "result_ref": "ignored-when-already-v1",
+    "expect": {
+      "ok": false,
+      "status": "ENGINE_MAINTENANCE_REPLAY_HOLD",
+      "schema": "aeqh.result/v1",
+      "stable_id": "KEPT",
+      "exit_category": "held",
+      "exit_code": 3,
+      "result_ref": "prior"
+    }
+  }
+]
