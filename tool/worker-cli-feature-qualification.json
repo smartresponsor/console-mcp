@@ -1,0 +1,41 @@
+{
+  "schema": "cmcp.worker-cli-qualification/v1",
+  "liveActivation": false,
+  "credentialAccess": false,
+  "home": "empty",
+  "providers": {
+    "codex": {
+      "version": "0.180.0",
+      "package": "@openai/codex",
+      "license": "Apache-2.0",
+      "jsonl": true,
+      "jsonlFlag": "codex exec --json",
+      "hooks": true,
+      "passiveHooks": ["Stop", "SessionStart", "SessionEnd", "PermissionRequest"],
+      "eventTags": ["task_started", "task_complete", "exec_approval_request", "stream_error", "rate_limit_reached", "turn_aborted", "item_started", "item_completed", "session_start", "session_end", "user_prompt_submit", "hook_started", "hook_completed"]
+    },
+    "grok": {
+      "version": "1.0.116",
+      "commit": "d45bc0d81417",
+      "hooks": false,
+      "outputFormats": ["plain", "json", "streaming-json", "streaming-messages-json", "stream-json"],
+      "eventVocabulary": "unverified"
+    },
+    "muse": {
+      "version": "1.5.5",
+      "build": "1.5.5-R11585.1",
+      "hooks": false,
+      "sessionLog": true,
+      "exec": true,
+      "approvalMode": true,
+      "eventVocabulary": "unverified"
+    },
+    "chatgpt": {
+      "version": "26.1117.41037",
+      "hooks": false,
+      "jsonl": false,
+      "manual": false,
+      "browserEvidencePorts": [9224]
+    }
+  }
+}
