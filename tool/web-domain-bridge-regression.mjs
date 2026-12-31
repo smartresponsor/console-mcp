@@ -2,9 +2,19 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { createRequire } from 'node:module';
-import { registerWebDomainBridgeTools, inspectWebDomainDefinitionLoad, consoleWebDomainToolNames } from '../dist/tool/web-domain-bridge.js';
+import { registerWebDomainBridgeTools, inspectWebDomainDefinitionLoad, consoleWebDomainToolNames, planExactWebTargetBindingSessions } from '../dist/tool/web-domain-bridge.js';
 import { runWithMcpRequestContext } from '../dist/Infrastructure/Diagnostics/RequestContext.js';
 import { classifyWebConsumerOutcome } from '../dist/Consumer/Web/WebOutcomePolicy.js';
+
+// Test routing with synthetic addresses only; no live desktop or worker is touched.
+const sharedWindowsWorker = new URL('http://127.0.0.1:8791/');
+const separateWorker = new URL('http://127.0.0.1:8793/');
+assert.deepEqual(planExactWebTargetBindingSessions('win32', sharedWindowsWorker, new URL(sharedWindowsWorker.href)), ['visible']);
+assert.deepEqual(planExactWebTargetBindingSessions('win32', sharedWindowsWorker, separateWorker), ['isolated', 'visible']);
+assert.deepEqual(planExactWebTargetBindingSessions('win32', sharedWindowsWorker, null), ['isolated', 'visible']);
+assert.deepEqual(planExactWebTargetBindingSessions('win32', null, sharedWindowsWorker), ['isolated', 'visible']);
+assert.deepEqual(planExactWebTargetBindingSessions('linux', sharedWindowsWorker, sharedWindowsWorker), ['isolated', 'visible']);
+assert.deepEqual(planExactWebTargetBindingSessions('linux', sharedWindowsWorker, separateWorker), ['isolated', 'visible']);
 
 const loaded = inspectWebDomainDefinitionLoad();
 assert.equal(loaded.status, 'WEB_DOMAIN_DEFINITIONS_READY', JSON.stringify(loaded));
