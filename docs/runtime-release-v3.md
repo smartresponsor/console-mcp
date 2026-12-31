@@ -1,6 +1,6 @@
 # Windows release transactions, schema 3
 
-The interactive watchdog remains the only production process controller. Schema 3
+The interactive session relay controls the production process; the release-transaction lane is independently switchable. The availability watchdog and ordinary session relay continue when new release transactions are disabled. Schema 3
 adds executable prepare, activate, rollback, recover, validate and status operations.
 The canonical `policy/runtime-release-v3.json` currently declares `productionActivationEnabled: true`.
 This policy flag alone does not authorize activation: the broker must verify its pinned code fingerprint, authenticated transaction state, native interactive session, exact rollback, and every production gate. A ready source checkout or passing isolated test is insufficient.
@@ -64,6 +64,18 @@ checks, unchanged host configuration and unchanged browser/worker identities and
 CDP targets. MCP smoke has a hard deadline. Native session/window/foreground
 acceptance is required before stop. Compilation or a listening port is insufficient.
 
+## Independent release-broker maintenance mode
+
+The local Windows owner may use `release-broker-mode status|enable|disable` with
+the same control root and existing DPAPI authority. Disabling the release lane
+rejects new validate/prepare/activate/rollback actions, including queued requests
+from an earlier mode generation. It does not stop the scheduled watchdog,
+restart Node, change the selected build, or change release integrity checks.
+Status and interrupted-transaction recovery remain available. Mode changes are
+serialized against releases and require a terminal transaction. This is a local
+operator command, not an MCP tool or a direct launch path. The watchdog heartbeat
+reports `release_broker_mode` independently from its own health.
+
 ## Operator commands
 
 Use a clean canonical master worktree for code and preserve the existing control
@@ -71,6 +83,9 @@ root. Commands below are interfaces, not evidence that current production gates 
 
 ```powershell
 pwsh -File CODE/tool/runtime-broker-upgrade.ps1 -ControlRoot CONTROL
+pwsh -File CODE/tool/dev-console.ps1 -ControlRoot CONTROL release-broker-mode status
+pwsh -File CODE/tool/dev-console.ps1 -ControlRoot CONTROL release-broker-mode disable
+pwsh -File CODE/tool/dev-console.ps1 -ControlRoot CONTROL release-broker-mode enable
 pwsh -File CODE/tool/dev-console.ps1 -ControlRoot CONTROL release-v3 validate CODE FULL_SHA --submit
 pwsh -File CODE/tool/dev-console.ps1 -ControlRoot CONTROL release-v3 prepare CODE FULL_SHA EXACT_ROLLBACK
 pwsh -File CODE/tool/dev-console.ps1 -ControlRoot CONTROL release-v3 activate TRANSACTION_ID --submit

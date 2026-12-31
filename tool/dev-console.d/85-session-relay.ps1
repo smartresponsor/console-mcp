@@ -87,6 +87,10 @@ function Update-ServerControlBrokerHeartbeat {
     }
     $Identity.heartbeat_sequence = [int64]$Identity.heartbeat_sequence + 1
     $Identity.heartbeat_at = (Get-Date).ToUniversalTime().ToString('o')
+    # Do not couple watchdog/relay health to availability of the release lane.
+    if(Get-Command Get-ReleaseV3BrokerModeSnapshot -ErrorAction SilentlyContinue){
+        $Identity | Add-Member -NotePropertyName release_broker_mode -NotePropertyValue (Get-ReleaseV3BrokerModeSnapshot).mode -Force
+    }
     Write-ServerControlBrokerIdentity -Identity $Identity
     return $Identity
 }
@@ -138,6 +142,14 @@ function Request-ServerControlAction {
         expected_login_epoch = if ($broker) { [string]$broker.login_epoch } else { $null }
     }
     if($Action -eq 'release-v3'){
+        if(Get-Command Get-ReleaseV3BrokerModeSnapshot -ErrorAction SilentlyContinue){
+            $mode=Get-ReleaseV3BrokerModeSnapshot
+            if($ReleaseRequest.operation -cnotin @('status','recover') -and $mode.mode -cne 'enabled'){
+                $status=if($mode.mode -eq 'disabled'){'RELEASE_BROKER_DISABLED'}else{'RELEASE_MODE_UNAVAILABLE'}
+                return [pscustomobject]@{ok=$false;submitted=$false;status=$status;result=@{ok=$false;status=$status;runtime_mutated=$false}}
+            }
+            $request | Add-Member -NotePropertyName release_mode_generation -NotePropertyValue $mode.generation
+        }
         foreach($name in $ReleaseRequest.Keys){
             if($name -cnotin @('operation','transaction_id','candidate_path','expected_sha','rollback_path')){throw 'RELEASE_REQUEST_FIELD_INVALID'}
             $request | Add-Member -NotePropertyName $name -NotePropertyValue $ReleaseRequest[$name]

@@ -6,6 +6,16 @@ function Invoke-DevConsoleCommand {
     )
 
 switch ($Command) {
+    'release-broker-mode' {
+        if(-not $IsWindows){throw 'WINDOWS_RELEASE_TRANSACTION_REQUIRED'}
+        if($EngineArgs.Count -ne 1 -or $EngineArgs[0] -cnotin @('status','enable','disable')){throw 'Expected: release-broker-mode status|enable|disable'}
+        $mode=switch($EngineArgs[0]){
+            'status' {Get-ReleaseV3BrokerModeSnapshot}
+            'enable' {Set-ReleaseV3BrokerMode 'enabled'}
+            'disable' {Set-ReleaseV3BrokerMode 'disabled'}
+        }
+        @{ok=($mode.mode -ne 'unavailable');status='RELEASE_BROKER_MODE';mode=$mode.mode;generation=$mode.generation;runtime_mutated=$false} | ConvertTo-Json
+    }
     'release-v3' {
         $submit=$EngineArgs -contains '--submit'
         $EngineArgs=@($EngineArgs | Where-Object {$_ -cne '--submit'})

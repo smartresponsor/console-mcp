@@ -4,6 +4,7 @@ param(
     [ValidateSet(
         'status',
         'release-v3',
+        'release-broker-mode',
         'doctor',
         'doctor-json',
         'check-cloudflared',
