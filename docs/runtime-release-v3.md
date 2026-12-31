@@ -160,8 +160,9 @@ health/registry/continuity and durable recovery machinery. The validation
 receipt and transaction carry a distinct hotfix lane; release receipts cannot
 authorize hotfixes and vice versa.
 
-The first profile `windows-web-auth` admits only the merged auth candidate
-`5b8fdc162d35ba262482e5d0d7bac808db21b431`. Future profiles must define reviewed
+The profile `windows-web-auth` now admits only the merged ordinary-iDRAC-login
+and diagnostic candidate `fe642b3ecebc062dfcf584ca44154713b737f0ec`. The previous
+selected immutable candidate remains available through authenticated rollback. Future profiles must define reviewed
 targeted checks. The caller cannot supply arbitrary test commands or waive
 immutable payload, registry, identity or rollback verification.
 
