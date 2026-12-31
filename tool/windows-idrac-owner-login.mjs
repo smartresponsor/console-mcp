@@ -10,6 +10,16 @@ export function exactEndpoint(address, tag, id) {
       || !/^[A-Z0-9]{7}$/.test(tag) || !/^[A-F0-9]{32}$/.test(id)) refuse('IDRAC_AUTH_IDENTITY_INVALID');
   return { address, tag, id, origin: 'https://' + address, url: 'https://' + address + '/login.html?console' };
 }
+// Bind the exact login route once. /console is a special launcher workflow,
+ // whereas ordinary web authentication begins at / or /login.html.
+export function selectLoginView(entries, expected) {
+  const urls=new Set([expected.origin+'/',expected.origin+'/login.html',expected.origin+'/login.html?console']);
+  const matches=entries.filter(t=>t.id===expected.id && urls.has(t.url));
+  if(matches.length!==1) refuse('IDRAC_AUTH_TARGET_CHANGED');
+  const view={...expected,url:matches[0].url};
+  selectTarget(entries,view);
+  return view;
+}
 export function selectTarget(entries, expected) {
   const matches = entries.filter(t => t.type==='page' && t.id===expected.id && t.url===expected.url &&
     t.title.toLowerCase().startsWith('idrac-'+expected.tag.toLowerCase()+' - idrac8 - login') &&
@@ -64,6 +74,19 @@ export function authenticatedProof(origin,secret) {
   const text=document.body?.innerText??'';
   return check(document,location.href)&&/\b(log\s*out|logout|sign\s*out)\b/i.test(text)&&/iDRAC|PowerEdge/i.test(document.title+' '+text);
 }
+// A bounded diagnostic returns only an enum; never expose contents, URL,
+ // input values, cookies, request bodies, or the credential itself.
+export function postLoginObservation(origin) {
+  if(window!==window.top||location.origin!==origin) return 'IDRAC_AUTH_TARGET_CHANGED';
+  const text=document.body?.innerText??'';
+  if(/account.{0,30}locked|too many.{0,30}attempts/i.test(text)) return 'IDRAC_AUTH_ACCOUNT_LOCKED';
+  if(/invalid.{0,40}(credentials|username|password)|login failed|authentication failed|incorrect.{0,20}password/i.test(text))
+    return 'IDRAC_AUTH_LOGIN_REJECTED';
+  const visible=element=>element.getClientRects().length>0 && getComputedStyle(element).visibility==='visible';
+  if(Array.from(document.querySelectorAll('input[type=password]')).some(visible))
+    return 'IDRAC_AUTH_LOGIN_FORM_REMAINS';
+  return 'IDRAC_AUTH_POSTLOGIN_PROOF_MISSING';
+}
 async function cdp(url) {
   const socket=new WebSocket(url); let n=0;const pending=new Map(); let state; let tlsResolve;
   const tls=new Promise(resolve=>{tlsResolve=resolve;});
@@ -86,11 +109,12 @@ async function main() {
   const [address,tag,id,username,pin='',mode='login',expectedInstance='',authority='operator']=process.argv.slice(2);
   if(!['login','preflight'].includes(mode)) refuse();
   if(!/^[a-zA-Z0-9_.-]{1,32}$/.test(username) || (pin&&!/^[a-f0-9]{64}$/i.test(pin))) refuse();
-  const spec=exactEndpoint(address,tag,id);
+  const expected=exactEndpoint(address,tag,id);
   const verifyInstance=async()=>{if(expectedInstance){const v=await (await fetch('http://127.0.0.1:9223/json/version',{signal:AbortSignal.timeout(3000)})).json();if(v.webSocketDebuggerUrl!=='ws://127.0.0.1:9223'+expectedInstance)refuse('IDRAC_AUTH_TARGET_CHANGED');}};
   await verifyInstance();
   const inventory=async()=>await (await fetch('http://127.0.0.1:9223/json/list',{signal:AbortSignal.timeout(3000)})).json();
-  const conn=await cdp(selectTarget(await inventory(),spec)); let password='';
+  const entries=await inventory(); const spec=selectLoginView(entries,expected);
+  const conn=await cdp(selectTarget(entries,spec)); let password='';
   try{
     await conn.call('Security.enable');const security=await conn.tls();
     if(!certificateAccepted(security,pin)){
@@ -120,10 +144,13 @@ async function main() {
     if(!await run(password,true))refuse('IDRAC_AUTH_FORM_REJECTED');
     // No DOM, URLs containing session tokens, screenshots, cookies, or credential
     // fields are returned. A same-origin departure from login is only a handoff.
+    let observed='IDRAC_AUTH_SUBMITTED_OUTCOME_UNKNOWN';
     for(let i=0;i<15;i++){
       await new Promise(resolve=>setTimeout(resolve,1000));
       const t=(await inventory()).find(t=>t.id===id);
-      if(t && new URL(t.url).origin===spec.origin && !new URL(t.url).pathname.toLowerCase().includes('login')){
+      if(!t){observed='IDRAC_AUTH_TARGET_DISAPPEARED';continue;}
+      if(new URL(t.url).origin!==spec.origin){observed='IDRAC_AUTH_TARGET_CHANGED';break;}
+      if(!new URL(t.url).pathname.toLowerCase().includes('login')){
         if(authority==='mcp'){
           const fresh=await conn.call('Runtime.evaluate',{expression:'window',returnByValue:false});
           if(!fresh.result?.objectId)refuse();
@@ -132,8 +159,16 @@ async function main() {
           if(r.result?.value===true && !r.exceptionDetails){await verifyInstance();password='';process.stdout.write('IDRAC_AUTHENTICATED_VERIFIED\n');return;}
         }else{process.stdout.write('IDRAC_AUTH_SUBMITTED_SAME_ORIGIN_VERIFY_IN_BROWSER\n');return;}
       }
+      if(authority==='mcp'){
+        try {
+          const d=await conn.call('Runtime.evaluate',{expression:`(${postLoginObservation.toString()})(${JSON.stringify(spec.origin)})`,returnByValue:true});
+          const code=d.result?.value;
+          if(['IDRAC_AUTH_TARGET_CHANGED','IDRAC_AUTH_LOGIN_REJECTED','IDRAC_AUTH_ACCOUNT_LOCKED','IDRAC_AUTH_LOGIN_FORM_REMAINS','IDRAC_AUTH_POSTLOGIN_PROOF_MISSING'].includes(code)) observed=code;
+          if(['IDRAC_AUTH_LOGIN_REJECTED','IDRAC_AUTH_ACCOUNT_LOCKED'].includes(observed)) break;
+        } catch { /* neutral diagnostic only; preserve quarantine */ }
+      }
     }
-    refuse('IDRAC_AUTH_SUBMITTED_OUTCOME_UNKNOWN');
+    refuse(observed);
   }finally{password='';conn.close();}
 }
 if(import.meta.url===pathToFileURL(process.argv[1]??'').href) main().catch(e=>{

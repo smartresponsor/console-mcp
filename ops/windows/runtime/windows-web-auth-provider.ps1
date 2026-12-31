@@ -118,7 +118,19 @@ try{
   $proc.StandardInput.Write([Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr));$proc.StandardInput.Close()
   [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr);$bstr=[IntPtr]::Zero;$secret.Dispose();$secret=$null
   $line=$proc.StandardOutput.ReadLine()
-  if(-not $proc.WaitForExit(25000) -or $line -ne 'IDRAC_AUTHENTICATED_VERIFIED' -or $proc.ExitCode -ne 0){throw 'WEB_AUTH_LOCAL_RECONCILIATION_REQUIRED'}
+  if(-not $proc.WaitForExit(25000) -or $line -ne 'IDRAC_AUTHENTICATED_VERIFIED' -or $proc.ExitCode -ne 0){
+   # Only fixed, non-secret diagnostics are surfaced; quarantine stays intact.
+   $diagnostics=@{
+    'IDRAC_AUTH_LOGIN_FORM_REMAINS'='WEB_AUTH_LOGIN_FORM_REMAINS_RECONCILIATION_REQUIRED'
+    'IDRAC_AUTH_LOGIN_REJECTED'='WEB_AUTH_LOGIN_REJECTED_RECONCILIATION_REQUIRED'
+    'IDRAC_AUTH_ACCOUNT_LOCKED'='WEB_AUTH_ACCOUNT_LOCKED_RECONCILIATION_REQUIRED'
+    'IDRAC_AUTH_POSTLOGIN_PROOF_MISSING'='WEB_AUTH_POSTLOGIN_PROOF_MISSING_RECONCILIATION_REQUIRED'
+    'IDRAC_AUTH_TARGET_DISAPPEARED'='WEB_AUTH_TARGET_DISAPPEARED_RECONCILIATION_REQUIRED'
+    'IDRAC_AUTH_FORM_REJECTED'='WEB_AUTH_FORM_REJECTED_RECONCILIATION_REQUIRED'
+   }
+   if($line -and $diagnostics.ContainsKey($line)){throw $diagnostics[$line]}
+   throw 'WEB_AUTH_LOCAL_RECONCILIATION_REQUIRED'
+  }
   Remove-Item -LiteralPath $barrier
   FixedStatus 'WEB_AUTHENTICATED_VERIFIED' $true;exit 0
  }finally{

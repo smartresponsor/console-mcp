@@ -92,3 +92,20 @@ tool/windows-idrac-owner-login-regression.mjs`, catalog/admission parity and
 visible-session regression. `tool/windows-web-auth-provider-regression.ps1`
 checks the native missing-profile and DPAPI paths without real credentials or
 browser mutation.
+
+
+## Ordinary web login and bounded failure diagnostics
+
+Use the ordinary iDRAC web URL (`https://<private-address>/`) for an authenticated
+dashboard before launching the virtual console. The direct `/console` shortcut
+has a different post-login launcher flow and is not a dashboard proof. The
+adapter accepts only the exact trusted origin's `/`, `/login.html`, and
+`/login.html?console` login document with the same device, tab and native form
+checks. The selected URL is rechecked immediately before submission.
+
+After a submission, failures distinguish a visible login form, explicit
+credential rejection or account lock, missing positive post-login proof,
+disappearing target and native form rejection. Only fixed status codes are
+returned. Every uncertain state retains the local quarantine; no retry, capture,
+or quarantine reset is authorized by a diagnostic code. Previously existing
+enrolled profiles are preserved.
