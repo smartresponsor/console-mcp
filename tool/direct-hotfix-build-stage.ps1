@@ -21,8 +21,8 @@ $driveD=Get-PSDrive -Name D -PSProvider FileSystem
 if($driveC.Free -lt 1GB -or $driveD.Free -lt 16MB){throw 'HOTFIX_STAGE_DISK_BUDGET'}
 # Dedicated local qualification area already used by the Windows owner.
 # Never allow arbitrary destinations or replace an existing candidate.
-$base='C:\PhpStormProjects\www\mcp_qualification'
-if(-not (Test-Path -LiteralPath $base -PathType Container)){throw 'HOTFIX_STAGE_OWNER_QUALIFICATION_ROOT_MISSING'}
+$base=@('C:\PhpStormProjects\www\mcp\_qualification','C:\PhpStormProjects\www\mcp_qualification')|Where-Object {Test-Path -LiteralPath $_ -PathType Container}|Select-Object -First 1
+if(-not $base){throw 'HOTFIX_STAGE_OWNER_QUALIFICATION_ROOT_MISSING'}
 $cursor=[IO.DirectoryInfo]::new($base)
 while($cursor){if($cursor.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'HOTFIX_STAGE_REPARSE_POINT'};$cursor=$cursor.Parent}
 $parent=Join-Path $base ('windows-web-auth-direct-'+$ExpectedSha.Substring(0,12))
