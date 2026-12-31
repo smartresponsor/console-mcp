@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { exactEndpoint, selectTarget, certificateAccepted, loginFields } from './windows-idrac-owner-login.mjs';
+import { exactEndpoint, selectTarget, selectLoginView, certificateAccepted, loginFields, postLoginObservation } from './windows-idrac-owner-login.mjs';
 const id='A'.repeat(32),spec=exactEndpoint('192.168.0.11','TEST123',id);
 const fake={id,type:'page',url:spec.url,title:'idrac-TEST123 - iDRAC8 - Login',
   webSocketDebuggerUrl:'ws://127.0.0.1:9223/devtools/page/'+id};
@@ -46,4 +46,37 @@ test('only the exact iDRAC native form may submit once, no password in result',(
     assert.equal(loginFields(spec,'fixture','synthetic',true),true);assert.equal(clicks,1);
     assert.equal(loginFields(spec,'fixture','synthetic',true),false);assert.equal(clicks,1);
   }finally{for(const key of ['window','location','document','getComputedStyle','HTMLInputElement'])delete globalThis[key];}
+});
+
+test('ordinary web login and console shortcut selected by exact target and route',()=>{
+  for(const suffix of ['/', '/login.html','/login.html?console']){
+    const t={...fake,url:spec.origin+suffix};
+    const view=selectLoginView([t],spec);
+    assert.equal(view.url,t.url);
+    assert.equal(selectTarget([t],view),fake.webSocketDebuggerUrl);
+    assert.throws(()=>selectTarget([{...t,url:spec.origin+'/login.html?other'}],view));
+  }
+  for(const suffix of ['/login.html?next=other','/console','/login.html#other'])
+    assert.throws(()=>selectLoginView([{...fake,url:spec.origin+suffix}],spec));
+  assert.throws(()=>selectLoginView([{...fake,url:'https://example.invalid/login.html'}],spec));
+  assert.throws(()=>selectLoginView([{...fake,title:'wrong device'}],spec));
+});
+test('post-login diagnostics expose fixed codes only, not document or credential contents',()=>{
+  globalThis.window={};window.top=window;
+  globalThis.location={origin:spec.origin};
+  const hidden={getClientRects:()=>[]},visible={getClientRects:()=>[1]};
+  let fields=[hidden];
+  globalThis.document={body:{innerText:'synthetic private response'},querySelectorAll:()=>fields};
+  globalThis.getComputedStyle=()=>({visibility:'visible'});
+  try{
+    assert.equal(postLoginObservation(spec.origin),'IDRAC_AUTH_POSTLOGIN_PROOF_MISSING');
+    fields=[hidden,visible];
+    assert.equal(postLoginObservation(spec.origin),'IDRAC_AUTH_LOGIN_FORM_REMAINS');
+    document.body.innerText='Login failed: synthetic private response';
+    assert.equal(postLoginObservation(spec.origin),'IDRAC_AUTH_LOGIN_REJECTED');
+    document.body.innerText='Account is locked';
+    assert.equal(postLoginObservation(spec.origin),'IDRAC_AUTH_ACCOUNT_LOCKED');
+    location.origin='https://example.invalid';
+    assert.equal(postLoginObservation(spec.origin),'IDRAC_AUTH_TARGET_CHANGED');
+  }finally{for(const key of ['window','location','document','getComputedStyle'])delete globalThis[key];}
 });
