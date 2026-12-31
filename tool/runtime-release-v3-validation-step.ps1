@@ -1,4 +1,4 @@
-param([ValidateSet('typecheck','build','test','transaction','probe')][string]$Step,[string]$CandidatePath,[string]$ControlRoot,[string]$NpmCommand)
+param([ValidateSet('typecheck','build','test','hotfix-auth','transaction','probe')][string]$Step,[string]$CandidatePath,[string]$ControlRoot,[string]$NpmCommand)
 $ErrorActionPreference='Stop'
 Push-Location -LiteralPath $CandidatePath
 try {
@@ -19,10 +19,14 @@ try {
    }
    exit $testExit
   }else{& $NpmCommand run $Step}
+ }elseif($Step -eq 'hotfix-auth'){
+  & node --test tool/windows-web-auth-regression.mjs tool/windows-idrac-owner-login-regression.mjs
+  if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
+  & (Join-Path $CandidatePath 'tool/windows-web-auth-provider-regression.ps1')
  }elseif($Step -eq 'transaction'){
   & (Join-Path $PSScriptRoot 'runtime-release-v3-regression.ps1')
  }else{
-  & (Join-Path $PSScriptRoot 'runtime-release-v3-candidate-probe.ps1') -CandidatePath $CandidatePath -ControlRoot $ControlRoot
+  & (Join-Path $CandidatePath 'tool/runtime-release-v3-candidate-probe.ps1') -CandidatePath $CandidatePath -ControlRoot $ControlRoot
  }
  exit $LASTEXITCODE
 }finally{Pop-Location}

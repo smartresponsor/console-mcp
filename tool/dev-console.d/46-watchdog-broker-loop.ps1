@@ -45,7 +45,7 @@ function Invoke-WatchdogLoopRun {
                 $pendingControl = Invoke-PendingServerControlRequest
                 if ($pendingControl) {
                     Write-WatchdogLoopState -Status 'SERVER_CONTROL_HANDLED' -Ok ([bool]$pendingControl.result.ok) -Detail @{ server_control = $pendingControl; broker_generation = $broker.generation } | Out-Null
-                    if($pendingControl.action -eq 'release-v3' -and $pendingControl.result.ok -and $pendingControl.result.phase -in @('COMMITTED','ROLLED_BACK')){$releaseRecoveryBlocked=$false}
+                    if($pendingControl.action -in @('release-v3','hotfix-v3') -and $pendingControl.result.ok -and $pendingControl.result.phase -in @('COMMITTED','ROLLED_BACK')){$releaseRecoveryBlocked=$false}
                 }
                 if($releaseRecoveryBlocked -or -not (Test-ReleaseV3LifecycleAllowed)){
                     Write-WatchdogLoopState -Status 'RELEASE_RECOVERY_REQUIRED' -Ok $false -Detail @{automatic_repair_suspended=$true} | Out-Null

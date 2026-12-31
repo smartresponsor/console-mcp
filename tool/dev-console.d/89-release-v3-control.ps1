@@ -27,6 +27,9 @@ function Assert-ReleaseV3ActivationGates {
     if($policy.productionActivationEnabled -cne $true){throw 'RELEASE_V3_POLICY_DISABLED'}
     $directory=Get-ReleaseV3Directory;$key=Get-ReleaseV3Key
     $report=Read-ReleaseV3Signed (Join-Path $directory 'validation.json') $key
+    $reportLane=if($report.lane){$report.lane}else{'release'}
+    $candidateLane=if($State.candidate.lane){$State.candidate.lane}else{'release'}
+    if($reportLane -cne $candidateLane -or ($candidateLane -eq 'hotfix' -and $report.profile -cne $State.candidate.profile)){throw 'RELEASE_VALIDATION_LANE_MISMATCH'}
     if(-not $report.passed -or $report.sha -cne $State.candidate.sha -or $report.broker.generation -cne $State.broker.generation -or
         ([datetimeoffset]::UtcNow-[datetimeoffset]::Parse($report.at)).TotalMinutes -gt 60){throw 'RELEASE_VALIDATION_STALE'}
     if($report.files.Count -ne $State.candidate.files.Count){throw 'RELEASE_VALIDATION_CONTENT_MISMATCH'}
@@ -52,7 +55,7 @@ function Assert-ReleaseV3CanonicalSource {
     if($LASTEXITCODE -ne 0){throw 'RELEASE_NOT_CANONICAL_MASTER_HISTORY'}
 }
 function Invoke-ReleaseV3Validation {
-    param([string]$CandidatePath,[string]$ExpectedCommit)
+    param([string]$CandidatePath,[string]$ExpectedCommit,[string]$HotfixProfile)
     $broker=Assert-ReleaseV3Broker
     $null=Resolve-ValidatedReleaseEntrypoint (Join-Path $CandidatePath 'dist/index.js')
     Assert-ReleaseV3CanonicalSource $CandidatePath $ExpectedCommit
@@ -62,8 +65,10 @@ function Invoke-ReleaseV3Validation {
         $passed=$true;$configuration=Get-ReleaseV3ConfigurationDigest;$probe=$null
         Push-Location $CandidatePath
         try {
-            foreach($step in @('typecheck','build','test','transaction','probe')){
-                $result=Invoke-ReleaseV3ValidationProcess -Script (Join-Path $CandidatePath 'tool/runtime-release-v3-validation-step.ps1') -Arguments @('-Step',$step,'-CandidatePath',$CandidatePath,'-ControlRoot',$Root,'-NpmCommand',(Get-NpmCommand)) -WorkingDirectory $CandidatePath -Log (Join-Path $directory ('validation-'+$step+'.log')) -Pulse {Update-ServerControlBrokerHeartbeat -Identity $broker}
+            $steps=if($HotfixProfile){@('typecheck','build','hotfix-auth','transaction','probe')}else{@('typecheck','build','test','transaction','probe')}
+            foreach($step in $steps){
+                $stepScript=if($HotfixProfile){Join-Path $PSScriptRoot '../runtime-release-v3-validation-step.ps1'}else{Join-Path $CandidatePath 'tool/runtime-release-v3-validation-step.ps1'}
+                $result=Invoke-ReleaseV3ValidationProcess -Script $stepScript -Arguments @('-Step',$step,'-CandidatePath',$CandidatePath,'-ControlRoot',$Root,'-NpmCommand',(Get-NpmCommand)) -WorkingDirectory $CandidatePath -Log (Join-Path $directory ('validation-'+$step+'.log')) -Pulse {Update-ServerControlBrokerHeartbeat -Identity $broker}
                 if($result.exitCode -ne 0){$passed=$false;break}
                 if($step -eq 'probe'){
                     $probe=$result.stdout | ConvertFrom-Json -AsHashtable
@@ -74,16 +79,16 @@ function Invoke-ReleaseV3Validation {
         Assert-ReleaseV3CanonicalSource $CandidatePath $ExpectedCommit
         $null=Assert-ReleaseV3Broker
         $descriptor=Get-ReleaseV3Descriptor $CandidatePath $ExpectedCommit
-        $report=@{passed=$passed;sha=$ExpectedCommit;files=$descriptor.files;broker=$broker;probe=$probe;configuration=$configuration;at=[datetimeoffset]::UtcNow.ToString('o')}
+        $report=@{lane=if($HotfixProfile){'hotfix'}else{'release'};profile=$HotfixProfile;passed=$passed;sha=$ExpectedCommit;files=$descriptor.files;broker=$broker;probe=$probe;configuration=$configuration;at=[datetimeoffset]::UtcNow.ToString('o')}
         Write-ReleaseV3Signed (Join-Path $directory 'validation.json') $report $key
         return @{ok=$passed;status=if($passed){'RELEASE_VALIDATED'}else{'RELEASE_VALIDATION_FAILED'};sha=$ExpectedCommit;runtime_mutated=$false}
     } finally {$lock.Dispose()}
 }
-function Invoke-ReleaseV3BrokerActionCore {
-    param($Request)
+function Invoke-ReleaseV3RuntimeActionCore {
+    param($Request,[ValidateSet('release','hotfix')][string]$Lane='release',[string]$Profile)
     $broker=Assert-ReleaseV3Broker
     $directory=Get-ReleaseV3Directory;$key=Get-ReleaseV3Key
-    if($Request.operation -eq 'validate'){return Invoke-ReleaseV3Validation $Request.candidate_path $Request.expected_sha}
+    if($Request.operation -eq 'validate'){return Invoke-ReleaseV3Validation $Request.candidate_path $Request.expected_sha $(if($Lane -eq 'hotfix'){$Profile})}
     # Legacy journals have no trusted terminal receipts and cannot silently migrate.
     $legacy=Join-Path $RunDir 'release-transactions'
     if(Test-Path -LiteralPath $legacy){if(@(Get-ChildItem -LiteralPath $legacy -Filter '*.json').Count){throw 'RELEASE_LEGACY_RECONCILIATION_REQUIRED'}}
@@ -97,7 +102,10 @@ function Invoke-ReleaseV3BrokerActionCore {
         $candidate=Get-ReleaseV3Descriptor $Request.candidate_path $Request.expected_sha
         $candidate.fingerprint=Get-ReleaseV3BuildFingerprint $Request.candidate_path
         $report=Read-ReleaseV3Signed (Join-Path $directory 'validation.json') $key
+        $reportLane=if($report.lane){$report.lane}else{'release'}
+        if($reportLane -cne $Lane -or ($Lane -eq 'hotfix' -and $report.profile -cne $Profile)){throw 'RELEASE_VALIDATION_LANE_MISMATCH'}
         if(-not $report.passed -or $report.sha -cne $Request.expected_sha -or -not $report.probe.ok){throw 'RELEASE_VALIDATE_BEFORE_PREPARE'}
+        $candidate.lane=$Lane;$candidate.profile=$Profile
         $candidate.registry=$report.probe.registry
         $candidate.browser=Get-ReleaseV3BrowserSnapshot
         $candidate.configuration=Get-ReleaseV3ConfigurationDigest
@@ -119,6 +127,11 @@ function Invoke-ReleaseV3BrokerActionCore {
         Assert-ReleaseV3SealedIncumbent -Selected $active -Rollback $previous -Identity $identity -Health $health
         $previous.active_entry=$active.entry;$previous.incumbent=$identity
     }
+    if($Request.operation -in @('activate','rollback')){
+        $record=Read-ReleaseV3Signed (Join-Path $directory 'transaction.json') $key
+        $recordLane=if($record.candidate.lane){$record.candidate.lane}else{'release'}
+        if($recordLane -cne $Lane -or ($Lane -eq 'hotfix' -and $record.candidate.profile -cne $Profile)){throw 'RELEASE_TRANSACTION_LANE_MISMATCH'}
+    }
     $operations=@{Validate={param($d) Test-ReleaseV3Descriptor $d};Observe={param($c,$p,$t) Get-ReleaseV3RuntimeObservation $c $p $t};
         Stop={param($i) Stop-ReleaseV3Runtime $i};Start={param($d,$t) Start-ReleaseV3Runtime $d $t};
         Verify={param($d,$i) Test-ReleaseV3RuntimeHealth $d $i};Gate={param($s) Assert-ReleaseV3ActivationGates $s;if([datetimeoffset]::Parse($Request.deadline_at) -le [datetimeoffset]::UtcNow){throw 'RELEASE_REQUEST_EXPIRED'}}}
@@ -135,4 +148,9 @@ function Test-ReleaseV3LifecycleAllowed {
         Test-ReleaseV3Receipts $state $key
         return $state.phase -in @('PREPARED','COMMITTED','ROLLED_BACK','ABORTED')
     } catch {return $false}
+}
+
+function Invoke-ReleaseV3BrokerActionCore {
+    param($Request)
+    Invoke-ReleaseV3RuntimeActionCore -Request $Request -Lane 'release'
 }

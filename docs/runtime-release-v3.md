@@ -99,8 +99,7 @@ Large releases retain the release transaction workflow below. A small, scoped
 hotfix should use targeted source/build/behavior checks, preserving rollback
 and authenticated runtime verification, rather than automatically re-running
 the full release suite. Disabling the release lane does not itself select a new
-Node build. A separate direct owner hotfix-deployment entrypoint is not yet
-implemented and must not be represented as available.
+Node build. The direct owner hotfix-deployment entrypoint is documented in the final section; it does not enable the release lane.
 
 ## Operator commands
 
@@ -149,3 +148,30 @@ The temporary task-stop probe measures child survival without touching productio
 The real broker fixture uses a fresh detached control worktree and temporary
 interactive task to exercise queue dispatch and optionally full signed validation.
 Its synthetic credential and authority cannot authorize a production control root.
+
+## Direct owner hotfix lane (Windows)
+
+The interactive relay now exposes `hotfix-v3` independently of the release
+transaction lane. It requires the release lane to remain **disabled** and
+rejects stale mode epochs. It uses a fixed controller-pinned profile and exact
+canonical candidate SHA, targeted typecheck/build/fixture/transaction/probe
+validation, the sealed incumbent as rollback, and the existing authenticated
+health/registry/continuity and durable recovery machinery. The validation
+receipt and transaction carry a distinct hotfix lane; release receipts cannot
+authorize hotfixes and vice versa.
+
+The first profile `windows-web-auth` admits only the merged auth candidate
+`5b8fdc162d35ba262482e5d0d7bac808db21b431`. Future profiles must define reviewed
+targeted checks. The caller cannot supply arbitrary test commands or waive
+immutable payload, registry, identity or rollback verification.
+
+```powershell
+pwsh -File CODE/tool/direct-hotfix-v3.ps1 -ControlRoot CONTROL -CandidatePath CANDIDATE -ExpectedSha FULL_SHA -Profile windows-web-auth -ConfirmHotfix
+pwsh -File CODE/tool/dev-console.ps1 -ControlRoot CONTROL hotfix-v3 rollback TRANSACTION_ID windows-web-auth --submit
+```
+
+Use the existing repository PowerShell runner or native SSH with explicit owner
+approval. The direct action returns a durable correlation ID; check status
+without retrying an uncertain action. Controller upgrade is observe-only,
+preserving the already selected Node runtime. The release broker need not be
+enabled. The existing full release lane and its validation gates are unchanged.

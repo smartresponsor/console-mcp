@@ -73,7 +73,7 @@ function New-ServerControlBrokerIdentity {
         heartbeat_sequence = 0
         heartbeat_at = (Get-Date).ToUniversalTime().ToString('o')
         wire_contract_version = 2
-        supported_actions = @('stop-server', 'start-server') + @('release-v3') + $(if (Test-Path -LiteralPath (Join-Path $RunDir 'runtime-version-validation.json')) { @('validate-runtime-version') } else { @() })
+        supported_actions = @('stop-server', 'start-server') + @('release-v3','hotfix-v3') + $(if (Test-Path -LiteralPath (Join-Path $RunDir 'runtime-version-validation.json')) { @('validate-runtime-version') } else { @() })
         code_fingerprint = if(Get-Command Get-ReleaseV3BrokerCodeDigest -ErrorAction SilentlyContinue){Get-ReleaseV3BrokerCodeDigest}else{$null}
     }
 }
@@ -101,7 +101,7 @@ function Update-ServerControlBrokerHeartbeat {
 # happens inside that (Task-Scheduler-bound, session-correct) process, never inside this one.
 function Request-ServerControlAction {
     param(
-        [Parameter(Mandatory = $true)][ValidateSet('stop-server', 'start-server', 'restart-server', 'validate-runtime-version', 'release-v3')][string]$Action,
+        [Parameter(Mandatory = $true)][ValidateSet('stop-server', 'start-server', 'restart-server', 'validate-runtime-version', 'release-v3', 'hotfix-v3')][string]$Action,
         [int]$TimeoutSeconds = 150,
         [hashtable]$ReleaseRequest = @{},
         [switch]$NoWait
@@ -125,7 +125,7 @@ function Request-ServerControlAction {
     $callerSessionId = $null
     try { $callerSessionId = (Get-Process -Id $PID).SessionId } catch { $callerSessionId = $null }
     $broker = Get-ServerControlBrokerIdentity
-    if($Action -eq 'release-v3' -and $broker.supported_actions -cnotcontains 'release-v3'){throw 'RELEASE_BROKER_UPGRADE_REQUIRED'}
+    if($Action -in @('release-v3','hotfix-v3') -and $broker.supported_actions -cnotcontains $Action){throw 'RELEASE_BROKER_UPGRADE_REQUIRED'}
     $correlationId = New-ServerControlCorrelationId
     $requestFile = Join-Path $ServerControlInboxDir "$correlationId.json"
     $responseFile = Join-Path $ServerControlResponseDir "$correlationId.json"
@@ -140,6 +140,16 @@ function Request-ServerControlAction {
         requested_by_session = $callerSessionId
         expected_broker_generation = if ($broker) { [string]$broker.generation } else { $null }
         expected_login_epoch = if ($broker) { [string]$broker.login_epoch } else { $null }
+    }
+    if($Action -eq 'hotfix-v3'){
+        $mode=Get-ReleaseV3BrokerModeSnapshot
+        if($mode.mode -cne 'disabled'){throw 'HOTFIX_REQUIRES_DISABLED_RELEASE_LANE'}
+        $request|Add-Member -NotePropertyName release_mode_generation -NotePropertyValue $mode.generation
+        foreach($name in $ReleaseRequest.Keys){
+            if($name -cnotin @('operation','candidate_path','expected_sha','profile','transaction_id')){throw 'HOTFIX_REQUEST_FIELD_INVALID'}
+            $request|Add-Member -NotePropertyName $name -NotePropertyValue $ReleaseRequest[$name]
+        }
+        if($request.operation -eq 'apply' -and -not $request.transaction_id){$request|Add-Member -NotePropertyName transaction_id -NotePropertyValue $correlationId}
     }
     if($Action -eq 'release-v3'){
         if(Get-Command Get-ReleaseV3BrokerModeSnapshot -ErrorAction SilentlyContinue){
@@ -274,7 +284,7 @@ function Invoke-PendingServerControlRequest {
     $generationMatches = [bool]([string]::IsNullOrWhiteSpace([string]$request.expected_broker_generation) -or [string]$request.expected_broker_generation -eq [string]$broker.generation)
     $loginEpochMatches = [bool]([string]::IsNullOrWhiteSpace([string]$request.expected_login_epoch) -or [string]$request.expected_login_epoch -eq [string]$broker.login_epoch)
 
-    $invalidReleaseCorrelation=$request.action -eq 'release-v3' -and (
+    $invalidReleaseCorrelation=$request.action -in @('release-v3','hotfix-v3') -and (
         $request.correlation_id -cnotmatch '^[0-9a-f]{32}$' -or
         [IO.Path]::GetFileNameWithoutExtension($claim.path) -cne $request.correlation_id)
     if($invalidReleaseCorrelation){
@@ -306,6 +316,12 @@ function Invoke-PendingServerControlRequest {
                 (Get-Command Test-ReleaseV3LifecycleAllowed -ErrorAction SilentlyContinue) -and
                 -not (Test-ReleaseV3LifecycleAllowed)){throw 'RELEASE_RECOVERY_REQUIRED: generic lifecycle blocked'}
             $result = switch ([string]$request.action) {
+                'hotfix-v3' {
+                    if($request.schema_version -ne 2 -or -not $request.expected_broker_generation -or -not $request.expected_login_epoch -or
+                        [datetimeoffset]::Parse($request.deadline_at) -le [datetimeoffset]::UtcNow -or
+                        $request.operation -cnotin @('apply','rollback') -or $request.transaction_id -cnotmatch '^[0-9a-f]{32}$' -or ($request.operation -eq 'apply' -and $request.transaction_id -cne $request.correlation_id)){throw 'HOTFIX_REQUEST_INVALID'}
+                    Invoke-DirectHotfixV3 $request
+                }
                 'release-v3' {
                     if($request.schema_version -ne 2 -or -not $request.expected_broker_generation -or -not $request.expected_login_epoch -or
                         [datetimeoffset]::Parse($request.deadline_at) -le [datetimeoffset]::UtcNow -or
