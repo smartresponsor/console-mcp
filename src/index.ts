@@ -54,6 +54,7 @@ import { registerLocalCurlTool } from "./tool/local-curl.js";
 import { registerBrowserSessionTool } from "./tool/browser-session.js";
 import { registerWebBrowserBridgeTools } from "./tool/web-browser-bridge.js";
 import { registerWindowTools } from "./tool/window.js";
+import { registerWindowsWebAuthTools } from "./tool/windows-web-auth.js";
 import { registerWebDomainBridgeTools } from "./tool/web-domain-bridge.js";
 import { registerWebArtifactImportTool } from "./tool/web-artifact-import.js";
 import { registerMobileEdgeServerTool } from "./tool/mobile-edge-server.js";
@@ -1042,6 +1043,7 @@ function registerAllTools(mcpServer: McpServer, policySnapshot: typeof policy, b
   registerWebBrowserBridgeTools(mcpServer, authConfig);
   registerWindowTools(mcpServer, authConfig);
   registerWebDomainBridgeTools(mcpServer, authConfig);
+  registerWindowsWebAuthTools(mcpServer, authConfig);
   registerWebArtifactImportTool(mcpServer, authConfig);
   registerMobileEdgeServerTool(mcpServer, policySnapshot, authConfig);
   registerVisualGalleryServerTool(mcpServer, policySnapshot, authConfig);

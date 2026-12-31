@@ -135,6 +135,8 @@ export const consoleToolNames = [
   "read_.web.form.extract",
   "write.web.form.proposal.preview",
   "write.web.form.fill",
+  "write.web.auth.login.preview",
+  "write.web.auth.login",
   "write.web.form.upload",
   "write.web.artifact.import",
   "write.web.form.review.snapshot",

@@ -59,11 +59,21 @@
     },
     {
       "canonicalName": "read_.web.page.capture.dom",
-      "risk": "read_", "domain": "web", "technology": "domain", "mixedRisk": false, "mutatesBrowser": false, "allowMutationRegistration": false
+      "risk": "read_",
+      "domain": "web",
+      "technology": "domain",
+      "mixedRisk": false,
+      "mutatesBrowser": false,
+      "allowMutationRegistration": false
     },
     {
       "canonicalName": "read_.web.page.capture.form",
-      "risk": "read_", "domain": "web", "technology": "domain", "mixedRisk": false, "mutatesBrowser": false, "allowMutationRegistration": false
+      "risk": "read_",
+      "domain": "web",
+      "technology": "domain",
+      "mixedRisk": false,
+      "mutatesBrowser": false,
+      "allowMutationRegistration": false
     },
     {
       "canonicalName": "read_.web.page.wait",
@@ -120,6 +130,24 @@
       "allowMutationRegistration": true
     },
     {
+      "canonicalName": "write.web.auth.login.preview",
+      "risk": "write",
+      "domain": "web",
+      "technology": "domain",
+      "mixedRisk": false,
+      "mutatesBrowser": false,
+      "allowMutationRegistration": true
+    },
+    {
+      "canonicalName": "write.web.auth.login",
+      "risk": "write",
+      "domain": "web",
+      "technology": "domain",
+      "mixedRisk": false,
+      "mutatesBrowser": true,
+      "allowMutationRegistration": true
+    },
+    {
       "canonicalName": "write.web.artifact.import",
       "risk": "write",
       "domain": "web",
@@ -157,4 +185,3 @@
     }
   ]
 }
-
