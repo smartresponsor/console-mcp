@@ -204,8 +204,13 @@ export function registerWebDomainBridgeTools(server: McpServer, authConfig: Cons
       }
       if (consoleName === "write.web.browser.bind" && typeof domainInput.targetId === "string") {
         const targetId = domainInput.targetId;
+        const isolatedWorker = resolveWebWorkerUrl("isolated");
+        const visibleWorker = resolveWebWorkerUrl("visible");
+        const searchedSessions = planExactWebTargetBindingSessions(
+          process.platform, isolatedWorker.ok ? isolatedWorker.url : null, visibleWorker.ok ? visibleWorker.url : null,
+        );
         const matches: Array<"isolated" | "visible"> = [];
-        for (const session of ["isolated", "visible"] as const) {
+        for (const session of searchedSessions) {
           const inventory = await callWebDomainWorker({
             ...definition,
             route: "/browser-targets",
@@ -223,7 +228,7 @@ export function registerWebDomainBridgeTools(server: McpServer, authConfig: Cons
             ok: false,
             status: matches.length === 0 ? "WEB_TARGET_NOT_FOUND_IN_ANY_SESSION" : "WEB_TARGET_AMBIGUOUS_SESSION",
             targetId,
-            searchedSessions: ["isolated", "visible"],
+            searchedSessions,
             automatic_retry_allowed: false,
           });
         }
@@ -419,6 +424,19 @@ async function callWebDomainWorker(definition: WebDomainDefinition, payload: unk
       recommended_action: "Check worker/CDP health and recapture the page before deciding whether to retry; a timed-out mutation may still complete.",
     };
   }
+}
+
+// Windows owns one physical visible Browser Worker behind two compatibility aliases.
+// Collapse only identical validated worker URLs on Windows; never collapse separate
+// Linux workers (including paired/admitted lanes) or grants.
+export function planExactWebTargetBindingSessions(
+  platform: string, isolatedUrl: URL | null, visibleUrl: URL | null,
+): Array<"isolated" | "visible"> {
+  if (platform === "win32" && isolatedUrl !== null && visibleUrl !== null
+      && isolatedUrl.href === visibleUrl.href) {
+    return ["visible"];
+  }
+  return ["isolated", "visible"];
 }
 
 function resolveWebWorkerUrl(browserSession: "isolated" | "visible" | "background" | "grants" = "isolated"): { ok: true; url: URL } | { ok: false; error: string } {
