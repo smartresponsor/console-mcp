@@ -72,7 +72,7 @@ async function runNode(args) {
       cwd: root,
       // Only the spawned fixture runner receives the isolated checkout as an
       // approved root. No production policy file or parent environment changes.
-      env: { ...process.env, CONSOLE_MCP_WORKSPACE_ROOT: root },
+      env: { ...process.env, CONSOLE_MCP_WORKSPACE_ROOT: root, CONSOLE_MCP_EXTRA_ALLOWED_ROOTS: "" },
       windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"],
     });
