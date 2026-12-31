@@ -18,7 +18,7 @@ function Assert-DirectHotfixProviderPin {
 # profile selects a narrowly reviewed exact candidate and targeted tests.
 function Assert-DirectHotfixProfile {
     param([string]$Profile,[string]$Sha)
-    if($Profile -cne 'windows-web-auth' -or $Sha -cne '5b8fdc162d35ba262482e5d0d7bac808db21b431'){throw 'HOTFIX_PROFILE_NOT_ADMITTED'}
+    if($Profile -cne 'windows-web-auth' -or $Sha -cne 'fe642b3ecebc062dfcf584ca44154713b737f0ec'){throw 'HOTFIX_PROFILE_NOT_ADMITTED'}
 }
 function Invoke-DirectHotfixV3 {
     param($Request)
