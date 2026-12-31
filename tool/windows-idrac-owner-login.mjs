@@ -61,18 +61,48 @@ export function loginFields(spec, username, password, submit) {
   try { button.click(); } catch { setter.call(pass,''); return false; }
   return true;
 }
-export function authenticatedProof(origin,secret) {
-  if(window!==window.top||location.origin!==origin||/login|expired|error/i.test(location.pathname)||!secret)return false;
+// Verify the same exact device and session without returning document contents.
+// Nested same-origin frames are permitted; unknown frames and credential
+// fields/echoes are a hard refusal.
+export function authenticatedProof(origin,secret,tag) {
+  if(window!==window.top||location.origin!==origin||/expired|error/i.test(location.pathname)||!secret)return false;
+  let logout=false,dashboard=false,device=false;
   const check=(doc,href)=>{
-    if(doc.querySelector('input[type=password]')||href.includes(secret)||doc.documentElement?.innerHTML.includes(secret)||
+    if(new URL(href).origin!==origin||Array.from(doc.querySelectorAll('input[type=password]')).some(x=>x.value||x.getClientRects().length)||href.includes(secret)||doc.documentElement?.innerHTML.includes(secret)||
       Array.from(doc.querySelectorAll('input,textarea')).some(n=>String(n.value??'').includes(secret)))return false;
+    const text=doc.body?.innerText??'';
+    const title=doc.title??'';
+    logout||=/\b(log\s*out|logout|sign\s*out)\b/i.test(text)||Array.from(doc.querySelectorAll('[title*=logout i],[id*=logout i]')).some(x=>x.getClientRects().length);
+    dashboard||=/system summary|server overview|virtual console|idrac settings/i.test(text);
+    device||=(title+' '+text).toUpperCase().includes(String(tag).toUpperCase())&&/iDRAC|PowerEdge/i.test(title+' '+text);
     for(const frame of doc.querySelectorAll('iframe,frame')){
       try{if(!frame.contentDocument||!check(frame.contentDocument,frame.contentWindow.location.href))return false;}catch{return false;}
     }
     return true;
   };
+  return check(document,location.href)&&logout&&dashboard&&device;
+}
+export function selectAuthenticatedTarget(entries,spec) {
+  const matches=entries.filter(t=>t.id===spec.id&&t.type==='page'&&
+    new URL(t.url).origin===spec.origin&&t.webSocketDebuggerUrl===`ws://127.0.0.1:${port}/devtools/page/${spec.id}`);
+  if(matches.length!==1)refuse('IDRAC_AUTH_TARGET_CHANGED');
+  return matches[0].webSocketDebuggerUrl;
+}
+// The warning is specific to iDRAC8's native Continue screen. Selecting Keep
+// Password is a separate explicit owner choice, never a password-change action.
+export function defaultPasswordWarning(origin,tag,continueApproved) {
+  if(window!==window.top||location.origin!==origin)return 'none';
   const text=document.body?.innerText??'';
-  return check(document,location.href)&&/\b(log\s*out|logout|sign\s*out)\b/i.test(text)&&/iDRAC|PowerEdge/i.test(document.title+' '+text);
+  if(!/default password|SEC0701/i.test(text))return 'none';
+  const unique=s=>{const a=document.querySelectorAll(s);return a.length===1?a[0]:null;};
+  const keep=unique('input#keeppassword[type=radio]'),change=unique('input#changepassword[type=radio]'),next=unique('a#login_continue');
+  const visible=x=>x&&x.isConnected&&!x.disabled&&x.getClientRects().length>0&&getComputedStyle(x).visibility==='visible';
+  if(!(document.title+' '+text).toUpperCase().includes(tag.toUpperCase())||
+     ![keep,change,next].every(visible)||next.innerText.trim()!=='Continue'||
+     Array.from(document.querySelectorAll('input[type=password]')).some(x=>!!x.value))return 'none';
+  if(!continueApproved)return 'pending';
+  try {keep.click();if(!keep.checked||change.checked)return 'pending';next.click();return 'continued';}
+  catch{return 'pending';}
 }
 // A bounded diagnostic returns only an enum; never expose contents, URL,
  // input values, cookies, request bodies, or the credential itself.
@@ -106,15 +136,15 @@ async function cdp(url) {
 async function main() {
   if(process.platform!=='win32' || process.env.DEBUG || process.env.PWDEBUG || process.env.NODE_OPTIONS ||
     process.env.NODE_V8_COVERAGE || process.env.PLAYWRIGHT_TRACE_DIR) refuse('IDRAC_AUTH_LOCAL_WINDOWS_ONLY');
-  const [address,tag,id,username,pin='',mode='login',expectedInstance='',authority='operator']=process.argv.slice(2);
-  if(!['login','preflight'].includes(mode)) refuse();
+  const [address,tag,id,username,pin='',mode='login',expectedInstance='',authority='operator',keepWarning='no']=process.argv.slice(2);
+  if(!['login','preflight','verify'].includes(mode)||!['yes','no'].includes(keepWarning)||(mode==='verify'&&authority!=='operator'))refuse();
   if(!/^[a-zA-Z0-9_.-]{1,32}$/.test(username) || (pin&&!/^[a-f0-9]{64}$/i.test(pin))) refuse();
   const expected=exactEndpoint(address,tag,id);
   const verifyInstance=async()=>{if(expectedInstance){const v=await (await fetch('http://127.0.0.1:9223/json/version',{signal:AbortSignal.timeout(3000)})).json();if(v.webSocketDebuggerUrl!=='ws://127.0.0.1:9223'+expectedInstance)refuse('IDRAC_AUTH_TARGET_CHANGED');}};
   await verifyInstance();
   const inventory=async()=>await (await fetch('http://127.0.0.1:9223/json/list',{signal:AbortSignal.timeout(3000)})).json();
-  const entries=await inventory(); const spec=selectLoginView(entries,expected);
-  const conn=await cdp(selectTarget(entries,spec)); let password='';
+  const entries=await inventory(); const spec=mode==='verify'?expected:selectLoginView(entries,expected);
+  const conn=await cdp(mode==='verify'?selectAuthenticatedTarget(entries,spec):selectTarget(entries,spec)); let password='';
   try{
     await conn.call('Security.enable');const security=await conn.tls();
     if(!certificateAccepted(security,pin)){
@@ -126,6 +156,22 @@ async function main() {
         process.exitCode=1;return;
       }
       refuse('IDRAC_AUTH_TLS_NOT_VERIFIED');
+    }
+    if(mode==='verify'){
+      // Local owner recovery, no login submission, no field writes, no action.
+      process.stdout.write('IDRAC_AUTH_PASSWORD_REQUIRED\n');
+      for await(const chunk of process.stdin){password+=chunk;if(password.length>128)refuse();}
+      if(!password||/[\r\n\0]/.test(password))refuse();
+      await verifyInstance();selectAuthenticatedTarget(await inventory(),spec);
+      if(!certificateAccepted(await conn.tls(),pin))refuse('IDRAC_AUTH_TLS_NOT_VERIFIED');
+      const page=await conn.call('Runtime.evaluate',{expression:'window',returnByValue:false});
+      if(!page.result?.objectId)refuse();
+      const proof=await conn.call('Runtime.callFunctionOn',{objectId:page.result.objectId,functionDeclaration:authenticatedProof.toString(),
+        arguments:[{value:spec.origin},{value:password},{value:spec.tag}],returnByValue:true});
+      if(proof.result?.value!==true||proof.exceptionDetails)refuse('IDRAC_AUTH_POSTLOGIN_PROOF_MISSING');
+      await verifyInstance();selectAuthenticatedTarget(await inventory(),spec);
+      if(!certificateAccepted(await conn.tls(),pin))refuse('IDRAC_AUTH_TLS_NOT_VERIFIED');
+      password='';process.stdout.write('IDRAC_AUTHENTICATED_VERIFIED\n');return;
     }
     const win=await conn.call('Runtime.evaluate',{expression:'window',returnByValue:false});
     if (!win.result?.objectId) refuse();
@@ -144,23 +190,39 @@ async function main() {
     if(!await run(password,true))refuse('IDRAC_AUTH_FORM_REJECTED');
     // No DOM, URLs containing session tokens, screenshots, cookies, or credential
     // fields are returned. A same-origin departure from login is only a handoff.
-    let observed='IDRAC_AUTH_SUBMITTED_OUTCOME_UNKNOWN';
-    for(let i=0;i<15;i++){
+    let observed='IDRAC_AUTH_SUBMITTED_OUTCOME_UNKNOWN',warningContinued=false;
+    for(let i=0;i<18;i++){
       await new Promise(resolve=>setTimeout(resolve,1000));
       const t=(await inventory()).find(t=>t.id===id);
       if(!t){observed='IDRAC_AUTH_TARGET_DISAPPEARED';continue;}
       if(new URL(t.url).origin!==spec.origin){observed='IDRAC_AUTH_TARGET_CHANGED';break;}
-      if(!new URL(t.url).pathname.toLowerCase().includes('login')){
-        if(authority==='mcp'){
+      if(authority==='mcp'){
+        try {
           const fresh=await conn.call('Runtime.evaluate',{expression:'window',returnByValue:false});
-          if(!fresh.result?.objectId)refuse();
-          const r=await conn.call('Runtime.callFunctionOn',{objectId:fresh.result.objectId,
-            functionDeclaration:authenticatedProof.toString(),arguments:[{value:spec.origin},{value:password}],returnByValue:true});
-          if(r.result?.value===true && !r.exceptionDetails){await verifyInstance();password='';process.stdout.write('IDRAC_AUTHENTICATED_VERIFIED\n');return;}
-        }else{process.stdout.write('IDRAC_AUTH_SUBMITTED_SAME_ORIGIN_VERIFY_IN_BROWSER\n');return;}
+          if(fresh.result?.objectId){
+            const r=await conn.call('Runtime.callFunctionOn',{objectId:fresh.result.objectId,
+              functionDeclaration:authenticatedProof.toString(),arguments:[{value:spec.origin},{value:password},{value:spec.tag}],returnByValue:true});
+            if(r.result?.value===true&&!r.exceptionDetails){
+              await verifyInstance();selectAuthenticatedTarget(await inventory(),spec);
+              if(!certificateAccepted(await conn.tls(),pin))refuse('IDRAC_AUTH_TLS_NOT_VERIFIED');
+              password='';process.stdout.write('IDRAC_AUTHENTICATED_VERIFIED\n');return;
+            }
+          }
+        }catch{ /* navigation may replace the document; quarantine stays intact */ }
+      }else if(!new URL(t.url).pathname.toLowerCase().includes('login')){
+        process.stdout.write('IDRAC_AUTH_SUBMITTED_SAME_ORIGIN_VERIFY_IN_BROWSER\n');return;
       }
       if(authority==='mcp'){
         try {
+          if(!warningContinued){
+            const page=await conn.call('Runtime.evaluate',{expression:'window',returnByValue:false});
+            if(page.result?.objectId){
+              const warning=await conn.call('Runtime.callFunctionOn',{objectId:page.result.objectId,functionDeclaration:defaultPasswordWarning.toString(),
+                arguments:[{value:spec.origin},{value:spec.tag},{value:keepWarning==='yes'}],returnByValue:true});
+              if(warning.result?.value==='pending'){observed='IDRAC_AUTH_DEFAULT_PASSWORD_WARNING';break;}
+              if(warning.result?.value==='continued'){warningContinued=true;continue;}
+            }
+          }
           const d=await conn.call('Runtime.evaluate',{expression:`(${postLoginObservation.toString()})(${JSON.stringify(spec.origin)})`,returnByValue:true});
           const code=d.result?.value;
           if(['IDRAC_AUTH_TARGET_CHANGED','IDRAC_AUTH_LOGIN_REJECTED','IDRAC_AUTH_ACCOUNT_LOCKED','IDRAC_AUTH_LOGIN_FORM_REMAINS','IDRAC_AUTH_POSTLOGIN_PROOF_MISSING'].includes(code)) observed=code;

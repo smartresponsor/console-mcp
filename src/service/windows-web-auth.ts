@@ -28,7 +28,7 @@ export function windowsWebAuthQuarantined(): boolean {
   try { lstatSync(join(root,"SmartResponse-ConsoleWebAuth","auth-quarantine")); return true; }
   catch(e){return (e as NodeJS.ErrnoException).code!=="ENOENT";}
 }
-type Request = { credentialRef:string; expectedOrigin:string; expectedTargetId:string };
+type Request = { credentialRef:string; expectedOrigin:string; expectedTargetId:string; keepDefaultPassword?:boolean };
 type Reply = {ok:boolean;status:string;approvalReceiptId?:string;automatic_retry_allowed:false};
 type ProviderReply = {ok:boolean;status:string;policyHash?:string;origin?:string};
 type Provider = (mode:"preview"|"login",input:Request,admission:Admission,policyHash?:string)=>Promise<ProviderReply>;
@@ -42,19 +42,21 @@ function approvedOrigin(value:string):boolean {
   } catch{return false;}
 }
 export function exactRequest(input:Request):boolean {
-  return /^[A-Za-z0-9_-]{1,64}$/.test(input.credentialRef) && /^[A-Fa-f0-9]{32}$/.test(input.expectedTargetId) && approvedOrigin(input.expectedOrigin);
+  return /^[A-Za-z0-9_-]{1,64}$/.test(input.credentialRef) && /^[A-Fa-f0-9]{32}$/.test(input.expectedTargetId) && approvedOrigin(input.expectedOrigin) && (input.keepDefaultPassword===undefined || typeof input.keepDefaultPassword==="boolean");
 }
 const allowedStatuses = new Set(["WEB_AUTH_PROFILE_READY","WEB_AUTHENTICATED_VERIFIED","WEB_AUTH_WINDOWS_ONLY","WEB_AUTH_PROVIDER_DENIED",
   "WEB_AUTH_PROFILE_NOT_ENROLLED","WEB_AUTH_PROFILE_CUSTODY","WEB_AUTH_PROFILE_INVALID","WEB_AUTH_ORIGIN_INVALID","WEB_AUTH_APPROVAL_STALE",
   "WEB_AUTH_BROWSER_NOT_VERIFIED","WEB_AUTH_PREFLIGHT_DENIED","WEB_AUTH_LOCAL_RECONCILIATION_REQUIRED",
   "WEB_AUTH_LOGIN_FORM_REMAINS_RECONCILIATION_REQUIRED","WEB_AUTH_LOGIN_REJECTED_RECONCILIATION_REQUIRED",
   "WEB_AUTH_ACCOUNT_LOCKED_RECONCILIATION_REQUIRED","WEB_AUTH_POSTLOGIN_PROOF_MISSING_RECONCILIATION_REQUIRED",
-  "WEB_AUTH_TARGET_DISAPPEARED_RECONCILIATION_REQUIRED","WEB_AUTH_FORM_REJECTED_RECONCILIATION_REQUIRED"]);
+  "WEB_AUTH_TARGET_DISAPPEARED_RECONCILIATION_REQUIRED","WEB_AUTH_FORM_REJECTED_RECONCILIATION_REQUIRED",
+  "WEB_AUTH_DEFAULT_PASSWORD_WARNING_RECONCILIATION_REQUIRED"]);
 const provider:Provider=async (mode,input,proof,hash)=>{
   const script=fileURLToPath(new URL("../../ops/windows/runtime/windows-web-auth-provider.ps1",import.meta.url));
   const args=["-NoProfile","-NonInteractive","-File",script,"-Mode",mode,"-CredentialRef",input.credentialRef,"-Origin",input.expectedOrigin,
     "-TargetId",input.expectedTargetId,"-ExpectedBrowserInstance",proof.instance];
   if(hash)args.push("-ExpectedPolicyHash",hash);
+  if(mode==="login"&&input.keepDefaultPassword===true)args.push("-KeepDefaultPassword");
   let stdout:string;
   try {stdout=(await execute("pwsh",args,{windowsHide:true,timeout:45000,maxBuffer:8192})).stdout;}
   catch(e){stdout=String((e as {stdout?:unknown}).stdout??"");}
@@ -82,7 +84,8 @@ export class WindowsWebAuth {
     const r=this.receipts.get(id);
     if(!approved||!proof||!exactRequest(input)||!r||r.expiry<=this.now()||
       JSON.stringify(r.admission)!==JSON.stringify(proof)||r.request.credentialRef!==input.credentialRef||
-      r.request.expectedOrigin!==input.expectedOrigin||r.request.expectedTargetId!==input.expectedTargetId)return fixed("WEB_AUTH_APPROVAL_REQUIRED");
+      r.request.expectedOrigin!==input.expectedOrigin||r.request.expectedTargetId!==input.expectedTargetId||
+      !!r.request.keepDefaultPassword!==!!input.keepDefaultPassword)return fixed("WEB_AUTH_APPROVAL_REQUIRED");
     this.receipts.delete(id);
     const p=await this.invoke("login",input,proof,r.policyHash);
     return fixed(p.status,p.ok&&p.status==="WEB_AUTHENTICATED_VERIFIED");

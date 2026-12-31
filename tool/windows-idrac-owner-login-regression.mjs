@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { exactEndpoint, selectTarget, selectLoginView, certificateAccepted, loginFields, postLoginObservation } from './windows-idrac-owner-login.mjs';
+import { exactEndpoint, selectTarget, selectLoginView, certificateAccepted, loginFields, postLoginObservation, authenticatedProof, defaultPasswordWarning, selectAuthenticatedTarget } from './windows-idrac-owner-login.mjs';
 const id='A'.repeat(32),spec=exactEndpoint('192.168.0.11','TEST123',id);
 const fake={id,type:'page',url:spec.url,title:'idrac-TEST123 - iDRAC8 - Login',
   webSocketDebuggerUrl:'ws://127.0.0.1:9223/devtools/page/'+id};
@@ -78,5 +78,48 @@ test('post-login diagnostics expose fixed codes only, not document or credential
     assert.equal(postLoginObservation(spec.origin),'IDRAC_AUTH_ACCOUNT_LOCKED');
     location.origin='https://example.invalid';
     assert.equal(postLoginObservation(spec.origin),'IDRAC_AUTH_TARGET_CHANGED');
+  }finally{for(const key of ['window','location','document','getComputedStyle'])delete globalThis[key];}
+});
+
+test('verified dashboard keeps the exact target and refuses echoes or visible password fields',()=>{
+  const target={...fake,url:spec.origin+'/start.html'};
+  assert.equal(selectAuthenticatedTarget([target],spec),fake.webSocketDebuggerUrl);
+  assert.throws(()=>selectAuthenticatedTarget([{...target,url:'https://wrong.invalid/start.html'}],spec));
+  globalThis.window={};window.top=window;
+  globalThis.location={origin:spec.origin,href:target.url,pathname:'/start.html'};
+  let fields=[],frames=[];
+  const body={innerText:'System Summary iDRAC TEST123 Logout'};
+  globalThis.document={title:'idrac-TEST123 - iDRAC8',body,documentElement:{innerHTML:'dashboard markup'},
+    querySelectorAll:s=>s==='input[type=password]'?fields:s==='iframe,frame'?frames:[]};
+  try{
+    assert.equal(authenticatedProof(spec.origin,'synthetic-secret',spec.tag),true);
+    assert.equal(authenticatedProof(spec.origin,'synthetic-secret','WRONG00'),false);
+    fields=[{value:'',getClientRects:()=>[1]}];
+    assert.equal(authenticatedProof(spec.origin,'synthetic-secret',spec.tag),false);
+    fields=[{value:'synthetic-secret',getClientRects:()=>[]}];
+    assert.equal(authenticatedProof(spec.origin,'synthetic-secret',spec.tag),false);
+    fields=[];
+    document.documentElement.innerHTML='synthetic-secret';
+    assert.equal(authenticatedProof(spec.origin,'synthetic-secret',spec.tag),false);
+    document.documentElement.innerHTML='dashboard markup';
+    frames=[{contentDocument:null}];
+    assert.equal(authenticatedProof(spec.origin,'synthetic-secret',spec.tag),false);
+  }finally{for(const key of ['window','location','document'])delete globalThis[key];}
+});
+test('default-password warning needs exact controls and explicit Keep Password approval',()=>{
+  let clicks=0;
+  const visible=()=>({isConnected:true,getClientRects:()=>[1],checked:false});
+  const keep=visible(),change=visible(),next={...visible(),innerText:'Continue'};
+  change.checked=true;keep.click=()=>{clicks++;keep.checked=true;change.checked=false};
+  next.click=()=>{clicks++};
+  const map=new Map([['input#keeppassword[type=radio]',keep],['input#changepassword[type=radio]',change],['a#login_continue',next]]);
+  globalThis.window={};window.top=window;
+  globalThis.location={origin:spec.origin};
+  globalThis.getComputedStyle=()=>({visibility:'visible'});
+  globalThis.document={title:fake.title,body:{innerText:'Default password warning'},querySelectorAll:s=>map.has(s)?[map.get(s)]:[]};
+  try{
+    assert.equal(defaultPasswordWarning(spec.origin,spec.tag,false),'pending');assert.equal(clicks,0);
+    assert.equal(defaultPasswordWarning(spec.origin,'WRONG00',true),'none');assert.equal(clicks,0);
+    assert.equal(defaultPasswordWarning(spec.origin,spec.tag,true),'continued');assert.equal(clicks,2);
   }finally{for(const key of ['window','location','document','getComputedStyle'])delete globalThis[key];}
 });

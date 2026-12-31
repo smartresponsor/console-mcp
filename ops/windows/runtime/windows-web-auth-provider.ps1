@@ -1,7 +1,7 @@
 # Trusted local Windows credential provider. Not an MCP script-run entry point.
 [CmdletBinding()]
 param(
- [Parameter(Mandatory)][ValidateSet('enroll','preview','login','reconcile')][string]$Mode,
+ [Parameter(Mandatory)][ValidateSet('enroll','preview','login','reconcile','reconcile-authenticated')][string]$Mode,
  [Parameter(Mandatory)][ValidatePattern('^[A-Za-z0-9_-]{1,64}$')][string]$CredentialRef,
  [string]$Origin,
  [string]$ServiceTag,
@@ -10,7 +10,8 @@ param(
  [string]$TargetId,
  [string]$ExpectedBrowserInstance,
  [string]$ExpectedPolicyHash,
- [switch]$ConfirmReconciled
+ [switch]$ConfirmReconciled,
+ [switch]$KeepDefaultPassword
 )
 $ErrorActionPreference='Stop'
 if (-not $IsWindows) { Write-Output '{"status":"WEB_AUTH_WINDOWS_ONLY","ok":false}'; exit 1 }
@@ -78,7 +79,19 @@ try{
  }
  if(-not (Test-Path -LiteralPath $root) -or -not (Test-Path -LiteralPath $policyPath) -or -not (Test-Path -LiteralPath $secretPath)){throw 'WEB_AUTH_PROFILE_NOT_ENROLLED'}
  AssertPrivate $root $true
- if(Test-Path -LiteralPath $barrier){throw 'WEB_AUTH_LOCAL_RECONCILIATION_REQUIRED'}
+ $reconcileAuthenticated=$Mode -eq 'reconcile-authenticated'
+ if($reconcileAuthenticated){
+  if([Console]::IsInputRedirected -or -not $ConfirmReconciled){throw 'WEB_AUTH_INTERACTIVE_RECONCILIATION_REQUIRED'}
+  AssertPrivate $barrier $false
+  $record=Get-Content -LiteralPath $barrier -Raw|ConvertFrom-Json
+  if($record.targetId -cne $TargetId -or $TargetId -notmatch '^[A-Fa-f0-9]{32}$'){throw 'WEB_AUTH_RECONCILIATION_TARGET_MISMATCH'}
+  $barrierHash=(Get-FileHash -LiteralPath $barrier -Algorithm SHA256).Hash
+  $v=Invoke-RestMethod -Uri 'http://127.0.0.1:9223/json/version' -TimeoutSec 5
+  if($v.webSocketDebuggerUrl -notmatch '^ws://127\.0\.0\.1:9223(/devtools/browser/[a-f0-9-]+)$'){throw 'WEB_AUTH_BROWSER_NOT_VERIFIED'}
+  $ExpectedBrowserInstance=$Matches[1]
+  $ack=Read-Host 'After reviewing the exact authenticated tab and local traces, type REVIEWED'
+  if($ack -cne 'REVIEWED'){throw 'WEB_AUTH_INTERACTIVE_RECONCILIATION_REQUIRED'}
+ }elseif(Test-Path -LiteralPath $barrier){throw 'WEB_AUTH_LOCAL_RECONCILIATION_REQUIRED'}
  AssertPrivate $policyPath $false;AssertPrivate $secretPath $false
  if((Get-Item -LiteralPath $policyPath).Length -gt 4096 -or (Get-Item -LiteralPath $secretPath).Length -gt 16384){throw 'WEB_AUTH_PROFILE_CUSTODY'}
  $hashText=(Get-FileHash -LiteralPath $policyPath -Algorithm SHA256).Hash+(Get-FileHash -LiteralPath $secretPath -Algorithm SHA256).Hash
@@ -97,8 +110,10 @@ try{
  $node=(Get-Command node -CommandType Application).Source
  $child=Join-Path $PSScriptRoot '../../../tool/windows-idrac-owner-login.mjs'
  $info=[Diagnostics.ProcessStartInfo]::new($node);$info.UseShellExecute=$false;$info.RedirectStandardInput=$true;$info.RedirectStandardOutput=$true;$info.RedirectStandardError=$true
- $childMode=if($Mode -eq 'preview'){'preflight'}else{'login'}
- foreach($arg in @($child,([uri]$Origin).Host,$policy.serviceTag,$TargetId.ToUpperInvariant(),$policy.username,$policy.certificateSha256,$childMode,$ExpectedBrowserInstance,'mcp')){$info.ArgumentList.Add([string]$arg)}
+ $childMode=if($Mode -eq 'preview'){'preflight'}elseif($reconcileAuthenticated){'verify'}else{'login'}
+ $authority=if($reconcileAuthenticated){'operator'}else{'mcp'}
+ $keep=if($KeepDefaultPassword -and $Mode -eq 'login'){'yes'}else{'no'}
+ foreach($arg in @($child,([uri]$Origin).Host,$policy.serviceTag,$TargetId.ToUpperInvariant(),$policy.username,$policy.certificateSha256,$childMode,$ExpectedBrowserInstance,$authority,$keep)){$info.ArgumentList.Add([string]$arg)}
  $proc=[Diagnostics.Process]::Start($info);$secret=$null;$bstr=[IntPtr]::Zero
  try{
   $line=$proc.StandardOutput.ReadLine()
@@ -109,9 +124,11 @@ try{
   if($line -ne 'IDRAC_AUTH_PASSWORD_REQUIRED'){throw 'WEB_AUTH_PREFLIGHT_DENIED'}
   # Durable barrier exists before resolving or transmitting the password. CreateNew
   # prevents races, and a failed/uncertain operation never clears the barrier.
-  $marker=[IO.File]::Open($barrier,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
-  try{$data=[Text.Encoding]::UTF8.GetBytes(([ordered]@{targetId=$TargetId;createdAt=[DateTime]::UtcNow.ToString('o')}|ConvertTo-Json -Compress));$marker.Write($data);$marker.Flush($true)}finally{$marker.Dispose()}
-  PrivateAcl $barrier $false
+  if(-not $reconcileAuthenticated){
+   $marker=[IO.File]::Open($barrier,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+   try{$data=[Text.Encoding]::UTF8.GetBytes(([ordered]@{targetId=$TargetId;createdAt=[DateTime]::UtcNow.ToString('o')}|ConvertTo-Json -Compress));$marker.Write($data);$marker.Flush($true)}finally{$marker.Dispose()}
+   PrivateAcl $barrier $false
+  }
   AssertPrivate $secretPath $false
   $secret=ConvertTo-SecureString (Get-Content -LiteralPath $secretPath -Raw)
   $bstr=[Runtime.InteropServices.Marshal]::SecureStringToBSTR($secret)
@@ -127,12 +144,17 @@ try{
     'IDRAC_AUTH_POSTLOGIN_PROOF_MISSING'='WEB_AUTH_POSTLOGIN_PROOF_MISSING_RECONCILIATION_REQUIRED'
     'IDRAC_AUTH_TARGET_DISAPPEARED'='WEB_AUTH_TARGET_DISAPPEARED_RECONCILIATION_REQUIRED'
     'IDRAC_AUTH_FORM_REJECTED'='WEB_AUTH_FORM_REJECTED_RECONCILIATION_REQUIRED'
+    'IDRAC_AUTH_DEFAULT_PASSWORD_WARNING'='WEB_AUTH_DEFAULT_PASSWORD_WARNING_RECONCILIATION_REQUIRED'
    }
    if($line -and $diagnostics.ContainsKey($line)){throw $diagnostics[$line]}
    throw 'WEB_AUTH_LOCAL_RECONCILIATION_REQUIRED'
   }
+  if($reconcileAuthenticated){
+   AssertPrivate $barrier $false
+   if((Get-FileHash -LiteralPath $barrier -Algorithm SHA256).Hash -cne $barrierHash){throw 'WEB_AUTH_LOCAL_RECONCILIATION_REQUIRED'}
+  }
   Remove-Item -LiteralPath $barrier
-  FixedStatus 'WEB_AUTHENTICATED_VERIFIED' $true;exit 0
+  FixedStatus $(if($reconcileAuthenticated){'WEB_AUTH_RECONCILED_AUTHENTICATED'}else{'WEB_AUTHENTICATED_VERIFIED'}) $true;exit 0
  }finally{
   if($bstr -ne [IntPtr]::Zero){[Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)}
   if($null -ne $secret){$secret.Dispose()}
