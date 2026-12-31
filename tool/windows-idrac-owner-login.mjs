@@ -78,7 +78,16 @@ async function main() {
   const conn=await cdp(selectTarget(await inventory(),spec)); let password='';
   try{
     await conn.call('Security.enable');const security=await conn.tls();
-    if(!certificateAccepted(security,pin))refuse('IDRAC_AUTH_TLS_NOT_VERIFIED');
+    if(!certificateAccepted(security,pin)){
+      if(mode==='preflight'){
+        const leaf=security?.certificateSecurityState?.certificate?.[0];
+        const fingerprint=typeof leaf==='string'?createHash('sha256').update(Buffer.from(leaf,'base64')).digest('hex'):null;
+        process.stdout.write(JSON.stringify({status:'IDRAC_AUTH_TLS_NOT_VERIFIED',securityState:security?.securityState??null,
+          certificateSha256ObservedUntrusted:fingerprint})+'\n');
+        process.exitCode=1;return;
+      }
+      refuse('IDRAC_AUTH_TLS_NOT_VERIFIED');
+    }
     const win=await conn.call('Runtime.evaluate',{expression:'window',returnByValue:false});
     if (!win.result?.objectId) refuse();
     const run=async (secret,submit)=>{const r=await conn.call('Runtime.callFunctionOn',{

@@ -32,8 +32,14 @@ $secret = $null; $bstr = [IntPtr]::Zero
 try {
   $line = $proc.StandardOutput.ReadLine()
   if ($PreflightOnly) {
-    if (-not $proc.WaitForExit(15000) -or $line -notmatch '^IDRAC_AUTH_[A-Z_]+$') { throw 'IDRAC_AUTH_PREFLIGHT_UNKNOWN' }
-    Write-Output $line; exit $proc.ExitCode
+    if (-not $proc.WaitForExit(15000)) { throw 'IDRAC_AUTH_PREFLIGHT_UNKNOWN' }
+    if ($line -match '^IDRAC_AUTH_[A-Z_]+$') { Write-Output $line; exit $proc.ExitCode }
+    $report = $line | ConvertFrom-Json -ErrorAction Stop
+    if ($report.status -ne 'IDRAC_AUTH_TLS_NOT_VERIFIED' -or
+        ($report.securityState -and $report.securityState -notmatch '^(secure|insecure|neutral|insecure-broken|unknown)$') -or
+        ($report.certificateSha256ObservedUntrusted -and $report.certificateSha256ObservedUntrusted -notmatch '^[a-f0-9]{64}$')) { throw 'IDRAC_AUTH_PREFLIGHT_UNKNOWN' }
+    [pscustomobject]@{ status=$report.status; securityState=$report.securityState; certificateSha256ObservedUntrusted=$report.certificateSha256ObservedUntrusted } | ConvertTo-Json -Compress
+    exit $proc.ExitCode
   }
   if ($line -ne 'IDRAC_AUTH_PASSWORD_REQUIRED') { throw "IDRAC_AUTH_PREFLIGHT_FAILED: $line" }
   $secret = Read-Host "Password for $Username at https://$Address (one login only)" -AsSecureString
