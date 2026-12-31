@@ -30,6 +30,10 @@ function Assert-ReleaseV3ActivationGates {
     $reportLane=if($report.lane){$report.lane}else{'release'}
     $candidateLane=if($State.candidate.lane){$State.candidate.lane}else{'release'}
     if($reportLane -cne $candidateLane -or ($candidateLane -eq 'hotfix' -and $report.profile -cne $State.candidate.profile)){throw 'RELEASE_VALIDATION_LANE_MISMATCH'}
+    if($candidateLane -eq 'hotfix'){
+        $null=Assert-DirectHotfixProviderPin $State.candidate.providerPin
+        if($report.providerPin.sha256 -cne $State.candidate.providerPin.sha256 -or $report.providerPin.path -ine $State.candidate.providerPin.path){throw 'HOTFIX_PROVIDER_DRIFT'}
+    }
     if(-not $report.passed -or $report.sha -cne $State.candidate.sha -or $report.broker.generation -cne $State.broker.generation -or
         ([datetimeoffset]::UtcNow-[datetimeoffset]::Parse($report.at)).TotalMinutes -gt 60){throw 'RELEASE_VALIDATION_STALE'}
     if($report.files.Count -ne $State.candidate.files.Count){throw 'RELEASE_VALIDATION_CONTENT_MISMATCH'}
@@ -63,6 +67,7 @@ function Invoke-ReleaseV3Validation {
     $lock=Open-ReleaseV3Lock $directory
     try {
         $passed=$true;$configuration=Get-ReleaseV3ConfigurationDigest;$probe=$null
+        $providerPin=if($HotfixProfile){Get-DirectHotfixProviderPin}else{$null}
         Push-Location $CandidatePath
         try {
             $steps=if($HotfixProfile){@('typecheck','build','hotfix-auth','transaction','probe')}else{@('typecheck','build','test','transaction','probe')}
@@ -73,13 +78,14 @@ function Invoke-ReleaseV3Validation {
                 if($step -eq 'probe'){
                     $probe=$result.stdout | ConvertFrom-Json -AsHashtable
                     $passed=$probe.ok -and $configuration -ceq (Get-ReleaseV3ConfigurationDigest)
+                    if($HotfixProfile){$null=Assert-DirectHotfixProviderPin $providerPin}
                 }
             }
         } finally {Pop-Location}
         Assert-ReleaseV3CanonicalSource $CandidatePath $ExpectedCommit
         $null=Assert-ReleaseV3Broker
         $descriptor=Get-ReleaseV3Descriptor $CandidatePath $ExpectedCommit
-        $report=@{lane=if($HotfixProfile){'hotfix'}else{'release'};profile=$HotfixProfile;passed=$passed;sha=$ExpectedCommit;files=$descriptor.files;broker=$broker;probe=$probe;configuration=$configuration;at=[datetimeoffset]::UtcNow.ToString('o')}
+        $report=@{lane=if($HotfixProfile){'hotfix'}else{'release'};profile=$HotfixProfile;providerPin=$providerPin;passed=$passed;sha=$ExpectedCommit;files=$descriptor.files;broker=$broker;probe=$probe;configuration=$configuration;at=[datetimeoffset]::UtcNow.ToString('o')}
         Write-ReleaseV3Signed (Join-Path $directory 'validation.json') $report $key
         return @{ok=$passed;status=if($passed){'RELEASE_VALIDATED'}else{'RELEASE_VALIDATION_FAILED'};sha=$ExpectedCommit;runtime_mutated=$false}
     } finally {$lock.Dispose()}
@@ -106,6 +112,7 @@ function Invoke-ReleaseV3RuntimeActionCore {
         if($reportLane -cne $Lane -or ($Lane -eq 'hotfix' -and $report.profile -cne $Profile)){throw 'RELEASE_VALIDATION_LANE_MISMATCH'}
         if(-not $report.passed -or $report.sha -cne $Request.expected_sha -or -not $report.probe.ok){throw 'RELEASE_VALIDATE_BEFORE_PREPARE'}
         $candidate.lane=$Lane;$candidate.profile=$Profile
+        if($Lane -eq 'hotfix'){$candidate.providerPin=Assert-DirectHotfixProviderPin $report.providerPin}
         $candidate.registry=$report.probe.registry
         $candidate.browser=Get-ReleaseV3BrowserSnapshot
         $candidate.configuration=Get-ReleaseV3ConfigurationDigest
@@ -126,6 +133,8 @@ function Invoke-ReleaseV3RuntimeActionCore {
         if(-not $smoke.ok){throw 'RELEASE_AUTHENTICATED_HEALTH_REQUIRED'}
         Assert-ReleaseV3SealedIncumbent -Selected $active -Rollback $previous -Identity $identity -Health $health
         $previous.active_entry=$active.entry;$previous.incumbent=$identity
+        if($active.registry){$previous.registry=$active.registry}
+        if($active.lane -ceq 'hotfix'){$previous.lane=$active.lane;$previous.profile=$active.profile;$previous.providerPin=Assert-DirectHotfixProviderPin $active.providerPin}
     }
     if($Request.operation -in @('activate','rollback')){
         $record=Read-ReleaseV3Signed (Join-Path $directory 'transaction.json') $key

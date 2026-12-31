@@ -32,5 +32,11 @@ try {
  $script:validation=$false;$r=Invoke-DirectHotfixV3 (RequestFixture)
  Need ($r.status -eq 'HOTFIX_TARGETED_VALIDATION_FAILED' -and -not $r.runtime_mutated) 'validation refusal'
  Need (($script:calls -join ',') -ceq 'source,rollback-proof,targeted-validation') 'validation before mutation'
+ $Root=Join-Path $dir 'control';New-Item -ItemType Directory -Path $Root|Out-Null
+ $providerDir=Join-Path $dir 'Browsing/mcp-server/src';New-Item -ItemType Directory -Force -Path $providerDir|Out-Null
+ $providerFile=Join-Path $providerDir 'web-domain-tool-definitions.cjs';Set-Content -LiteralPath $providerFile 'fixture'
+ $pin=Get-DirectHotfixProviderPin;$null=Assert-DirectHotfixProviderPin $pin
+ Set-Content -LiteralPath $providerFile 'changed'
+ try{Assert-DirectHotfixProviderPin $pin;throw 'accepted'}catch{Need ($_.Exception.Message -eq 'HOTFIX_PROVIDER_DRIFT') 'changed provider must refuse'}
  'DIRECT_HOTFIX_V3_FIXTURE_PASS'
 }finally{Remove-Item -LiteralPath $dir -Recurse -Force}
