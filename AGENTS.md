@@ -23,6 +23,7 @@ This repository is the implementation of the local `console-mcp` connector. Trea
 - Do not use `3334` for ChatGPT connector diagnostics, public tunnel checks, public smoke, or OAuth debugging.
 - Do not treat a running `3334` process as drift; treat public exposure or ChatGPT use of `3334` as drift.
 - Do not develop directly on `master`; use a scoped branch such as `dev/<topic>`, `feature/<topic>`, or `fix/<topic>`.
+- Owner-authorized native Windows maintenance may independently enable or disable the release-transaction lane using the documented `release-broker-mode` command. This is not a watchdog shutdown or an alternate release authorization. Do not require a release transaction for ordinary diagnostics or watchdog availability maintenance.
 - Do not restart the live ChatGPT-facing connector after every diff or commit. This repository is developed through the same runtime it hosts.
 - For TypeScript source changes, batch the scope first, then run `typecheck`, `build`, and tests. Restart the connector only once when live MCP behavior must use the rebuilt `dist/`.
 - Documentation, tests, fixtures, and policy-only changes must not trigger a connector restart unless the user explicitly asks for a live reload.

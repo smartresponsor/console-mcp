@@ -7,9 +7,9 @@ sections below remain legacy constraints and are not executable activation autho
 ## Safety boundary
 
 The deployment controller MUST run outside the managed Node.js runtime. The
-existing interactive-session watchdog broker is the sole process authorized to
+existing interactive-session control relay is the process authorized to
 stop or start that runtime. Remote SSH/ChatGPT callers may only enqueue a
-durable, correlated request. No direct Start-Process from an SSH session.
+durable, correlated request. The release-transaction lane can be disabled independently by the local owner; ordinary watchdog and session-relay operations remain distinct. No direct Start-Process from an SSH session.
 
 ## State machine
 

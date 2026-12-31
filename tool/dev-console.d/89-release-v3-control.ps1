@@ -79,7 +79,7 @@ function Invoke-ReleaseV3Validation {
         return @{ok=$passed;status=if($passed){'RELEASE_VALIDATED'}else{'RELEASE_VALIDATION_FAILED'};sha=$ExpectedCommit;runtime_mutated=$false}
     } finally {$lock.Dispose()}
 }
-function Invoke-ReleaseV3BrokerAction {
+function Invoke-ReleaseV3BrokerActionCore {
     param($Request)
     $broker=Assert-ReleaseV3Broker
     $directory=Get-ReleaseV3Directory;$key=Get-ReleaseV3Key
