@@ -1,0 +1,49 @@
+# Direct owner hotfix lane: session relay and sealed runtime safety are shared
+# with releases, but the release lane stays disabled throughout. The pinned
+# profile selects a narrowly reviewed exact candidate and targeted tests.
+function Assert-DirectHotfixProfile {
+    param([string]$Profile,[string]$Sha)
+    if($Profile -cne 'windows-web-auth' -or $Sha -cne '5b8fdc162d35ba262482e5d0d7bac808db21b431'){throw 'HOTFIX_PROFILE_NOT_ADMITTED'}
+}
+function Invoke-DirectHotfixV3 {
+    param($Request)
+    $null=Assert-ReleaseV3Broker
+    $key=Get-ReleaseV3Key
+    $directory=Get-ReleaseV3Directory
+    $modeLock=Open-ReleaseV3ModeLock $directory
+    try {
+        $mode=Get-ReleaseV3BrokerModeSnapshot
+        if($mode.mode -cne 'disabled' -or $mode.generation -cne $Request.release_mode_generation){throw 'HOTFIX_MODE_OR_GENERATION_INVALID'}
+        if($Request.operation -cnotin @('apply','rollback') -or $Request.transaction_id -cnotmatch '^[0-9a-f]{32}$' -or ($Request.operation -eq 'apply' -and $Request.transaction_id -cne $Request.correlation_id) -or
+           $Request.correlation_id -cnotmatch '^[0-9a-f]{32}$' -or [datetimeoffset]::Parse($Request.deadline_at) -le [datetimeoffset]::UtcNow){throw 'HOTFIX_REQUEST_INVALID'}
+        if($Request.operation -eq 'rollback'){
+            if($Request.profile -cne 'windows-web-auth'){throw 'HOTFIX_PROFILE_NOT_ADMITTED'}
+            $result=Invoke-ReleaseV3RuntimeActionCore -Request $Request -Lane hotfix -Profile $Request.profile
+            $result.status='HOTFIX_'+$result.phase;return $result
+        }
+        Assert-DirectHotfixProfile $Request.profile $Request.expected_sha
+        $statePath=Join-Path $directory 'transaction.json'
+        if(Test-Path -LiteralPath $statePath){
+            $state=Read-ReleaseV3Signed $statePath $key
+            Test-ReleaseV3Receipts $state $key
+            if($state.id -ceq $Request.transaction_id){throw 'HOTFIX_REQUEST_REPLAY'}
+            if($state.phase -cnotin @('COMMITTED','ROLLED_BACK','ABORTED')){throw 'HOTFIX_RECOVERY_REQUIRED'}
+        }
+        Assert-ReleaseV3CanonicalSource $Request.candidate_path $Request.expected_sha
+        $selected=Get-ReleaseV3Selected
+        if(-not $selected -or -not $selected.root -or $selected.root -ieq $Request.candidate_path){throw 'HOTFIX_ROLLBACK_REQUIRED'}
+        # The active descriptor is signed and sealed; never invent its rollback path.
+        Test-ReleaseV3Descriptor $selected
+        $validation=Invoke-ReleaseV3Validation -CandidatePath $Request.candidate_path -ExpectedCommit $Request.expected_sha -HotfixProfile $Request.profile
+        if(-not $validation.ok){return @{ok=$false;status='HOTFIX_TARGETED_VALIDATION_FAILED';runtime_mutated=$false}}
+        if([datetimeoffset]::Parse($Request.deadline_at) -le [datetimeoffset]::UtcNow){throw 'HOTFIX_REQUEST_EXPIRED'}
+        $payload=@{operation='prepare';candidate_path=$Request.candidate_path;expected_sha=$Request.expected_sha;rollback_path=$selected.root;
+            transaction_id=$Request.transaction_id;correlation_id=$Request.correlation_id;deadline_at=$Request.deadline_at}
+        $prepared=Invoke-ReleaseV3RuntimeActionCore -Request $payload -Lane hotfix -Profile $Request.profile
+        if(-not $prepared.ok -or $prepared.phase -cne 'PREPARED'){return $prepared}
+        $payload.operation='activate'
+        $result=Invoke-ReleaseV3RuntimeActionCore -Request $payload -Lane hotfix -Profile $Request.profile
+        $result.status='HOTFIX_'+$result.phase
+        return $result
+    } finally {$modeLock.Dispose()}
+}

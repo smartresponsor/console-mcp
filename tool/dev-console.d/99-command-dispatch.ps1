@@ -16,6 +16,16 @@ switch ($Command) {
         }
         @{ok=($mode.mode -ne 'unavailable');status='RELEASE_BROKER_MODE';mode=$mode.mode;generation=$mode.generation;runtime_mutated=$false} | ConvertTo-Json
     }
+    'hotfix-v3' {
+        $submit=$EngineArgs -contains '--submit'
+        $EngineArgs=@($EngineArgs|Where-Object {$_ -cne '--submit'})
+        $payload=if($EngineArgs.Count -eq 4 -and $EngineArgs[0] -ceq 'apply'){@{operation='apply';candidate_path=$EngineArgs[1];expected_sha=$EngineArgs[2];profile=$EngineArgs[3]}}
+            elseif($EngineArgs.Count -eq 3 -and $EngineArgs[0] -ceq 'rollback'){@{operation='rollback';transaction_id=$EngineArgs[1];profile=$EngineArgs[2]}}
+            else{throw 'Expected: hotfix-v3 apply CANDIDATE FULL_SHA PROFILE | rollback TRANSACTION_ID PROFILE [--submit]'}
+        $response=Request-ServerControlAction -Action 'hotfix-v3' -ReleaseRequest $payload -TimeoutSeconds 1800 -NoWait:$submit
+        $response|ConvertTo-Json -Depth 40
+        if(-not $response.submitted -and -not $response.result.ok){exit 1}
+    }
     'release-v3' {
         $submit=$EngineArgs -contains '--submit'
         $EngineArgs=@($EngineArgs | Where-Object {$_ -cne '--submit'})
