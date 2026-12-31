@@ -43,3 +43,52 @@ Tests: `node --test tool/windows-idrac-owner-login-regression.mjs` checks exact
 target identity, certificate pinning and a synthetic login document. Native
 Windows operator validation (not live credentials) remains required before
 claiming production support.
+
+## MCP authentication capability (Windows pilot)
+
+The owner-run script above is a recovery path, **not the normal consumer flow**.
+The new Console-owned capability is available to authenticated ChatGPT, Codex
+and runner clients through the same guarded browser session:
+
+1. `write.web.auth.login.preview` accepts only `browserSession:"visible"`,
+   `credentialRef`, `expectedOrigin`, and `expectedTargetId`. It checks the
+   exact Windows browser, approved origin, enrolled profile and certificate.
+2. `write.web.auth.login` takes the identical inputs plus the one-time
+   `approvalReceiptId` and `approved:true`. The receipt expires after two
+   minutes and is bound to the authenticated consumer, target, browser instance,
+   origin and local profile generation. A successful request submits once and
+   returns a fixed, independently verified auth result, with no credential data.
+
+A first-time credential must be enrolled in the Windows user's local DPAPI
+provider (not per login). The owner can use an interactive Windows/SSH terminal:
+
+```powershell
+pwsh -NoProfile -File ops/windows/runtime/windows-web-auth-provider.ps1 -Mode enroll -CredentialRef idrac-lab -Origin https://192.168.0.11 -ServiceTag TEST123 -Username root -CertificateSha256 <independently-verified-sha256>
+```
+
+The password is requested by the secure prompt, never passed as a command argument.
+No plaintext password is accepted by the MCP schemas. A CA-trusted origin can
+omit the pin; a self-signed iDRAC certificate requires an independently verified
+pin scoped to that origin. The provider refuses expired, revoked and unrelated
+certificate errors. Profiles are outside repositories in the current Windows
+user's private DPAPI root, with protected owner/SYSTEM ACLs. No export or read
+credential MCP route exists. Browser automation is blocked during a credential
+operation by a durable local quarantine; it clears automatically only after the
+trusted process verifies authenticated same-origin UI and the absence of password
+controls. On ambiguous or failed authentication, stop and perform local
+reconciliation; no automatic retries or remote quarantine reset are enabled.
+The owner can locally review traces, close only the affected tab, and use the
+same provider with `-Mode reconcile -CredentialRef <ref> -TargetId <target>
+-ConfirmReconciled`; an interactive acknowledgement and exact target absence are
+required. No browser restart is performed by the recovery command.
+
+This is the iDRAC8 adapter, not a claim of universal Windows web login. Extending
+other sites requires explicit reviewed adapters with origin and form checks.
+The ordinary Linux secret-ref rule and remote password-field restrictions are
+unchanged. No reboot, browser restart or release-broker change is part of login.
+
+Validation: `npm run build`, `node --test tool/windows-web-auth-regression.mjs
+tool/windows-idrac-owner-login-regression.mjs`, catalog/admission parity and
+visible-session regression. `tool/windows-web-auth-provider-regression.ps1`
+checks the native missing-profile and DPAPI paths without real credentials or
+browser mutation.

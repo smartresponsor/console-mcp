@@ -22,7 +22,7 @@ export function certificateAccepted(state, pin) {
   const certificate=state.certificateSecurityState?.certificate?.[0];
   if (pin) return typeof certificate==='string' && /^[a-f0-9]{64}$/i.test(pin) &&
     createHash('sha256').update(Buffer.from(certificate,'base64')).digest('hex')===pin.toLowerCase() &&
-    ['', 'net::ERR_CERT_AUTHORITY_INVALID', 'ERR_CERT_AUTHORITY_INVALID'].includes(state.certificateSecurityState?.certificateNetworkError ?? '');
+    ['', 'net::ERR_CERT_AUTHORITY_INVALID', 'ERR_CERT_AUTHORITY_INVALID','net::ERR_CERT_COMMON_NAME_INVALID','ERR_CERT_COMMON_NAME_INVALID'].includes(state.certificateSecurityState?.certificateNetworkError ?? '');
   return state.securityState==='secure' && !state.certificateSecurityState?.certificateNetworkError;
 }
 // Executed only in the verified document. Validate before writing, do not return
@@ -51,6 +51,19 @@ export function loginFields(spec, username, password, submit) {
   try { button.click(); } catch { setter.call(pass,''); return false; }
   return true;
 }
+export function authenticatedProof(origin,secret) {
+  if(window!==window.top||location.origin!==origin||/login|expired|error/i.test(location.pathname)||!secret)return false;
+  const check=(doc,href)=>{
+    if(doc.querySelector('input[type=password]')||href.includes(secret)||doc.documentElement?.innerHTML.includes(secret)||
+      Array.from(doc.querySelectorAll('input,textarea')).some(n=>String(n.value??'').includes(secret)))return false;
+    for(const frame of doc.querySelectorAll('iframe,frame')){
+      try{if(!frame.contentDocument||!check(frame.contentDocument,frame.contentWindow.location.href))return false;}catch{return false;}
+    }
+    return true;
+  };
+  const text=document.body?.innerText??'';
+  return check(document,location.href)&&/\b(log\s*out|logout|sign\s*out)\b/i.test(text)&&/iDRAC|PowerEdge/i.test(document.title+' '+text);
+}
 async function cdp(url) {
   const socket=new WebSocket(url); let n=0;const pending=new Map(); let state; let tlsResolve;
   const tls=new Promise(resolve=>{tlsResolve=resolve;});
@@ -70,10 +83,12 @@ async function cdp(url) {
 async function main() {
   if(process.platform!=='win32' || process.env.DEBUG || process.env.PWDEBUG || process.env.NODE_OPTIONS ||
     process.env.NODE_V8_COVERAGE || process.env.PLAYWRIGHT_TRACE_DIR) refuse('IDRAC_AUTH_LOCAL_WINDOWS_ONLY');
-  const [address,tag,id,username,pin='',mode='login']=process.argv.slice(2);
+  const [address,tag,id,username,pin='',mode='login',expectedInstance='',authority='operator']=process.argv.slice(2);
   if(!['login','preflight'].includes(mode)) refuse();
   if(!/^[a-zA-Z0-9_.-]{1,32}$/.test(username) || (pin&&!/^[a-f0-9]{64}$/i.test(pin))) refuse();
   const spec=exactEndpoint(address,tag,id);
+  const verifyInstance=async()=>{if(expectedInstance){const v=await (await fetch('http://127.0.0.1:9223/json/version',{signal:AbortSignal.timeout(3000)})).json();if(v.webSocketDebuggerUrl!=='ws://127.0.0.1:9223'+expectedInstance)refuse('IDRAC_AUTH_TARGET_CHANGED');}};
+  await verifyInstance();
   const inventory=async()=>await (await fetch('http://127.0.0.1:9223/json/list',{signal:AbortSignal.timeout(3000)})).json();
   const conn=await cdp(selectTarget(await inventory(),spec)); let password='';
   try{
@@ -100,16 +115,22 @@ async function main() {
     for await(const chunk of process.stdin){password+=chunk;if(password.length>128)refuse();}
     if(!password || /[\r\n\0]/.test(password))refuse();
     if(selectTarget(await inventory(),spec)!==`ws://127.0.0.1:${port}/devtools/page/${id}`)refuse();
+    await verifyInstance();
     if(!certificateAccepted(await conn.tls(),pin))refuse('IDRAC_AUTH_TLS_NOT_VERIFIED');
     if(!await run(password,true))refuse('IDRAC_AUTH_FORM_REJECTED');
-    password='';
     // No DOM, URLs containing session tokens, screenshots, cookies, or credential
     // fields are returned. A same-origin departure from login is only a handoff.
     for(let i=0;i<15;i++){
       await new Promise(resolve=>setTimeout(resolve,1000));
       const t=(await inventory()).find(t=>t.id===id);
       if(t && new URL(t.url).origin===spec.origin && !new URL(t.url).pathname.toLowerCase().includes('login')){
-        process.stdout.write('IDRAC_AUTH_SUBMITTED_SAME_ORIGIN_VERIFY_IN_BROWSER\n');return;
+        if(authority==='mcp'){
+          const fresh=await conn.call('Runtime.evaluate',{expression:'window',returnByValue:false});
+          if(!fresh.result?.objectId)refuse();
+          const r=await conn.call('Runtime.callFunctionOn',{objectId:fresh.result.objectId,
+            functionDeclaration:authenticatedProof.toString(),arguments:[{value:spec.origin},{value:password}],returnByValue:true});
+          if(r.result?.value===true && !r.exceptionDetails){await verifyInstance();password='';process.stdout.write('IDRAC_AUTHENTICATED_VERIFIED\n');return;}
+        }else{process.stdout.write('IDRAC_AUTH_SUBMITTED_SAME_ORIGIN_VERIFY_IN_BROWSER\n');return;}
       }
     }
     refuse('IDRAC_AUTH_SUBMITTED_OUTCOME_UNKNOWN');

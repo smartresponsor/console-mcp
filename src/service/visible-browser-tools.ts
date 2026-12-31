@@ -1,3 +1,4 @@
+import { isWindowsWebAuthTool, withWindowsWebAuthAdmission, windowsWebAuthQuarantined } from "./windows-web-auth.js";
 import { acquireVisibleProcessLease, runWithHeldVisibleProcessLease, runWithDelegatedAdmissionPin, type ProcessLease } from "./visible-browser-process-lock.js";
 import { consoleWebDomainToolNames } from "../tool/web-domain-bridge.js";
 import { resolveWebFailureReason } from "../Consumer/Web/WebFailureReason.js";
@@ -20,6 +21,7 @@ import { defaultWebBrowserOpenPorts, inspectVisibleTarget, readLocalCdpJson, sel
 
 const backgroundWebTools = new Set(["read_.web.page.capture", "read_.web.page.capture.dom", "read_.web.page.capture.form", "read_.web.form.inspect", "read_.web.form.extract", "read_.web.page.wait", "read_.web.chatgpt.snapshot"]);
 const cdpWebTools = new Set([...backgroundWebTools,
+  "write.web.auth.login.preview", "write.web.auth.login",
   "write.web.browser.open", "write.web.browser.close", "write.browser.tab.close", "write.web.browser.bind", "write.web.target.open", "write.web.job.open",
   "write.web.page.click", "write.web.form.proposal.preview", "write.web.form.fill", "write.web.form.review.snapshot", "write.web.form.submit"]);
 const diagnosticWebTools = new Set(["read_.web.browser.status", "read_.web.browser.inventory", "read_.web.browser.targets", "read_.web.capability.contract"]);
@@ -124,6 +126,7 @@ export function enforceVisibleBrowserTools(server: McpServer, probes: {
           // A filled page can echo credentials into text, URLs or screenshots.
           // Quarantine survives process recreation and has no remote reset route.
           const secretDenial = () => {
+            if (/web\.|browser\.|desktop\.|engine\./.test(name) && windowsWebAuthQuarantined()) return { content: [{type:"text",text:JSON.stringify({ok:false,status:"WEB_AUTH_LOCAL_RECONCILIATION_REQUIRED",automatic_retry_allowed:false})}],isError:true };
             const secretRoot = process.env.CONSOLE_WEB_SECRET_ROOT;
             if (secretRoot && /web\.|browser\.|desktop\.|engine\./.test(name)) {
               let configurationInvalid = false, quarantined = false;
@@ -352,7 +355,7 @@ export function enforceVisibleBrowserTools(server: McpServer, probes: {
           let background = backgroundAt(ports[0]);
           // Exact target binding must resolve the same CDP instance as inventory.
           // Probe both known Console-owned instances; never fall back from failed visibility evidence.
-          const exactBind = (name === "write.web.browser.open" || name === "write.web.browser.bind" || name === "write.web.page.click" || name === "write.web.form.proposal.preview" || name === "write.web.form.fill" || name === "write.web.form.review.snapshot" || name === "write.web.form.submit" || name === "write.web.target.open") && Boolean(targetId);
+          const exactBind = (isWindowsWebAuthTool(name) || name === "write.web.browser.open" || name === "write.web.browser.bind" || name === "write.web.page.click" || name === "write.web.form.proposal.preview" || name === "write.web.form.fill" || name === "write.web.form.review.snapshot" || name === "write.web.form.submit" || name === "write.web.target.open") && Boolean(targetId);
           // Read-only capture can resolve the sole actually visible target per request.
           // Never silently redirect mutations or ambiguous sessions.
           // Exact DOM capture without a session must resolve the owning endpoint,
@@ -555,10 +558,21 @@ export function enforceVisibleBrowserTools(server: McpServer, probes: {
               constrained.browserSession = "isolated";
               await processLease.release(); processLease = undefined;
             }
-            const execute = () => handler(constrained, ...args.slice(1));
+            const execute = () => isWindowsWebAuthTool(name) ? withWindowsWebAuthAdmission(before.evidence, () => handler(constrained, ...args.slice(1))) : handler(constrained, ...args.slice(1));
             const response = delegatedPreflight
               ? await runWithDelegatedAdmissionPin(before.evidence.browserInstance!, before.evidence.targetId!, execute)
               : processLease?.ok ? await runWithHeldVisibleProcessLease(instanceKey(before.evidence.endpoint, before.evidence.browserInstance), processLease, execute) : await execute();
+            if (isWindowsWebAuthTool(name)) {
+              // Never collect page/DOM evidence across a password operation, even
+              // if the upstream result is uncertain. Only the fixed provider
+              // response and exact CDP process identity are permitted.
+              const body = record(response.structuredContent);
+              if (body.ok !== true) return response;
+              const observed = await probes.inspect({port,targetId:before.evidence.targetId ?? undefined,expected:before.evidence,correlationId,background,capability});
+              if (!observed.ok || !sameCdpRuntime(before.evidence,observed.evidence) || observed.evidence.targetId!==before.evidence.targetId)
+                return workflowDenied("WEB_AUTH_OUTCOME_UNKNOWN",true);
+              return response;
+            }
             if (processLease?.ok && !processLease.isHeld()) {
               const denial=blocked({ ...before, ok: false, status: "WEB_SESSION_LEASE_BUSY", reason: "CROSS_PROCESS_LEASE_UNAVAILABLE" }, name.startsWith("write.")) as {content:{type:string;text:string}[]};
               // Retain the already-returned worker evidence identity; never

@@ -3676,6 +3676,30 @@
       "source": "policy/console-tool-catalog-web-domain.json"
     },
     {
+      "name": "write.web.auth.login",
+      "kind": "domainCapability",
+      "risk": "write",
+      "consumers": [
+        "chatgpt",
+        "codex",
+        "runner"
+      ],
+      "lifecycle": "admitted",
+      "source": "policy/console-tool-catalog-web-domain.json"
+    },
+    {
+      "name": "write.web.auth.login.preview",
+      "kind": "domainCapability",
+      "risk": "write",
+      "consumers": [
+        "chatgpt",
+        "codex",
+        "runner"
+      ],
+      "lifecycle": "admitted",
+      "source": "policy/console-tool-catalog-web-domain.json"
+    },
+    {
       "name": "write.web.browser.bind",
       "kind": "atomic",
       "risk": "write",

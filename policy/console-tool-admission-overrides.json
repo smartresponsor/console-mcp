@@ -114,6 +114,12 @@
     "write.system.console.self.restart": {
       "kind": "runtimeMaintenance",
       "lifecycle": "retired"
+    },
+    "write.web.auth.login.preview": {
+      "kind": "domainCapability"
+    },
+    "write.web.auth.login": {
+      "kind": "domainCapability"
     }
   }
 }
