@@ -1,3 +1,18 @@
+# Match the explicit provider used by the candidate host probe. Preserve the
+# path and hash with the selected hotfix; a future provider drift must not
+# silently alter the authenticated tool registry.
+function Get-DirectHotfixProviderPin {
+    $path=Join-Path (Split-Path -Parent $Root) 'Browsing/mcp-server/src/web-domain-tool-definitions.cjs'
+    if(-not (Test-Path -LiteralPath $path -PathType Leaf)){throw 'HOTFIX_PROVIDER_MISSING'}
+    if((Get-Item -LiteralPath $path).Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'HOTFIX_PROVIDER_REPARSE_POINT'}
+    return @{path=(Resolve-Path -LiteralPath $path).Path;sha256=(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()}
+}
+function Assert-DirectHotfixProviderPin {
+    param($Expected)
+    $pin=Get-DirectHotfixProviderPin
+    if(-not $Expected -or $pin.path -ine $Expected.path -or $pin.sha256 -cne $Expected.sha256){throw 'HOTFIX_PROVIDER_DRIFT'}
+    return $pin
+}
 # Direct owner hotfix lane: session relay and sealed runtime safety are shared
 # with releases, but the release lane stays disabled throughout. The pinned
 # profile selects a narrowly reviewed exact candidate and targeted tests.

@@ -433,6 +433,11 @@ function Start-UnifiedConsoleRuntime {
     $spec.RequiresBearerToken = $true
     $spec.Environment['CONSOLE_MCP_BEARER_TOKEN'] = $token.Trim()
     $spec.Environment['CONSOLE_MCP_BEARER_TOKEN_SOURCE'] = [string]$tokenResolution.source
+    $descriptor=if($script:ReleaseV3Launch){$script:ReleaseV3Launch.descriptor}else{$selection}
+    if($descriptor -and $descriptor.lane -ceq 'hotfix'){
+        $pin=Assert-DirectHotfixProviderPin $descriptor.providerPin
+        $spec.Environment['BROWSER_MCP_CORE_DOMAIN_DEFINITIONS_PATH']=$pin.path
+    }
 
     $chatgptState = Get-ManagedProcessState -Spec (Get-ChatgptSpec)
     $codexState = Get-ManagedProcessState -Spec (Get-CodexSpec)
