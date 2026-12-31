@@ -109,3 +109,29 @@ disappearing target and native form rejection. Only fixed status codes are
 returned. Every uncertain state retains the local quarantine; no retry, capture,
 or quarantine reset is authorized by a diagnostic code. Previously existing
 enrolled profiles are preserved.
+
+
+## Existing authenticated tab and default-password warning
+
+iDRAC8 can display its default-password warning after valid credentials. The
+adapter recognizes the exact native `keeppassword`, `changepassword`, and
+`login_continue` controls. It does not change a password or global warning
+settings. A consumer must explicitly obtain owner authorization to keep a
+temporary password, then set `keepDefaultPassword:true` in both preview and
+login; the one-shot receipt binds that choice. Without authorization, the
+warning is returned as a distinct reconciliation-required state.
+
+If an owner has already completed the warning and verified that the original
+tab is authenticated, do not close that tab: iDRAC8 web sessions may be
+tab-specific. Use the local interactive owner-only recovery mode:
+
+```powershell
+pwsh -NoProfile -File ops/windows/runtime/windows-web-auth-provider.ps1 -Mode reconcile-authenticated -CredentialRef idrac-lab -Origin https://192.168.0.11 -TargetId AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA -ConfirmReconciled
+```
+
+The operator confirms review. The provider independently checks the existing
+quarantine, exact tab, owner, browser instance, enrolled TLS pin, same-origin
+dashboard and logout, and absence of visible or populated password controls
+and credential echoes. It clears the still-matching marker only on positive
+proof. This mode never submits credentials, clicks a control, changes settings,
+or closes a tab. It is not an MCP tool or remote reset path.

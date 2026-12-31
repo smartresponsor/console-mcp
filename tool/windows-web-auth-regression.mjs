@@ -36,3 +36,13 @@ test('stale, denied and uncertain results fail closed',async()=>{
  r=await a.preview(req,proof);const result=await a.login(req,proof,r.approvalReceiptId,true);assert.equal(result.status,'WEB_AUTH_LOCAL_RECONCILIATION_REQUIRED');assert.equal(result.automatic_retry_allowed,false);
  assert.equal((await a.login(req,proof,r.approvalReceiptId,true)).ok,false);assert.equal(calls,3);
 });
+
+test('default password warning continuation is bound to explicit receipt choice',async()=>{
+ let calls=0;const a=new WindowsWebAuth(async mode=>{calls++;return mode==='preview'?valid:{ok:true,status:'WEB_AUTHENTICATED_VERIFIED'};});
+ let r=await a.preview(req,proof);
+ assert.equal((await a.login({...req,keepDefaultPassword:true},proof,r.approvalReceiptId,true)).ok,false);
+ assert.equal(calls,1);
+ r=await a.preview({...req,keepDefaultPassword:true},proof);
+ assert.equal((await a.login(req,proof,r.approvalReceiptId,true)).ok,false);
+ assert.equal((await a.login({...req,keepDefaultPassword:true},proof,r.approvalReceiptId,true)).status,'WEB_AUTHENTICATED_VERIFIED');
+});
