@@ -22,7 +22,7 @@ try {
  }elseif($Step -eq 'hotfix-auth'){
   & node --test tool/windows-web-auth-regression.mjs tool/windows-idrac-owner-login-regression.mjs
   if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
-  & (Join-Path $CandidatePath 'tool/windows-web-auth-provider-regression.ps1')
+  & ((Get-Command pwsh -CommandType Application | Select-Object -First 1).Source) -NoProfile -NonInteractive -File (Join-Path $CandidatePath 'tool/windows-web-auth-provider-regression.ps1')
  }elseif($Step -eq 'transaction'){
   & (Join-Path $PSScriptRoot 'runtime-release-v3-regression.ps1')
  }else{
