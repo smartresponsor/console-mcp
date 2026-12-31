@@ -4,7 +4,8 @@
 param(
  [Parameter(Mandatory)][string]$ControlRoot,
  [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{40}$')][string]$ExpectedSha,
- [switch]$ConfirmStage
+ [switch]$ConfirmStage,
+ [switch]$Resume
 )
 $ErrorActionPreference='Stop'
 if(-not $IsWindows -or -not $ConfirmStage){throw 'WINDOWS_OWNER_STAGE_CONFIRMATION_REQUIRED'}
@@ -27,13 +28,22 @@ $cursor=[IO.DirectoryInfo]::new($base)
 while($cursor){if($cursor.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'HOTFIX_STAGE_REPARSE_POINT'};$cursor=$cursor.Parent}
 $parent=Join-Path $base ('windows-web-auth-direct-'+$ExpectedSha.Substring(0,12))
 $candidate=Join-Path $parent 'console-mcp'
-if(Test-Path -LiteralPath $parent){throw 'HOTFIX_STAGE_DESTINATION_ALREADY_EXISTS'}
-New-Item -ItemType Directory -Path $parent|Out-Null
-& git -C $control worktree add --detach $candidate $ExpectedSha
-if($LASTEXITCODE -ne 0){throw 'HOTFIX_STAGE_WORKTREE_FAILED'}
+if(Test-Path -LiteralPath $parent){
+ if(-not $Resume -or -not (Test-Path -LiteralPath $candidate -PathType Container)){throw 'HOTFIX_STAGE_DESTINATION_ALREADY_EXISTS'}
+ foreach($check in @($parent,$candidate)){if((Get-Item -LiteralPath $check).Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'HOTFIX_STAGE_REPARSE_POINT'}}
+ if((& git -C $candidate rev-parse --path-format=absolute --git-common-dir|Out-String).Trim() -ine $controlCommon -or
+    (& git -C $candidate rev-parse HEAD|Out-String).Trim() -cne $ExpectedSha -or
+    (& git -C $candidate status --porcelain --untracked-files=all|Out-String).Trim()){throw 'HOTFIX_STAGE_RESUME_IDENTITY_DRIFT'}
+ if(@(Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object {$_.CommandLine -and $_.CommandLine.Contains($candidate)}).Count){throw 'HOTFIX_STAGE_CANDIDATE_RUNNING'}
+}else{
+ if($Resume){throw 'HOTFIX_STAGE_RESUME_MISSING'}
+ New-Item -ItemType Directory -Path $parent|Out-Null
+ & git -C $control worktree add --detach $candidate $ExpectedSha
+ if($LASTEXITCODE -ne 0){throw 'HOTFIX_STAGE_WORKTREE_FAILED'}
+}
 Push-Location -LiteralPath $candidate
 try{
- $npm=(Get-Command npm.cmd -CommandType Application).Source
+ $npm=(Get-Command npm.cmd -CommandType Application | Select-Object -First 1).Source
  & $npm ci --ignore-scripts --no-audit --no-fund
  if($LASTEXITCODE -ne 0){throw 'HOTFIX_STAGE_DEPENDENCIES_FAILED'}
  & $npm run typecheck
