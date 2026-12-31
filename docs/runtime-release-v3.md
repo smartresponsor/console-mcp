@@ -72,9 +72,35 @@ rejects new validate/prepare/activate/rollback actions, including queued request
 from an earlier mode generation. It does not stop the scheduled watchdog,
 restart Node, change the selected build, or change release integrity checks.
 Status and interrupted-transaction recovery remain available. Mode changes are
-serialized against releases and require a terminal transaction. This is a local
-operator command, not an MCP tool or a direct launch path. The watchdog heartbeat
+serialized against releases and require a terminal transaction. This is an explicitly supported owner operation for native SSH Codex and ChatGPT/Codex through the existing guarded PowerShell runner. It is not a direct runtime launch path. The watchdog heartbeat
 reports `release_broker_mode` independently from its own health.
+
+Use the dedicated repository-local wrapper, which accepts only three modes and
+requires explicit owner confirmation for mutations:
+
+```powershell
+pwsh -NoProfile -File CODE/tool/release-broker-mode.ps1 -ControlRoot CONTROL -Mode status
+pwsh -NoProfile -File CODE/tool/release-broker-mode.ps1 -ControlRoot CONTROL -Mode disable -ConfirmModeChange
+pwsh -NoProfile -File CODE/tool/release-broker-mode.ps1 -ControlRoot CONTROL -Mode enable -ConfirmModeChange
+```
+
+For ChatGPT or Codex, use the admitted repository PowerShell runner
+(`write.repo.powershell.script.run` / corresponding connector alias) with
+`workspacePath=CODE`, `scriptPath=tool/release-broker-mode.ps1`,
+`confirmRun=true`, and the arguments above. An explicit owner instruction to
+toggle the mode is sufficient to perform the scoped operation. No release
+validation, report, or broker-side activation is needed. The control root and
+code must be worktrees of the same repository; the private owner authority
+and current transaction-state checks still apply.
+
+### Hotfixes versus releases
+
+Large releases retain the release transaction workflow below. A small, scoped
+hotfix should use targeted source/build/behavior checks, preserving rollback
+and authenticated runtime verification, rather than automatically re-running
+the full release suite. Disabling the release lane does not itself select a new
+Node build. A separate direct owner hotfix-deployment entrypoint is not yet
+implemented and must not be represented as available.
 
 ## Operator commands
 
