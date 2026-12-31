@@ -170,8 +170,12 @@ pwsh -File CODE/tool/direct-hotfix-v3.ps1 -ControlRoot CONTROL -CandidatePath CA
 pwsh -File CODE/tool/dev-console.ps1 -ControlRoot CONTROL hotfix-v3 rollback TRANSACTION_ID windows-web-auth --submit
 ```
 
-Use the existing repository PowerShell runner or native SSH with explicit owner
-approval. The direct action returns a durable correlation ID; check status
+When D: storage is constrained, the narrowly scoped native
+`tool/direct-hotfix-build-stage.ps1` creates the exact pinned candidate under the
+owner's existing C: qualification root (one new directory, no overwrite), runs
+frozen dependency install, typecheck and build, and returns the candidate path.
+It cannot launch or select a runtime. Use the existing repository PowerShell
+runner or native SSH with explicit owner approval. The direct action returns a durable correlation ID; check status
 without retrying an uncertain action. Controller upgrade is observe-only,
 preserving the already selected Node runtime. The release broker need not be
 enabled. The existing full release lane and its validation gates are unchanged.
