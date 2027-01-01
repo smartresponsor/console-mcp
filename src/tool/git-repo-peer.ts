@@ -135,7 +135,9 @@ async function compareRepo(policy: ConsolePolicy, workspacePath: string, remote:
 }
 
 async function fetchRepo(policy: ConsolePolicy, workspacePath: string, remote: string, prune: boolean, confirmFetch: boolean): Promise<Record<string, unknown>> {
-  const cwd = guardedRepo(policy, workspacePath, "git.repo.fetch");
+  const admission = admitRepoMutation(policy, workspacePath, "git.repo.fetch");
+  if (typeof admission !== "string") return admission;
+  const cwd = admission;
   if (prune && remote !== "origin") return { ok: false, status: "GIT_FETCH_PRUNE_ORIGIN_ONLY", cwd, remote };
   const remoteUrl = await assertConfiguredRemote(cwd, remote);
   const args = ["fetch", prune ? "--prune" : "--no-prune", remote];
@@ -156,7 +158,9 @@ async function fetchRepo(policy: ConsolePolicy, workspacePath: string, remote: s
 }
 
 async function fastForwardRepo(policy: ConsolePolicy, workspacePath: string, remote: string, branch: string, confirmFastForward: boolean): Promise<Record<string, unknown>> {
-  const cwd = guardedRepo(policy, workspacePath, "git.repo.fast_forward");
+  const admission = admitRepoMutation(policy, workspacePath, "git.repo.fast_forward");
+  if (typeof admission !== "string") return admission;
+  const cwd = admission;
   await assertConfiguredRemote(cwd, remote);
   const [currentBranch, status] = await Promise.all([
     gitPlain(cwd, ["branch", "--show-current"]),
@@ -197,8 +201,21 @@ async function fastForwardRepo(policy: ConsolePolicy, workspacePath: string, rem
 function guardedRepo(policy: ConsolePolicy, workspacePath: string, operation: string): string {
   const cwd = assertAllowedRoot(workspacePath, policy.allowedRoots);
   assertNotWorkspaceUmbrellaRoot(policy, cwd, operation);
-  if (process.platform === "linux" && process.env.CONSOLE_MCP_REPO_OWNER_ROUTING === "1" && (operation === "git.repo.fetch" || operation === "git.repo.fast_forward")) assertOwnerRepositoryMutationRoot(cwd);
   return cwd;
+}
+
+// Turn known owner-policy refusals into actionable data, not generic MCP failures.
+function admitRepoMutation(policy: ConsolePolicy, workspacePath: string, operation: string): string | Record<string, unknown> {
+  const cwd = guardedRepo(policy, workspacePath, operation);
+  if (process.platform !== "linux" || process.env.CONSOLE_MCP_REPO_OWNER_ROUTING !== "1") return cwd;
+  try {
+    assertOwnerRepositoryMutationRoot(cwd);
+    return cwd;
+  } catch (error) {
+    const status = error instanceof Error ? error.message.split(":", 1)[0] : "";
+    if (!/^(?:GIT_NAMESPACE_PROTECTION_REQUIRED|GIT_METADATA_PRIVATE_REQUIRED|GIT_OWNER_(?:EXECUTION_REQUIRED|PATH_UNSAFE)|GIT_MUTATION_(?:UNSAFE_ENTRY|DEFAULT_ACL_UNSAFE|ROOT_INVALID|MARKER_INVALID|COMMON_INVALID|POINTER_INVALID|UMBRELLA_FORBIDDEN))$/.test(status)) throw error;
+    return { ok: false, status, cwd, gitStarted: false };
+  }
 }
 
 async function assertConfiguredRemote(cwd: string, remote: string): Promise<string> {
