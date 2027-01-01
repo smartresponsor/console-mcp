@@ -21,6 +21,15 @@ the source.
 - Scope: read-only by default; follow the [OAuth profile guide](chatgpt-oauth-auth0.md)
   for scope and the [tunnel guide](cloudflared-tunnel.md) for exposure.
 
+### Private ChatGPT path (Linux headless)
+
+- OpenAI Secure MCP Tunnel forwards to `127.0.0.1:3336/mcp`.
+- A separately provisioned local credential and explicit read/read-write scope
+  select the canonical ChatGPT main projection. No external OAuth provider or
+  public hostname is needed for this single-owner profile.
+- Dedicated facade/owner routes and legacy listeners are not selected. See
+  [private Console tunnel](private-console-tunnel.md).
+
 ### Codex CLI path
 
 - Auth mode: `bearer`

@@ -14,6 +14,7 @@ import { loadConsolePolicy } from "./Policy/ConsolePolicy.js";
 import { authorizeRequest, buildProtectedResourceMetadata, buildUnauthorizedChallenge, isOAuthProtectedResourceMetadataRequest, loadConsoleAuthConfigForMode, type ConsoleAuthConfig } from "./Security/Auth/ConsoleAuth.js";
 import { buildHttpTraceRecord, isTraceEnabled, recordHttpTrace, recordMcpMethodTrace, recordMcpRequestTrace, sanitizeDiagnosticError, type McpRequestTraceRecord } from "./Infrastructure/Diagnostics/RuntimeDiagnostics.js";
 import { oauthToolCallsAllowed } from "./Security/Auth/OAuthToolScope.js";
+import { loadPrivateTunnel, privateTunnelRequested, privateTunnelToolNames, PRIVATE_SCOPE } from "./Security/Auth/PrivateTunnel.js";
 import { measureResponseBodyBytes } from "./Infrastructure/Diagnostics/ResponseBodyMeasurement.js";
 import { buildDirectoryFingerprint } from "./Infrastructure/Build/BuildFingerprint.js";
 import { getMcpRequestContext, runWithMcpRequestContext } from "./Infrastructure/Diagnostics/RequestContext.js";
@@ -107,12 +108,14 @@ const isolatedReleaseProbe = releaseProbeRequested && managedRuntimeToken === "s
 if (releaseProbeRequested && !isolatedReleaseProbe) {
   throw new Error("Release probe requires an isolated smoke-test auth profile on a high loopback port.");
 }
+const privateTunnel = privateTunnelRequested(process.env) ? loadPrivateTunnel(process.env, policy.host, policy.port, isolatedReleaseProbe) : null;
+if (privateTunnel && !isolatedReleaseProbe && linuxSiteConfig()?.profile !== "headless") throw new Error("PRIVATE_TUNNEL_HEADLESS_SITE_REQUIRED");
 const externalWatchdogHost = isolatedReleaseProbe || linuxSiteConfig()?.profile==="headless"
   ? { stop: async (): Promise<void> => {} }
   : await startExternalWatchdogHost(externalWatchdogWorkspaceRoot);
 
 type RuntimeProfile = {
-  name: "chatgpt-oauth" | "codex-bearer" | "runner-bearer" | "network-tunnel" | "looping-tunnel" | "repo-tunnel";
+  name: "chatgpt-oauth" | "chatgpt-private-tunnel" | "codex-bearer" | "runner-bearer" | "network-tunnel" | "looping-tunnel" | "repo-tunnel";
   socketPath?: string;
   consumer: ConsumerName;
   host: string;
@@ -136,7 +139,9 @@ type RuntimeProfileCandidate = {
 // two-independent-processes operational model while this stays forward-compatible with a future
 // single-process launch that supplies both.
 const explicitAuthMode = process.env.CONSOLE_MCP_AUTH_MODE?.trim().toLowerCase();
-const PROFILE_CANDIDATES: RuntimeProfileCandidate[] = explicitAuthMode === "oauth"
+const PROFILE_CANDIDATES: RuntimeProfileCandidate[] = privateTunnel
+  ? [{ name: "chatgpt-private-tunnel", consumer: "chatgpt", host: policy.host, port: policy.port, mode: "bearer" }]
+  : explicitAuthMode === "oauth"
   ? [{ name: "chatgpt-oauth", consumer: "chatgpt", host: policy.host, port: policy.port, mode: "oauth" }]
   : explicitAuthMode === "bearer"
     ? [{ name: "codex-bearer", consumer: "codex", host: policy.host, port: policy.port, mode: "bearer" }]
@@ -149,7 +154,7 @@ const PROFILE_CANDIDATES: RuntimeProfileCandidate[] = explicitAuthMode === "oaut
 const profiles: RuntimeProfile[] = [];
 for (const candidate of PROFILE_CANDIDATES) {
   try {
-    const authConfig = loadConsoleAuthConfigForMode(candidate.mode);
+    const authConfig = privateTunnel?.authConfig ?? loadConsoleAuthConfigForMode(candidate.mode);
     profiles.push({ name: candidate.name, consumer: candidate.consumer, host: candidate.host, port: candidate.port, authConfig });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -367,6 +372,11 @@ if (releaseExtendedCutover) {
   }
 }
 consumerProjections.chatgpt = canonicalRegistry.forConsumerExcluding("chatgpt", exclusiveMain);
+if (privateTunnel) {
+  consumerProjections.chatgpt = canonicalRegistry.forConsumerIncluding("chatgpt",
+    privateTunnelToolNames(consumerProjections.chatgpt.toolNames, privateTunnel.scopes));
+  if (consumerProjections.chatgpt.toolCount > 256) throw new Error("PRIVATE_TUNNEL_CATALOG_LIMIT");
+}
 
 const buildFingerprint = buildDirectoryFingerprint(path.dirname(fileURLToPath(import.meta.url)));
 
@@ -489,6 +499,11 @@ function createProfileServer(profile: RuntimeProfile) {
       res.end("Not found.");
       return;
     }
+    if (privateTunnel && (url.pathname !== policy.endpoint || req.method !== "POST")) {
+      res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+      res.end("Not found.");
+      return;
+    }
     const transportFacadeRequest = transportFacadeEnabled && authConfig.mode === "oauth" && url.pathname === transportFacadePath;
     const releaseFacadeRequest = releaseFacadeEnabled && authConfig.mode === "oauth" && url.pathname === releaseFacadePath;
     const repoFacadeRequest = repoFacadeEnabled && authConfig.mode === "oauth" && url.pathname === repoFacadePath;
@@ -581,6 +596,12 @@ function createProfileServer(profile: RuntimeProfile) {
       mcpTrace.timings.body_read_ms = Date.now() - bodyStarted;
       const selectedProjection=facadeProjection ?? (transportFacadeRequest ? transportFacadeProjection :
           releaseFacadeRequest ? releaseFacadeProjection : repoFacadeRequest ? repoFacadeProjection : consumerProjections[consumer]);
+      if (privateTunnel && !oauthToolCallsAllowed(body, privateTunnel.scopes, PRIVATE_SCOPE, consumer, selectedProjection.toolNames)) {
+        mcpTrace.auth_failure_class = "private_tunnel_tool_scope_validation";
+        res.writeHead(403, {"Content-Type":"application/json; charset=utf-8"});
+        res.end(JSON.stringify({jsonrpc:"2.0",error:{code:-32003,message:"Insufficient private tunnel scope or tool admission."},id:firstJsonRpcRequest(body).id}));
+        return;
+      }
       // Protected UNIX socket profiles have their own local authority; TCP
       // OAuth requests must satisfy both route admission and exact tool scope.
       if(authConfig.mode==="oauth"&&!trustedNetworkSocket&&!trustedLoopingSocket&&!trustedRepoSocket &&
@@ -671,7 +692,7 @@ function createProfileServer(profile: RuntimeProfile) {
 // Internal Network consumer is opt-in, loopback only and counted by the same
 // ingress fence as canonical profiles. It is never an OpenAI tunnel.
 const networkConsumerRuntime = loadNetworkConsumerRuntime(process.env,
-  networkFacadeEnabled && (isolatedReleaseProbe || (managedRuntimeToken === "systemd" && explicitAuthMode !== "bearer")),
+  !privateTunnel && networkFacadeEnabled && (isolatedReleaseProbe || (managedRuntimeToken === "systemd" && explicitAuthMode !== "bearer")),
   [...profiles.flatMap(profile => profile.authConfig.mode === "bearer" ? profile.authConfig.bearerTokens : []),
     process.env.CONSOLE_MCP_BEARER_TOKEN?.trim(), process.env.CONSOLE_MCP_BEARER_TOKEN_PREVIOUS?.trim()].filter((value): value is string => Boolean(value)),
   policy.transcriptDir, runtimeToolIngress);
