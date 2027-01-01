@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {enforceVisibleBrowserTools} from '../dist/service/visible-browser-tools.js';
 import {validateNodeRegistry,invokeRemoteBrowserNode} from '../dist/service/remote-browser-node.js';
 const desktop={nodeId:'desktop',hostname:'desktop',endpoint:'https://172.30.10.20:18775/mcp',serverFingerprint:'a'.repeat(64),credentialPrefix:'browser-node-desktop'};
 const jobs={nodeId:'jobs',hostname:'jobs',endpoint:'https://172.30.10.21:18775/mcp',serverFingerprint:'b'.repeat(64),credentialPrefix:'browser-node-jobs'};
@@ -8,4 +9,15 @@ for(const x of [[desktop,desktop],[desktop,{...jobs,endpoint:desktop.endpoint}],
 assert.equal((await invokeRemoteBrowserNode('desktop','write.web.page.click')).status,'REMOTE_NODE_READ_ATOMIC_ONLY');
 assert.equal((await invokeRemoteBrowserNode('desktop','read_.web.page.capture.dom',{targetId:'a'.repeat(32),browserSession:'isolated'})).status,'REMOTE_NODE_ARGUMENTS_DENIED');
 assert.equal((await invokeRemoteBrowserNode('desktop','read_.web.browser.status')).status,'REMOTE_NODE_NOT_CONFIGURED');
+const handlers=new Map();let localProbes=0;
+const guard=enforceVisibleBrowserTools({registerTool(n,_c,h){handlers.set(n,h)}},{select:async()=>{localProbes++;throw Error('LOCAL_PROBE_FORBIDDEN');},inspect:async()=>{localProbes++;throw Error('LOCAL_PROBE_FORBIDDEN');}});
+let invoked=0;const targetId='a'.repeat(32);
+guard.registerTool('read_.web.page.capture.dom',{},async input=>{invoked++;return {structuredContent:{ok:true,status:'NODE_EXACT_READ_CAPTURE',node_id:input.nodeId,targetId:input.targetId,execution_authorized:false,mutation_attempted:false,read_foreground_observed:true},content:[]};});
+guard.registerTool('write.web.page.click',{},async()=>{throw Error('REMOTE_MUTATION_HANDLER_FORBIDDEN');});
+const res=await handlers.get('read_.web.page.capture.dom')({nodeId:'desktop',targetId,browserSession:'visible'});
+assert.equal(res.structuredContent.ok,true);assert.equal(invoked,1);assert.equal(localProbes,0);
+const invalid=await handlers.get('write.web.page.click')({nodeId:'desktop'});
+assert.equal(invalid.structuredContent.status,'REMOTE_NODE_READ_ATOMIC_ONLY');
+const wrong=await handlers.get('read_.web.page.capture.dom')({nodeId:'desktop',targetId,browserSession:'isolated'});
+assert.equal(wrong.structuredContent.status,'REMOTE_NODE_READ_ATOMIC_ONLY');assert.equal(invoked,1);
 console.log('REMOTE_BROWSER_NODE_REGISTRY_AND_READ_DENIAL_PASS');

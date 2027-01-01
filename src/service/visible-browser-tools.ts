@@ -1,3 +1,4 @@
+import { REMOTE_BROWSER_READ_TOOLS } from "./remote-browser-node.js";
 import { isWindowsWebAuthTool, withWindowsWebAuthAdmission, windowsWebAuthQuarantined } from "./windows-web-auth.js";
 import { acquireVisibleProcessLease, runWithHeldVisibleProcessLease, runWithDelegatedAdmissionPin, type ProcessLease } from "./visible-browser-process-lock.js";
 import { consoleWebDomainToolNames } from "../tool/web-domain-bridge.js";
@@ -150,6 +151,23 @@ export function enforceVisibleBrowserTools(server: McpServer, probes: {
           // provider. Only reviewed exact-target visible routes can use this lease.
           const workflowReply = (body:Record<string,unknown>) => ({structuredContent:body,content:[{type:"text",text:JSON.stringify(body)}],isError:body.ok!==true});
           const workflowDenied = (status:string, attempted=false) => workflowReply({ok:false,status,mutation_attempted:attempted,outcome_unknown:attempted,automatic_retry_allowed:false});
+          // A named remote read belongs to the registered node's local Console
+          // authority, not to this host's CDP/lease. Never send mutation or workflow
+          // operations to the remote read adapter; quarantine still applies.
+          if(input.nodeId!==undefined){
+            const denied=secretDenial();if(denied)return denied;
+            const remoteCapture=name==="read_.web.page.capture.dom"||name==="read_.web.page.capture.form";
+            if(typeof input.nodeId!=="string"||!REMOTE_BROWSER_READ_TOOLS.includes(name as typeof REMOTE_BROWSER_READ_TOOLS[number])||
+                input.workflowControl!==undefined||input.workflowFence!==undefined||
+                (remoteCapture&&(input.browserSession!=="visible"||typeof input.targetId!=="string"||! /^[a-f0-9]{32}$/i.test(input.targetId))))
+              return workflowDenied("REMOTE_NODE_READ_ATOMIC_ONLY");
+            const response=await handler(...args);
+            const body=record(response.structuredContent);
+            if(body.node_id!==input.nodeId||body.execution_authorized!==false||body.mutation_attempted!==false||
+                (remoteCapture&&body.ok===true&&(body.targetId!==input.targetId||body.read_foreground_observed!==true||body.status!=="NODE_EXACT_READ_CAPTURE")))
+              return workflowDenied("REMOTE_NODE_RESULT_UNVERIFIED");
+            return response;
+          }
           if (input.workflowControl !== undefined || input.workflowFence !== undefined) {
             if (getMcpRequestContext()?.workflowAuthenticated !== true) return workflowDenied("WEB_WORKFLOW_AUTH_REQUIRED");
             if (process.platform!=="linux" || !osLeasesRequired()) return workflowDenied("WEB_WORKFLOW_AUTHORITY_UNAVAILABLE");
