@@ -18,7 +18,7 @@ import { buildDirectoryFingerprint } from "./Infrastructure/Build/BuildFingerpri
 import { getMcpRequestContext, runWithMcpRequestContext } from "./Infrastructure/Diagnostics/RequestContext.js";
 import { installRuntimeProcessEventLogging, recordRuntimeProcessEventSync } from "./Infrastructure/Diagnostics/RuntimeProcessEvents.js";
 import { CanonicalToolRegistry, createConsumerFilteredServer, type ConsumerName, type ConsumerToolProjection } from "./engine/canonical-tool-registry.js";
-import { buildChatGptFacadeProjections, excludeLoopingFromMainChatGpt } from "./engine/mcp-facades.js";
+import { buildChatGptFacadeProjections, excludeLoopingFromMainChatGpt, LOOP_FACADE_IDENTITY } from "./engine/mcp-facades.js";
 import { buildExclusiveNetworkProjections } from "./engine/network-facade-ownership.js";
 import { loadNetworkConsumerRuntime } from "./engine/network-consumer-runtime.js";
 import type { ConsoleRuntimeInfo } from "./tool/health.js";
@@ -599,7 +599,8 @@ function createProfileServer(profile: RuntimeProfile) {
       mcpServer = buildServer(policySnapshot, projectRoot, authConfig, consumer,
         facadeProjection ?? (transportFacadeRequest ? transportFacadeProjection :
           releaseFacadeRequest ? releaseFacadeProjection : repoFacadeRequest ? repoFacadeProjection : undefined),
-        repoFacadeRequest || (chatGptFacadeRequest && url.pathname === `${policy.endpoint.replace(/\/$/, "")}/repo`) ? GIT_FACADE_IDENTITY : undefined);
+        repoFacadeRequest || (chatGptFacadeRequest && url.pathname === `${policy.endpoint.replace(/\/$/, "")}/repo`) ? GIT_FACADE_IDENTITY :
+           chatGptFacadeRequest && url.pathname === `${policy.endpoint.replace(/\/$/, "")}/looping` ? LOOP_FACADE_IDENTITY : undefined);
       mcpTrace.timings.tool_registration_ms = Date.now() - registrationStarted;
       await mcpServer.connect(transport);
       mcpTrace.timings.server_setup_ms = Date.now() - serverSetupStarted;
