@@ -27,11 +27,12 @@ and authorization differences.
 | Profile | Transport endpoint | Authentication |
 | --- | --- | --- |
 | ChatGPT UI | `http://127.0.0.1:3333/mcp` | OAuth; use this profile for the primary ChatGPT connector and its public tunnel. |
+| Private ChatGPT (Linux headless) | `http://127.0.0.1:3336/mcp` | [OpenAI Secure MCP Tunnel](docs/private-console-tunnel.md), dedicated local bearer and explicit scope; no public hostname. |
 | Codex CLI | `http://127.0.0.1:3334/mcp` | Bearer; keep this profile on localhost only. |
 
 For managed browser, desktop and application ports, use the
 [canonical port contract](docs/runtime-port-authority.md). Diagnose the
-ChatGPT connector through its OAuth path, not the local Codex bearer listener.
+ChatGPT connector through its selected OAuth or private tunnel path, never the local Codex bearer listener.
 
 ## Build from source
 

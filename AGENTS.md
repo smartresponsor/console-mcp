@@ -19,7 +19,7 @@ This repository is the implementation of the local `console-mcp` connector. Trea
 
 ## Branch and runtime stability
 
-- Port authority is fixed: `3333` is ChatGPT OAuth/public tunnel, `3334` is localhost-only Codex bearer.
+- Port authority is fixed: `3333` is ChatGPT OAuth/public tunnel, `3334` is localhost-only Codex bearer. Explicit private Linux headless deployments may instead select `3336` via the [private Console tunnel profile](docs/private-console-tunnel.md); this does not authorize public exposure or reuse of the Codex bearer.
 - Do not use `3334` for ChatGPT connector diagnostics, public tunnel checks, public smoke, or OAuth debugging.
 - Do not treat a running `3334` process as drift; treat public exposure or ChatGPT use of `3334` as drift.
 - Do not develop directly on `master`; use a scoped branch such as `dev/<topic>`, `feature/<topic>`, or `fix/<topic>`.

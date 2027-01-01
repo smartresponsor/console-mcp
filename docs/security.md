@@ -9,6 +9,9 @@ by itself grant access to every workspace or operation.
 - The primary ChatGPT listener uses OAuth on `3333`. The Codex bearer listener
   stays on localhost on `3334`; do not use it for ChatGPT or the public tunnel.
   See the [port contract](runtime-port-authority.md).
+- The optional [private Linux headless profile](private-console-tunnel.md) uses 3336,
+  a dedicated systemd credential and a scoped ChatGPT projection. It is mutually
+  exclusive with the legacy listener set and does not admit owner OAuth/facade routes.
 - OAuth calls must satisfy the route's scope and the selected catalog's
   per-tool admission. Write calls require the configured write scope
   (normally `console:write`); some dedicated routes require that scope at

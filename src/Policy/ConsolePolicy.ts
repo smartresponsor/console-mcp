@@ -1,3 +1,4 @@
+import { PRIVATE_CONSOLE_PORT, privateTunnelRequested } from "../Security/Auth/PrivateTunnel.js";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { linuxSiteConfig, assertManagedLinuxSite } from "./LinuxSiteConfig.js";
@@ -69,7 +70,7 @@ export async function loadConsolePolicy(baseDir: string): Promise<ConsolePolicy>
   const transcriptDir = normalizePath(process.env.CONSOLE_MCP_TRANSCRIPT_DIR ?? path.join(baseDir, "var", "transcript"));
   if (site && process.env.CONSOLE_MCP_EXTRA_ALLOWED_ROOTS?.trim()) throw new Error("SITE_EXTRA_ROOTS_UNADMITTED");
   if (site && process.env.CONSOLE_MCP_MANAGED_RUNTIME && process.env.CONSOLE_MCP_MANAGED_RUNTIME !== "smoke-test") {
-    if (process.env.CONSOLE_MCP_ROOT!==site.deploymentRoot || host!=="127.0.0.1" || port!==3333) throw new Error("SITE_RUNTIME_MISMATCH");
+    if (process.env.CONSOLE_MCP_ROOT!==site.deploymentRoot || host!=="127.0.0.1" || port!==(privateTunnelRequested(process.env) ? PRIVATE_CONSOLE_PORT : 3333)) throw new Error("SITE_RUNTIME_MISMATCH");
     assertManagedLinuxSite(site,baseDir,workspaceRoot,transcriptDir);
   }
   const configuredAllowedRoots = (site ? [workspaceRoot] : [workspaceRoot, allowedRoot.defaultRoot, ...allowedRoot.allowedRoots])
