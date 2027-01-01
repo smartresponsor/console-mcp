@@ -1,0 +1,8 @@
+# Loop Facade  private projection
+The owner topology has three products: Looping owns budget intent; Loop MCP owns decision/orchestration/execution state; Loop Facade is a projection of existing Console atomic tools. The historical Looping Facade's 26 engine names are not part of the new projection. No duplicate handlers, legacy dispatch, new scheduler, or extra executor are introduced.
+
+Console's opt-in Linux private Loop Facade profile publishes exactly the ten names in the canonical source seed `smartresponsor/loop-facade@cb756f530b936ebd91b0bfac9ab63fe1ce09c590`. The internal Loop MCP consumer remains eight names. The main ChatGPT projection and all other private consumers are unchanged. Existing browser grant, exact target/revision and action admission remain authoritative; publication is not permission to act on a particular site.
+
+The site administrator sets `CONSOLE_MCP_PRIVATE_LOOP_FACADE=1` and a free local high port via `CONSOLE_MCP_PRIVATE_LOOP_FACADE_PORT`; systemd loads a dedicated `console-loop-facade-token` credential. It binds loopback only, rejects all but POST /mcp, rejects other profiles' credentials and all non-projected calls. The independent outbound tunnel holds only this scoped token and its own runtime key. No Cloudflare or external OAuth is necessary for the private profile.
+
+New site install must preserve current Console, Browser, Loop, Network and Git service continuity. Keep Gold legacy endpoint until explicit separate migration/retirement. Source tests: `npm run build && node tool/private-loop-facade-regression.mjs`. Live qualification must test exact list/identity and a safe read/deny case, not submit to a real browser or trigger a Loop cycle.
