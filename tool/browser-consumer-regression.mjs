@@ -1,0 +1,53 @@
+import assert from "node:assert/strict";
+import {spawn} from "node:child_process";
+import {createServer} from "node:http";
+import {randomBytes} from "node:crypto";
+import {mkdtemp,rm} from "node:fs/promises";
+import {once} from "node:events";
+import os from "node:os";
+import path from "node:path";
+import {Client} from "@modelcontextprotocol/sdk/client/index.js";
+import {StreamableHTTPClientTransport} from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import {loadBrowserConsumer,BROWSER_ATOMIC_READ_TOOLS} from "../dist/Security/Auth/BrowserConsumer.js";
+const token=()=>randomBytes(32).toString("hex");
+const mainToken=token(),loopToken=token(),browserToken=token();
+const priv={authConfig:{mode:"bearer",bearerTokens:[mainToken]},scopes:["console:read","console:write"]};
+const loop={port:50001,authConfig:{mode:"bearer",bearerTokens:[loopToken]}};
+const config={CONSOLE_MCP_BROWSER_CONSUMER:"1",CONSOLE_MCP_BROWSER_CONSUMER_PORT:"50002",CONSOLE_MCP_BROWSER_CONSUMER_TEST_TOKEN:browserToken};
+assert.equal(loadBrowserConsumer({},priv,50000,true,loop),null);
+for(const t of [mainToken,loopToken])assert.throws(()=>loadBrowserConsumer({...config,CONSOLE_MCP_BROWSER_CONSUMER_TEST_TOKEN:t},priv,50000,true,loop),/REUSE/);
+assert.throws(()=>loadBrowserConsumer({...config,CONSOLE_MCP_BROWSER_CONSUMER_PORT:"50001"},priv,50000,true,loop),/PORT_INVALID/);
+assert.throws(()=>loadBrowserConsumer(config,priv,3336,false,loop),/CUSTODY/);
+async function free(){for(let i=0;i<40;i++){const s=createServer(),p=49152+Math.floor(Math.random()*16384);try{await new Promise((ok,no)=>{s.once("error",no);s.listen(p,"127.0.0.1",ok)});await new Promise(ok=>s.close(ok));return p}catch{}}throw Error("no port");}
+const main=await free();let l=await free(),b=await free();while(l===main)l=await free();while(b===main||b===l)b=await free();
+const temp=await mkdtemp(path.join(os.tmpdir(),"console-browser-consumer-"));
+const child=spawn(process.execPath,["dist/index.js"],{stdio:["ignore","pipe","pipe"],env:{
+ PATH:process.env.PATH,HOME:temp,CONSOLE_MCP_RELEASE_PROBE:"1",CONSOLE_MCP_MANAGED_RUNTIME:"smoke-test",CONSOLE_MCP_AUTH_MODE:"bearer",
+ CONSOLE_MCP_PRIVATE_TUNNEL:"1",CONSOLE_MCP_PRIVATE_TUNNEL_SCOPE:"read-write",CONSOLE_MCP_PRIVATE_TUNNEL_TOKEN:mainToken,
+ CONSOLE_MCP_LOOP_CONSUMER:"1",CONSOLE_MCP_LOOP_CONSUMER_PORT:String(l),CONSOLE_MCP_LOOP_CONSUMER_TEST_TOKEN:loopToken,
+ CONSOLE_MCP_BROWSER_CONSUMER:"1",CONSOLE_MCP_BROWSER_CONSUMER_PORT:String(b),CONSOLE_MCP_BROWSER_CONSUMER_TEST_TOKEN:browserToken,
+ CONSOLE_MCP_HOST:"127.0.0.1",CONSOLE_MCP_PORT:String(main),CONSOLE_MCP_WORKSPACE_ROOT:temp,CONSOLE_MCP_TRANSCRIPT_DIR:path.join(temp,"trace"),
+ ...(process.env.BROWSER_MCP_CORE_DOMAIN_DEFINITIONS_PATH?{BROWSER_MCP_CORE_DOMAIN_DEFINITIONS_PATH:process.env.BROWSER_MCP_CORE_DOMAIN_DEFINITIONS_PATH}:{})
+}});
+let log="";for(const s of [child.stdout,child.stderr])s.on("data",x=>log=(log+String(x)).slice(-6000));
+const url=p=>new URL(`http://127.0.0.1:${p}/mcp`);
+async function rpc(p,t,method="tools/list",params={},suffix=""){return fetch(String(url(p))+suffix,{method:"POST",headers:{"content-type":"application/json",accept:"application/json, text/event-stream",...(t?{authorization:"Bearer "+t}:{})},body:JSON.stringify({jsonrpc:"2.0",id:1,method,params})});}
+let clients=[];
+async function connect(p,t){const c=new Client({name:"fixture",version:"1"});clients.push(c);await c.connect(new StreamableHTTPClientTransport(url(p),{requestInit:{headers:{authorization:"Bearer "+t}}}));return c;}
+try{
+ for(let i=0;i<250&&!log.includes("browser-consumer listening");i++){if(child.exitCode!==null)throw Error(log);await new Promise(r=>setTimeout(r,100));}
+ assert.match(log,/browser-consumer listening/);
+ for(const [p,t] of [[b,mainToken],[b,loopToken],[b,null],[main,browserToken],[l,browserToken]])assert.equal((await rpc(p,t)).status,401);
+ assert.equal((await rpc(b,browserToken,"tools/list",{},"/repo")).status,404);
+ for(const name of ["write.web.page.click","write.web.form.fill","write.engine.cycle.run","read_.repo.workspace.status"])assert.equal((await rpc(b,browserToken,"tools/call",{name,arguments:{}})).status,403);
+ const [m,lo,browser]=await Promise.all([connect(main,mainToken),connect(l,loopToken),connect(b,browserToken)]);
+ assert.equal((await m.listTools()).tools.length,228);
+ assert.equal((await lo.listTools()).tools.length,8);
+ assert.equal(browser.getServerVersion().name,"console-browser-consumer");
+ const tools=(await browser.listTools()).tools;
+ assert.deepEqual(new Set(tools.map(t=>t.name)),new Set(BROWSER_ATOMIC_READ_TOOLS));
+ for(const t of tools)assert.equal(t.annotations.readOnlyHint,true);
+ if(process.env.BROWSER_MCP_CORE_DOMAIN_DEFINITIONS_PATH)assert.ok(tools.every(t=>!t.description.includes("definitions could not be loaded")));
+ assert.equal((await browser.callTool({name:"read_.system.console.health",arguments:{}})).structuredContent.pid,child.pid);
+ console.log("BROWSER_CONSUMER_INDEPENDENT_READ_ATOMIC_CATALOG_PASS");
+}finally{for(const c of clients)await c.close().catch(()=>{});if(child.exitCode===null){child.kill("SIGTERM");await Promise.race([once(child,"exit"),new Promise(r=>setTimeout(r,2000))]);if(child.exitCode===null)child.kill("SIGKILL");}await rm(temp,{recursive:true,force:true});}

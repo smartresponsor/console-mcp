@@ -16,6 +16,7 @@ import { buildHttpTraceRecord, isTraceEnabled, recordHttpTrace, recordMcpMethodT
 import { oauthToolCallsAllowed } from "./Security/Auth/OAuthToolScope.js";
 import { loadPrivateTunnel, privateTunnelRequested, privateTunnelToolNames, PRIVATE_SCOPE } from "./Security/Auth/PrivateTunnel.js";
 import {loadLoopConsumer,loopAtomicToolNames} from "./Security/Auth/LoopConsumer.js";
+import {loadBrowserConsumer,browserAtomicReadToolNames} from "./Security/Auth/BrowserConsumer.js";
 import { measureResponseBodyBytes } from "./Infrastructure/Diagnostics/ResponseBodyMeasurement.js";
 import { buildDirectoryFingerprint } from "./Infrastructure/Build/BuildFingerprint.js";
 import { getMcpRequestContext, runWithMcpRequestContext } from "./Infrastructure/Diagnostics/RequestContext.js";
@@ -112,12 +113,13 @@ if (releaseProbeRequested && !isolatedReleaseProbe) {
 const privateTunnel = privateTunnelRequested(process.env) ? loadPrivateTunnel(process.env, policy.host, policy.port, isolatedReleaseProbe) : null;
 if (privateTunnel && !isolatedReleaseProbe && linuxSiteConfig()?.profile !== "headless") throw new Error("PRIVATE_TUNNEL_HEADLESS_SITE_REQUIRED");
 const loopConsumer=loadLoopConsumer(process.env,privateTunnel,policy.port,isolatedReleaseProbe);
+const browserConsumer=loadBrowserConsumer(process.env,privateTunnel,policy.port,isolatedReleaseProbe,loopConsumer);
 const externalWatchdogHost = isolatedReleaseProbe || linuxSiteConfig()?.profile==="headless"
   ? { stop: async (): Promise<void> => {} }
   : await startExternalWatchdogHost(externalWatchdogWorkspaceRoot);
 
 type RuntimeProfile = {
-  name: "chatgpt-oauth" | "chatgpt-private-tunnel" | "loop-consumer" | "codex-bearer" | "runner-bearer" | "network-tunnel" | "looping-tunnel" | "repo-tunnel";
+  name: "chatgpt-oauth" | "chatgpt-private-tunnel" | "loop-consumer" | "browser-consumer" | "codex-bearer" | "runner-bearer" | "network-tunnel" | "looping-tunnel" | "repo-tunnel";
   socketPath?: string;
   projectionOverride?: ConsumerToolProjection;
   consumer: ConsumerName;
@@ -387,6 +389,11 @@ if (loopConsumer) {
     authConfig:loopConsumer.authConfig,projectionOverride:projection});
 }
 
+if(browserConsumer){
+  const projection=canonicalRegistry.forConsumerIncluding("runner",browserAtomicReadToolNames());
+  profiles.push({name:"browser-consumer",consumer:"runner",host:"127.0.0.1",port:browserConsumer.port,
+    authConfig:browserConsumer.authConfig,projectionOverride:projection});
+}
 const buildFingerprint = buildDirectoryFingerprint(path.dirname(fileURLToPath(import.meta.url)));
 
 const runtimeInfo: ConsoleRuntimeInfo = {
@@ -419,6 +426,7 @@ function createProfileServer(profile: RuntimeProfile) {
   const { host, port, authConfig, consumer } = profile;
   const privateScope=profile.name==="chatgpt-private-tunnel"?privateTunnel?.scopes:undefined;
   const internalLoop=profile.name==="loop-consumer";
+  const internalBrowser=profile.name==="browser-consumer";
   const trustedNetworkSocket = profile.name === "network-tunnel" && Boolean(profile.socketPath);
   const trustedLoopingSocket = profile.name === "looping-tunnel" && Boolean(profile.socketPath);
   const trustedRepoSocket = profile.name === "repo-tunnel" && Boolean(profile.socketPath);
@@ -510,7 +518,7 @@ function createProfileServer(profile: RuntimeProfile) {
       res.end("Not found.");
       return;
     }
-    if ((privateScope || internalLoop) && (req.url !== policy.endpoint || req.method !== "POST")) {
+    if ((privateScope || internalLoop || internalBrowser) && (req.url !== policy.endpoint || req.method !== "POST")) {
       res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
       res.end("Not found.");
       return;
@@ -607,9 +615,9 @@ function createProfileServer(profile: RuntimeProfile) {
       mcpTrace.timings.body_read_ms = Date.now() - bodyStarted;
       const selectedProjection=profile.projectionOverride ?? facadeProjection ?? (transportFacadeRequest ? transportFacadeProjection :
           releaseFacadeRequest ? releaseFacadeProjection : repoFacadeRequest ? repoFacadeProjection : consumerProjections[consumer]);
-      const routeScopes=internalLoop?[PRIVATE_SCOPE.readScope,PRIVATE_SCOPE.writeScope]:privateScope;
+      const routeScopes=internalLoop?[PRIVATE_SCOPE.readScope,PRIVATE_SCOPE.writeScope]:internalBrowser?[PRIVATE_SCOPE.readScope]:privateScope;
       if (routeScopes && !oauthToolCallsAllowed(body, routeScopes, PRIVATE_SCOPE, consumer, selectedProjection.toolNames)) {
-        mcpTrace.auth_failure_class = internalLoop?"loop_consumer_tool_admission":"private_tunnel_tool_scope_validation";
+        mcpTrace.auth_failure_class = internalLoop?"loop_consumer_tool_admission":internalBrowser?"browser_consumer_tool_admission":"private_tunnel_tool_scope_validation";
         res.writeHead(403, {"Content-Type":"application/json; charset=utf-8"});
         res.end(JSON.stringify({jsonrpc:"2.0",error:{code:-32003,message:"Insufficient local profile scope or tool admission."},id:firstJsonRpcRequest(body).id}));
         return;
@@ -631,7 +639,7 @@ function createProfileServer(profile: RuntimeProfile) {
       const serverSetupStarted = Date.now();
       const registrationStarted = Date.now();
       mcpServer = buildServer(policySnapshot, projectRoot, authConfig, consumer,selectedProjection,
-        internalLoop?{name:"console-loop-consumer",title:"Console atomic Loop consumer"}:repoFacadeRequest || (chatGptFacadeRequest && url.pathname === `${policy.endpoint.replace(/\/$/, "")}/repo`) ? GIT_FACADE_IDENTITY : undefined);
+        internalLoop?{name:"console-loop-consumer",title:"Console atomic Loop consumer"}:internalBrowser?{name:"console-browser-consumer",title:"Console atomic Browser consumer"}:repoFacadeRequest || (chatGptFacadeRequest && url.pathname === `${policy.endpoint.replace(/\/$/, "")}/repo`) ? GIT_FACADE_IDENTITY : undefined);
       mcpTrace.timings.tool_registration_ms = Date.now() - registrationStarted;
       await mcpServer.connect(transport);
       mcpTrace.timings.server_setup_ms = Date.now() - serverSetupStarted;
