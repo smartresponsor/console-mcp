@@ -194,6 +194,10 @@ function resolveConsoleEndpoint(input: string | undefined, policy: ConsolePolicy
 }
 
 function buildAskEnv(consoleEndpoint: string): Record<string, string> {
+  // Aigateway is not yet migrated; never reach its legacy provider from a Vaulting child.
+  if (process.env.VAULTING_RUNTIME_CHILD) {
+    throw new Error("VAULTING_CHILD_AIGATEWAY_NOT_QUALIFIED");
+  }
   const env = buildSafeEnv();
   env.CONSOLE_MCP_ENDPOINT = consoleEndpoint;
   const nonSecretAiGatewayEnvNames = [
