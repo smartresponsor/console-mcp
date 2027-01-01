@@ -59,6 +59,7 @@
     "test:task-binding": "npm run build && node tool/chatgpt-task-binding-regression.mjs",
     "test:engine-baseline-recovery": "npm run build && node tool/engine-baseline-recovery-regression.mjs",
     "test:engine-prompt-path": "node tool/engine-prompt-path-regression.mjs",
+    "test:loop-consumer": "npm run build && node tool/loop-consumer-regression.mjs",
     "test:private-tunnel": "npm run build && node tool/private-tunnel-regression.mjs",
     "test:linux-site-config": "npm run build && node tool/linux-site-config-regression.mjs",
     "test:ubuntu-diagnostics": "npm run build && node tool/ubuntu-unit-observation-regression.mjs",

@@ -1,5 +1,4 @@
-import fs from "node:fs";
-import path from "node:path";
+import { readConsoleSystemdCredential } from "./LocalSystemdCredential.js";
 import type { BearerAuthConfig } from "./ConsoleAuth.js";
 import { getToolAdmissionDeclaration } from "../../engine/tool-admission.js";
 
@@ -34,7 +33,8 @@ export function loadPrivateTunnel(env: NodeJS.ProcessEnv, host: string, port: nu
   }
   // Never reuse the Codex bearer or the tunnel provider API key. The local
   // credential is an independent 256-bit random value, provisioned at the site.
-  const token = isolatedProbe ? env.CONSOLE_MCP_PRIVATE_TUNNEL_TOKEN : readPrivateCredential(env);
+  if (!isolatedProbe && env.CONSOLE_MCP_PRIVATE_TUNNEL_TOKEN) throw new Error("PRIVATE_TUNNEL_CREDENTIAL_CUSTODY");
+  const token = isolatedProbe ? env.CONSOLE_MCP_PRIVATE_TUNNEL_TOKEN : readConsoleSystemdCredential(env,"console-private-token","PRIVATE_TUNNEL_CREDENTIAL_CUSTODY");
   if (!token || !/^[0-9a-f]{64}$/.test(token)) throw new Error("PRIVATE_TUNNEL_CREDENTIAL_INVALID");
   const scope = env.CONSOLE_MCP_PRIVATE_TUNNEL_SCOPE;
   if (scope !== "read" && scope !== "read-write") throw new Error("PRIVATE_TUNNEL_SCOPE_INVALID");
@@ -42,27 +42,6 @@ export function loadPrivateTunnel(env: NodeJS.ProcessEnv, host: string, port: nu
     authConfig: { mode: "bearer", bearerTokens: [token] },
     scopes: scope === "read" ? [PRIVATE_SCOPE.readScope] : [PRIVATE_SCOPE.readScope, PRIVATE_SCOPE.writeScope]
   };
-}
-
-function readPrivateCredential(env: NodeJS.ProcessEnv): string {
-  // The production secret is never passed in a process environment or used by
-  // an unrelated listener. systemd provides the per-service credential.
-  if (env.CONSOLE_MCP_PRIVATE_TUNNEL_TOKEN || env.CONSOLE_MCP_MANAGED_RUNTIME !== "systemd" ||
-      env.CREDENTIALS_DIRECTORY !== "/run/credentials/console-mcp.service")
-    throw new Error("PRIVATE_TUNNEL_CREDENTIAL_CUSTODY");
-  const directory = env.CREDENTIALS_DIRECTORY;
-  const dir = fs.lstatSync(directory);
-  if (!dir.isDirectory() || dir.isSymbolicLink() || (dir.mode & 0o022) !== 0 ||
-      fs.realpathSync(directory) !== directory || dir.uid !== 0) throw new Error("PRIVATE_TUNNEL_CREDENTIAL_CUSTODY");
-  const fd = fs.openSync(path.join(directory, "console-private-token"), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
-  try {
-    const st = fs.fstatSync(fd);
-    if (!st.isFile() || st.nlink !== 1 || st.size < 64 || st.size > 65 ||
-        (st.uid !== 0 && st.uid !== process.getuid?.()) || ![0o400, 0o440].includes(st.mode & 0o777))
-      throw new Error("PRIVATE_TUNNEL_CREDENTIAL_CUSTODY");
-    const raw = fs.readFileSync(fd, "utf8");
-    return raw.endsWith("\n") ? raw.slice(0, -1) : raw;
-  } finally { fs.closeSync(fd); }
 }
 
 export function privateTunnelToolNames(names: ReadonlySet<string>, scopes: readonly string[]): Set<string> {

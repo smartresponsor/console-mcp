@@ -15,6 +15,7 @@ import { authorizeRequest, buildProtectedResourceMetadata, buildUnauthorizedChal
 import { buildHttpTraceRecord, isTraceEnabled, recordHttpTrace, recordMcpMethodTrace, recordMcpRequestTrace, sanitizeDiagnosticError, type McpRequestTraceRecord } from "./Infrastructure/Diagnostics/RuntimeDiagnostics.js";
 import { oauthToolCallsAllowed } from "./Security/Auth/OAuthToolScope.js";
 import { loadPrivateTunnel, privateTunnelRequested, privateTunnelToolNames, PRIVATE_SCOPE } from "./Security/Auth/PrivateTunnel.js";
+import {loadLoopConsumer,loopAtomicToolNames} from "./Security/Auth/LoopConsumer.js";
 import { measureResponseBodyBytes } from "./Infrastructure/Diagnostics/ResponseBodyMeasurement.js";
 import { buildDirectoryFingerprint } from "./Infrastructure/Build/BuildFingerprint.js";
 import { getMcpRequestContext, runWithMcpRequestContext } from "./Infrastructure/Diagnostics/RequestContext.js";
@@ -110,13 +111,15 @@ if (releaseProbeRequested && !isolatedReleaseProbe) {
 }
 const privateTunnel = privateTunnelRequested(process.env) ? loadPrivateTunnel(process.env, policy.host, policy.port, isolatedReleaseProbe) : null;
 if (privateTunnel && !isolatedReleaseProbe && linuxSiteConfig()?.profile !== "headless") throw new Error("PRIVATE_TUNNEL_HEADLESS_SITE_REQUIRED");
+const loopConsumer=loadLoopConsumer(process.env,privateTunnel,policy.port,isolatedReleaseProbe);
 const externalWatchdogHost = isolatedReleaseProbe || linuxSiteConfig()?.profile==="headless"
   ? { stop: async (): Promise<void> => {} }
   : await startExternalWatchdogHost(externalWatchdogWorkspaceRoot);
 
 type RuntimeProfile = {
-  name: "chatgpt-oauth" | "chatgpt-private-tunnel" | "codex-bearer" | "runner-bearer" | "network-tunnel" | "looping-tunnel" | "repo-tunnel";
+  name: "chatgpt-oauth" | "chatgpt-private-tunnel" | "loop-consumer" | "codex-bearer" | "runner-bearer" | "network-tunnel" | "looping-tunnel" | "repo-tunnel";
   socketPath?: string;
+  projectionOverride?: ConsumerToolProjection;
   consumer: ConsumerName;
   host: string;
   port: number;
@@ -378,6 +381,12 @@ if (privateTunnel) {
   if (consumerProjections.chatgpt.toolCount > 256) throw new Error("PRIVATE_TUNNEL_CATALOG_LIMIT");
 }
 
+if (loopConsumer) {
+  const projection=canonicalRegistry.forConsumerIncluding("runner",loopAtomicToolNames());
+  profiles.push({name:"loop-consumer",consumer:"runner",host:"127.0.0.1",port:loopConsumer.port,
+    authConfig:loopConsumer.authConfig,projectionOverride:projection});
+}
+
 const buildFingerprint = buildDirectoryFingerprint(path.dirname(fileURLToPath(import.meta.url)));
 
 const runtimeInfo: ConsoleRuntimeInfo = {
@@ -408,6 +417,8 @@ installRuntimeProcessEventLogging({
 
 function createProfileServer(profile: RuntimeProfile) {
   const { host, port, authConfig, consumer } = profile;
+  const privateScope=profile.name==="chatgpt-private-tunnel"?privateTunnel?.scopes:undefined;
+  const internalLoop=profile.name==="loop-consumer";
   const trustedNetworkSocket = profile.name === "network-tunnel" && Boolean(profile.socketPath);
   const trustedLoopingSocket = profile.name === "looping-tunnel" && Boolean(profile.socketPath);
   const trustedRepoSocket = profile.name === "repo-tunnel" && Boolean(profile.socketPath);
@@ -499,7 +510,7 @@ function createProfileServer(profile: RuntimeProfile) {
       res.end("Not found.");
       return;
     }
-    if (privateTunnel && (url.pathname !== policy.endpoint || req.method !== "POST")) {
+    if ((privateScope || internalLoop) && (req.url !== policy.endpoint || req.method !== "POST")) {
       res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
       res.end("Not found.");
       return;
@@ -594,12 +605,13 @@ function createProfileServer(profile: RuntimeProfile) {
       const bodyStarted = Date.now();
       const body = await readJsonBody(req);
       mcpTrace.timings.body_read_ms = Date.now() - bodyStarted;
-      const selectedProjection=facadeProjection ?? (transportFacadeRequest ? transportFacadeProjection :
+      const selectedProjection=profile.projectionOverride ?? facadeProjection ?? (transportFacadeRequest ? transportFacadeProjection :
           releaseFacadeRequest ? releaseFacadeProjection : repoFacadeRequest ? repoFacadeProjection : consumerProjections[consumer]);
-      if (privateTunnel && !oauthToolCallsAllowed(body, privateTunnel.scopes, PRIVATE_SCOPE, consumer, selectedProjection.toolNames)) {
-        mcpTrace.auth_failure_class = "private_tunnel_tool_scope_validation";
+      const routeScopes=internalLoop?[PRIVATE_SCOPE.readScope,PRIVATE_SCOPE.writeScope]:privateScope;
+      if (routeScopes && !oauthToolCallsAllowed(body, routeScopes, PRIVATE_SCOPE, consumer, selectedProjection.toolNames)) {
+        mcpTrace.auth_failure_class = internalLoop?"loop_consumer_tool_admission":"private_tunnel_tool_scope_validation";
         res.writeHead(403, {"Content-Type":"application/json; charset=utf-8"});
-        res.end(JSON.stringify({jsonrpc:"2.0",error:{code:-32003,message:"Insufficient private tunnel scope or tool admission."},id:firstJsonRpcRequest(body).id}));
+        res.end(JSON.stringify({jsonrpc:"2.0",error:{code:-32003,message:"Insufficient local profile scope or tool admission."},id:firstJsonRpcRequest(body).id}));
         return;
       }
       // Protected UNIX socket profiles have their own local authority; TCP
@@ -618,10 +630,8 @@ function createProfileServer(profile: RuntimeProfile) {
       methodObservations.push(...extractMcpMethodObservations(body));
       const serverSetupStarted = Date.now();
       const registrationStarted = Date.now();
-      mcpServer = buildServer(policySnapshot, projectRoot, authConfig, consumer,
-        facadeProjection ?? (transportFacadeRequest ? transportFacadeProjection :
-          releaseFacadeRequest ? releaseFacadeProjection : repoFacadeRequest ? repoFacadeProjection : undefined),
-        repoFacadeRequest || (chatGptFacadeRequest && url.pathname === `${policy.endpoint.replace(/\/$/, "")}/repo`) ? GIT_FACADE_IDENTITY : undefined);
+      mcpServer = buildServer(policySnapshot, projectRoot, authConfig, consumer,selectedProjection,
+        internalLoop?{name:"console-loop-consumer",title:"Console atomic Loop consumer"}:repoFacadeRequest || (chatGptFacadeRequest && url.pathname === `${policy.endpoint.replace(/\/$/, "")}/repo`) ? GIT_FACADE_IDENTITY : undefined);
       mcpTrace.timings.tool_registration_ms = Date.now() - registrationStarted;
       await mcpServer.connect(transport);
       mcpTrace.timings.server_setup_ms = Date.now() - serverSetupStarted;
@@ -631,9 +641,7 @@ function createProfileServer(profile: RuntimeProfile) {
       await runWithMcpRequestContext(mcpTrace.correlation_id, async () => {
         recordMethodTraceStart(profile, methodObservations, mcpTrace.correlation_id);
         recordToolsListAudit(body, consumer, req,
-          facadeProjection ?? (transportFacadeRequest ? transportFacadeProjection :
-            releaseFacadeRequest ? releaseFacadeProjection : repoFacadeRequest ? repoFacadeProjection : consumerProjections[consumer]),
-          policy.transcriptDir);
+          selectedProjection,policy.transcriptDir);
         mcpTrace.mcp_dispatch_reached = true;
         const transportStarted = Date.now();
         await transport.handleRequest(req, res, body);
