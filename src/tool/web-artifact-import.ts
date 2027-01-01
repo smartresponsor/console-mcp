@@ -1,3 +1,5 @@
+import { linuxSiteConfig } from "../Policy/LinuxSiteConfig.js";
+import { realpathSync } from "node:fs";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { ConsoleAuthConfig } from "../Security/Auth/ConsoleAuth.js";
@@ -20,10 +22,12 @@ export function registerWebArtifactImportTool(server: McpServer, authConfig: Con
   }, async input => {
     // Never accept a caller-specified upload root, URL, or local file path.
     const root = process.env.BROWSER_MCP_UPLOAD_ROOT?.trim();
-    if (root !== "/home/alex/smartresponse/var/artifacts/uploads") {
+    const admitted = linuxSiteConfig()?.uploadRoot;
+    if (!root || !admitted || root!==admitted) {
       return textResult({ ok: false, status: "WEB_ARTIFACT_IMPORT_NOT_CONFIGURED" });
     }
     try {
+      if (realpathSync(root)!==root) throw new Error("WEB_ARTIFACT_UPLOAD_ROOT_UNSAFE");
       const imported = await importPdfArtifact({ ...input, uploadRoot: root });
       return textResult({ ok: true, status: "WEB_ARTIFACT_IMPORTED", ...imported });
     } catch (error) {

@@ -1,6 +1,8 @@
 import { canonicalJsonSha256, deliverJsonArtifact } from "../dist/service/json-transport.js";
-import { readFile } from "node:fs/promises";
-const registry = JSON.parse(await readFile(new URL("../policy/json-transport-destinations.json", import.meta.url), "utf8"));
+import { requireLinuxSiteConfig } from "../dist/Policy/LinuxSiteConfig.js";
+const root=requireLinuxSiteConfig().linkedinInboxRoot;
+if(!root)throw new Error("TRANSPORT_DESTINATION_NOT_CONFIGURED");
+const registry={"linkedin-mcp/inbox":{inboxPath:root,fileMode:432}};
 const artifact = {
   schemaVersion: "1.0",
   batchId: "2026-11-02-linkedin-transport-shared-smoke",

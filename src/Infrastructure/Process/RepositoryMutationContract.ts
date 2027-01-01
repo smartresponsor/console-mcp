@@ -1,7 +1,7 @@
 import path from "node:path";
 import { lstatSync, realpathSync, readFileSync, readdirSync, type Stats } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { SMARTRESPONSE_ROOT, isOwnerManagedGitPath, assertProtectedOwnerNamespace, assertPrivateGitDirectory } from "./GitOwnershipContract.js";
+import { ownerWorkspaceRoot, ownerUid, ownerSharedGid, isOwnerManagedGitPath, assertProtectedOwnerNamespace, assertPrivateGitDirectory } from "./GitOwnershipContract.js";
 
 function missing(error: unknown): boolean {
   return (error as NodeJS.ErrnoException).code === "ENOENT";
@@ -20,14 +20,14 @@ export function requireRepositoryOwnerActor(cwd: string): boolean {
     probe = parent;
   }
   if (!managed) return false;
-  if (!isOwnerManagedGitPath(cwd) || path.relative(SMARTRESPONSE_ROOT, path.resolve(cwd)).split(path.sep).some(p => p.toLowerCase() === ".git")) throw new Error("GIT_OWNER_PATH_UNSAFE");
-  if (process.getuid?.() !== 1000 || process.geteuid?.() !== 1000) throw new Error("GIT_OWNER_EXECUTION_REQUIRED");
+  if (!isOwnerManagedGitPath(cwd) || path.relative(ownerWorkspaceRoot(), path.resolve(cwd)).split(path.sep).some(p => p.toLowerCase() === ".git")) throw new Error("GIT_OWNER_PATH_UNSAFE");
+  if (process.getuid?.() !== ownerUid() || process.geteuid?.() !== ownerUid()) throw new Error("GIT_OWNER_EXECUTION_REQUIRED");
   return true;
 }
 
 function ownedEntry(p: string, dev: number): Stats {
   const s = lstatSync(p);
-  if (s.isSymbolicLink() || s.dev !== dev || s.uid !== 1000 || s.gid !== 1001 ||
+  if (s.isSymbolicLink() || s.dev !== dev || s.uid !== ownerUid() || s.gid !== ownerSharedGid() ||
       (s.mode & 0o022) !== 0 || (!s.isDirectory() && (!s.isFile() || s.nlink !== 1))) {
     throw new Error("GIT_MUTATION_UNSAFE_ENTRY:" + p);
   }
@@ -54,7 +54,7 @@ export function assertWorktreeRegistrationParent(common: string): void {
 export function assertOwnerRepositoryMutationRoot(cwd: string): boolean {
   if (!requireRepositoryOwnerActor(cwd)) return false;
   const root = path.resolve(cwd);
-  if (root === SMARTRESPONSE_ROOT) throw new Error("GIT_MUTATION_UMBRELLA_FORBIDDEN");
+  if (root === ownerWorkspaceRoot()) throw new Error("GIT_MUTATION_UMBRELLA_FORBIDDEN");
   assertProtectedOwnerNamespace(root);
   const dev = lstatSync(root).dev;
   if (!ownedEntry(root, dev).isDirectory()) throw new Error("GIT_MUTATION_ROOT_INVALID");

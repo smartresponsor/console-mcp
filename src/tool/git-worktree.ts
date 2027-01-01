@@ -8,7 +8,7 @@ import type { ConsolePolicy } from "../Policy/ConsolePolicy.js";
 import { assertAllowedRoot } from "../Policy/PathGuard.js";
 import { assertNotWorkspaceUmbrellaRoot } from "../Application/CodeMemory/CodeMemoryScope.js";
 import { runSupervisedCommand } from "../Infrastructure/Process/SupervisedCommand.js";
-import { admitNewOwnerRepository, assertPrivateGitDirectory, isOwnerManagedGitPath } from "../Infrastructure/Process/GitOwnershipContract.js";
+import { admitNewOwnerRepository, assertPrivateGitDirectory, isOwnerManagedGitPath, ownerUid, ownerSharedGid } from "../Infrastructure/Process/GitOwnershipContract.js";
 import { assertOwnerRepositoryMutationRoot, assertWorktreeRegistrationParent } from "../Infrastructure/Process/RepositoryMutationContract.js";
 import { buildConsoleMutationToolRegistration, buildConsoleToolRegistration, textResult } from "./common.js";
 
@@ -116,7 +116,7 @@ export async function createGitWorktree(policy: ConsolePolicy, input: { workspac
     try {
       admitNewOwnerRepository(destination, false);
       const metadata = lstatSync(path.join(destination, ".git"));
-      nativeOwnerVerified = metadata.isFile() && metadata.uid === 1000 && metadata.gid === 1001 && metadata.nlink === 1 && (metadata.mode & 0o022) === 0 &&
+      nativeOwnerVerified = metadata.isFile() && metadata.uid === ownerUid() && metadata.gid === ownerSharedGid() && metadata.nlink === 1 && (metadata.mode & 0o022) === 0 &&
         await canonicalWorktreePlacementRoot(policy, destination) === placementRoot;
     } catch { nativeOwnerVerified = false; }
   }

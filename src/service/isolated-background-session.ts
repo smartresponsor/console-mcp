@@ -1,3 +1,4 @@
+import { linuxSiteConfig } from "../Policy/LinuxSiteConfig.js";
 import { readdir, readFile, readlink, stat } from "node:fs/promises";
 const PORT = 9223;
 const PROFILE = "/var/lib/console-mcp-browser/edge-profile";
@@ -34,7 +35,8 @@ export async function inspectIsolatedBackground(targetId?: string): Promise<Back
         if (!/edge|chromium|chrome/.test(argv[0] ?? "") || argv.some(v => v.startsWith("--type="))) continue;
         if (!argv.includes("--remote-debugging-port=" + PORT) || !argv.includes("--user-data-dir=" + PROFILE)) continue;
         const owner = (await stat("/proc/" + id)).uid;
-        if (owner === 0 || owner === 1000) continue;
+        const site=linuxSiteConfig();
+        if (!site || owner === 0 || owner === site.ownerUid) continue;
         const links = await Promise.all((await readdir("/proc/" + id + "/fd")).map(fd => readlink("/proc/" + id + "/fd/" + fd).catch(() => "")));
         if (links.some(link => inodes.has(link.match(/^socket:\[(\d+)\]$/)?.[1] ?? ""))) matches++;
       } catch { /* fail closed if a process cannot be inspected */ }

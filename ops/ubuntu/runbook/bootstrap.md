@@ -16,6 +16,9 @@ This contour replaces the Windows Scheduled Task and interactive-session relay w
 
 ## Bootstrap
 
+Portable Linux candidates now require the [protected site manifest v1](site-configuration.md) before managed startup. Source build does not authorize runtime activation. Use the reviewed profile installer (MCPP-39) for fresh headless provisioning; legacy deployment scripts remain held until separately migrated.
+
+
 1. Install Git, Node.js 22 (the parity CI major), npm, and the prerequisites
    checked by the [canonical Infrastructure installer](https://github.com/smartresponsor/infrastructure/blob/master/provision/install-systemd.sh).
 2. Select an approved deployment checkout and a separate, explicit project

@@ -160,6 +160,7 @@ try {
  globalThis.setTimeout = timeoutBeforeDiscovery;
 }
 if (process.platform === 'linux' && process.env.CONSOLE_MCP_DESKTOP_LOCAL !== '1') {
+ const fixtureSite=()=>({schemaVersion:1,platform:'linux',profile:'desktop',workspaceRoot:'/srv/fixture/workspace',deploymentRoot:'/opt/fixture/release',stateRoot:'/var/lib/fixture',ownerUid:2345,sharedGid:2346,serviceUid:2347,desktop:{username:'fixture',profileRoot:'/srv/fixture/profile',nodeExecutable:'/usr/bin/node'}});
  const originalFetch = globalThis.fetch;
  const originalSocket = globalThis.WebSocket;
  const targetId = 'A'.repeat(32);
@@ -185,7 +186,7 @@ if (process.platform === 'linux' && process.env.CONSOLE_MCP_DESKTOP_LOCAL !== '1
   for (const status of ['SOCKET_MISSING','SOCKET_PERMISSION_DENIED','CONNECTION_REFUSED','IPC_TIMEOUT',
     'INVALID_REPLY','PEER_MISMATCH','CORRELATION_MISMATCH','SUBPROCESS_FAILED']) {
    const reason = 'DESKTOP_AGENT_' + status;
-   const denied = await inspectVisibleTarget({port:9224,targetId}, async () => ({ok:false,status:reason}));
+   const denied = await inspectVisibleTarget({port:9224,targetId}, async () => ({ok:false,status:reason}),fixtureSite);
    assert.equal(denied.reason,reason);
    assert.equal(denied.status,'WEB_'+reason);
    assert.equal(denied.cdp_observation,'AVAILABLE');
@@ -193,14 +194,14 @@ if (process.platform === 'linux' && process.env.CONSOLE_MCP_DESKTOP_LOCAL !== '1
    assert.equal(denied.user_interaction_ready,false);
   }
   listed = 'B'.repeat(32);
-  const mismatch = await inspectVisibleTarget({port:9224,targetId}, async () => ({ok:true,status:'VISIBLE_TARGET_BOUND',evidence:{targetId:listed}}));
+  const mismatch = await inspectVisibleTarget({port:9224,targetId}, async () => ({ok:true,status:'VISIBLE_TARGET_BOUND',evidence:{targetId:listed}}),fixtureSite);
   assert.equal(mismatch.reason,'DESKTOP_AGENT_IDENTITY_MISMATCH');
   assert.equal(mismatch.cdp_observation,'TARGET_STALE');
   socketAvailable = false;
-  const socketDown = await inspectVisibleTarget({port:9224,targetId}, async () => ({ok:false,status:'DESKTOP_AGENT_IPC_TIMEOUT'}));
+  const socketDown = await inspectVisibleTarget({port:9224,targetId}, async () => ({ok:false,status:'DESKTOP_AGENT_IPC_TIMEOUT'}),fixtureSite);
   assert.equal(socketDown.cdp_observation,'UNAVAILABLE','HTTP metadata does not prove a healthy CDP socket');
   globalThis.fetch = async () => { throw new Error('fixture CDP down'); };
-  const unavailable = await inspectVisibleTarget({port:9224,targetId}, async () => ({ok:false,status:'DESKTOP_AGENT_IPC_TIMEOUT'}));
+  const unavailable = await inspectVisibleTarget({port:9224,targetId}, async () => ({ok:false,status:'DESKTOP_AGENT_IPC_TIMEOUT'}),fixtureSite);
   assert.equal(unavailable.cdp_observation,'UNAVAILABLE');
   assert.equal(unavailable.visibility_verified,false);
  } finally {

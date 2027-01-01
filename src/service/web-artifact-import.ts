@@ -21,6 +21,7 @@ export async function importPdfArtifact(input: {
   if (sha256 !== expectedSha256.toLowerCase()) throw new Error("WEB_ARTIFACT_HASH_MISMATCH");
   // The directory must be provisioned by deployment; never create an arbitrary root.
   const root = await realpath(resolve(uploadRoot));
+  if(root!==resolve(uploadRoot))throw new Error("WEB_ARTIFACT_UPLOAD_ROOT_UNSAFE");
   const name = randomUUID() + "-" + filename;
   const target = join(root, name);
   if (!target.startsWith(root + sep)) throw new Error("WEB_ARTIFACT_PATH_INVALID");

@@ -8,10 +8,12 @@ import os
 import re
 import sys
 
+from site_config import desktop_owner_uid
+
 def main():
     if len(sys.argv) != 2 or not re.fullmatch(r"0x[0-9a-fA-F]{1,16}", sys.argv[1]):
         raise SystemExit(64)
-    if os.getuid() != 1000 or os.environ.get("CONSOLE_MCP_DESKTOP_LOCAL") != "1":
+    if (os.getuid() != desktop_owner_uid() or os.geteuid() != desktop_owner_uid()) or os.environ.get("CONSOLE_MCP_DESKTOP_LOCAL") != "1":
         raise SystemExit(64)
     if not os.environ.get("DISPLAY") or not os.environ.get("XAUTHORITY"):
         raise SystemExit(65)

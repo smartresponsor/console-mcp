@@ -1,3 +1,4 @@
+import { linuxSiteConfig } from "../Policy/LinuxSiteConfig.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { ConsoleAuthConfig } from "../Security/Auth/ConsoleAuth.js";
@@ -19,7 +20,9 @@ export function registerJsonTransportTool(server: McpServer, authConfig: Console
     ...buildConsoleMutationToolRegistration(authConfig),
   }, async input => {
     try {
-      const registry = JSON.parse(await readFile(registryPath, "utf8")) as JsonDestinationRegistry;
+      const site=linuxSiteConfig();
+      const registry:JsonDestinationRegistry = site ? (site.linkedinInboxRoot?{"linkedin-mcp/inbox":{inboxPath:site.linkedinInboxRoot,fileMode:432}}:{}) :
+        JSON.parse(await readFile(registryPath, "utf8")) as JsonDestinationRegistry;
       return textResult(await deliverJsonArtifact(input, registry));
     } catch (error) {
       const message = error instanceof Error ? error.message : "TRANSPORT_UNKNOWN_FAILURE";

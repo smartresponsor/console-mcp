@@ -8,11 +8,14 @@ import signal
 import shlex
 import subprocess
 import time
+from site_config import desktop_site, assert_desktop_owner
 import urllib.request
 from importlib.machinery import SourceFileLoader
 session = SourceFileLoader('visible_session', str(Path(__file__).with_name('visible-session.py'))).load_module().session
-profile = str(Path.home() / '.config/console-mcp-edge-visible')
-lock = open('/run/user/1000/console-mcp-visible-edge.lock', 'w')
+site=desktop_site()
+uid=assert_desktop_owner()
+profile=site['desktop']['profileRoot']
+lock = open(f'/run/user/{uid}/console-mcp-visible-edge.lock', 'w')
 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 running = True
 signal.signal(signal.SIGTERM, lambda *_: globals().update(running=False))
@@ -26,7 +29,7 @@ def owner():
             if (b'--remote-debugging-port=9224' in args and
                     ('--user-data-dir=' + profile).encode() in args and
                     not any(a.startswith(b'--type=') for a in args) and
-                    p.stat().st_uid == 1000):
+                    p.stat().st_uid == uid):
                 if os.readlink(p / 'exe') != '/opt/microsoft/msedge/msedge':
                     raise RuntimeError('Wrong browser executable')
                 matches.append(int(p.name))

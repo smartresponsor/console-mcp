@@ -1,0 +1,117 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Console MCP protected Linux site v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "platform",
+    "profile",
+    "workspaceRoot",
+    "deploymentRoot",
+    "stateRoot",
+    "ownerUid",
+    "sharedGid",
+    "serviceUid"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "platform": {
+      "const": "linux"
+    },
+    "profile": {
+      "enum": [
+        "headless",
+        "desktop"
+      ]
+    },
+    "workspaceRoot": {
+      "$ref": "#/$defs/canonicalPath"
+    },
+    "deploymentRoot": {
+      "$ref": "#/$defs/canonicalPath"
+    },
+    "stateRoot": {
+      "$ref": "#/$defs/canonicalPath"
+    },
+    "ownerUid": {
+      "$ref": "#/$defs/nonRootId"
+    },
+    "sharedGid": {
+      "$ref": "#/$defs/nonRootId"
+    },
+    "serviceUid": {
+      "$ref": "#/$defs/nonRootId"
+    },
+    "desktop": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "username",
+        "profileRoot",
+        "nodeExecutable"
+      ],
+      "properties": {
+        "username": {
+          "type": "string",
+          "pattern": "^[a-z_][a-z0-9_-]{0,31}$"
+        },
+        "profileRoot": {
+          "$ref": "#/$defs/canonicalPath"
+        },
+        "nodeExecutable": {
+          "$ref": "#/$defs/canonicalPath"
+        },
+        "visibleServiceUid": {
+          "$ref": "#/$defs/nonRootId"
+        }
+      }
+    },
+    "uploadRoot": {
+      "$ref": "#/$defs/canonicalPath"
+    },
+    "messagingRoot": {
+      "$ref": "#/$defs/canonicalPath"
+    },
+    "linkedinInboxRoot": {
+      "$ref": "#/$defs/canonicalPath"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "profile": {
+            "const": "desktop"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "desktop"
+        ]
+      },
+      "else": {
+        "not": {
+          "required": [
+            "desktop"
+          ]
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "canonicalPath": {
+      "type": "string",
+      "pattern": "^/[^/]+/[^/]+(?:/[^/]+)*$",
+      "description": "Runtime additionally requires lexical canonicality, no control chars, exact protected roots, non-overlap and the declared capability path relationships."
+    },
+    "nonRootId": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 4294967294
+    }
+  }
+}

@@ -3,6 +3,8 @@ import ctypes
 import importlib.util
 from pathlib import Path
 import time
+import sys
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"ops/ubuntu/script"))
 import unittest
 from unittest.mock import Mock, patch
 
@@ -19,6 +21,13 @@ def props(**changes):
 
 
 class Discovery(unittest.TestCase):
+    def setUp(self):
+        for key,value in (("desktop_owner_uid",1000),("desktop_site",{"ownerUid":1000,"desktop":{"username":"alex"}})):
+            mock=patch.object(m,key,return_value=value)
+            mock.start();self.addCleanup(mock.stop)
+        mock=patch.object(m,"assert_desktop_owner",side_effect=lambda:1000 if m.os.getuid()==1000 and m.os.geteuid()==1000 else (_ for _ in ()).throw(RuntimeError("Wrong owner")))
+        mock.start();self.addCleanup(mock.stop)
+
     def fixture(self, count=89):
         paths={"2":"/org/freedesktop/login1/session/_32"}
         paths.update({"c"+str(i):"/org/freedesktop/login1/session/c"+str(i) for i in range(count-1)})

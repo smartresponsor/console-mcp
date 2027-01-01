@@ -1,3 +1,4 @@
+import { ownerUid } from "../Infrastructure/Process/GitOwnershipContract.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { authorizeRequest, type ConsoleAuthConfig } from "../Security/Auth/ConsoleAuth.js";
@@ -10,9 +11,9 @@ export function createRepoMcpHandler(projection: ConsumerToolProjection, registe
   if (!auth || !transcriptDir || (auth.mode === "bearer" && !auth.bearerTokens.some(token => token.length >= 16))) throw new Error("Repo MCP requires explicit valid authentication configuration");
   // The expanded grant is explicit, never inferred from the connector name
   // or from the existence of an eight-tool bearer credential.
-  if (ownerAccess && (process.platform !== "linux" || process.getuid?.() !== 1000 || process.geteuid?.() !== 1000 ||
+  if (ownerAccess && (process.platform !== "linux" || process.getuid?.() !== ownerUid() || process.geteuid?.() !== ownerUid() ||
       auth.mode !== "bearer" || auth.bearerTokens.length !== 1 || auth.bearerTokens[0].length < 32)) {
-    throw new Error("Git Facade owner access requires the dedicated bearer and UID 1000");
+    throw new Error("Git Facade owner access requires the dedicated bearer and configured owner UID");
   }
   const expected = ownerAccess
     ? GIT_FACADE_OWNER_TOOL_NAMES.filter(name => !name.startsWith("write.repo.documentating.site."))

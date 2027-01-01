@@ -12,6 +12,7 @@ import socket
 import struct
 import subprocess
 import time
+from site_config import desktop_site, assert_desktop_owner, desktop_node
 from importlib.machinery import SourceFileLoader
 session = SourceFileLoader('visible_session', str(Path(__file__).with_name('visible-session.py'))).load_module().session
 ROOT = Path(__file__).resolve().parents[3]
@@ -81,7 +82,7 @@ def handle(request):
                 raise ValueError('Invalid window ID')
         elif window_id is not None:
             raise ValueError('Unexpected window ID')
-        env = {**os.environ, 'CONSOLE_MCP_DESKTOP_LOCAL': '1', 'CONSOLE_MCP_INTERACTIVE_USER': 'alex'}
+        env = {**os.environ, 'CONSOLE_MCP_DESKTOP_LOCAL': '1', 'CONSOLE_MCP_INTERACTIVE_USER': desktop_site()['desktop']['username']}
         cmd = ['/usr/bin/python3', str(Path(__file__).with_name('window-ops.py')), op]
         if window_id is not None:
             cmd.append(window_id)
@@ -89,16 +90,20 @@ def handle(request):
     if op not in ('verify', 'verify-background', 'focus') or not re.fullmatch(r'[A-Fa-f0-9]{32}', request.get('targetId', '')):
         raise ValueError('Unsupported command')
     # Native verification runs with the user's Xauthority, never the service's.
-    env = {**os.environ, 'CONSOLE_MCP_DESKTOP_LOCAL': '1', 'CONSOLE_MCP_INTERACTIVE_USER': 'alex'}
+    env = {**os.environ, 'CONSOLE_MCP_DESKTOP_LOCAL': '1', 'CONSOLE_MCP_INTERACTIVE_USER': desktop_site()['desktop']['username']}
     cli = 'desktop-focus-cli.js' if op == 'focus' else 'desktop-verify-cli.js'
     mode = [] if op == 'focus' else ['background' if op == 'verify-background' else 'interactive']
-    return json.loads(subprocess.check_output(['/usr/bin/node', str(ROOT / 'dist/cli' / cli), request['targetId'], *mode], env=env, text=True, timeout=12))
+    return json.loads(subprocess.check_output([desktop_node(desktop_site()), str(ROOT / 'dist/cli' / cli), request['targetId'], *mode], env=env, text=True, timeout=12))
 
 def main():
     session()
-    lock = open('/run/user/1000/console-mcp-desktop-agent.lock', 'w')
+    uid = assert_desktop_owner()
+    site = desktop_site()
+    lock = open(f'/run/user/{uid}/console-mcp-desktop-agent.lock', 'w')
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    allowed = {1000, pwd.getpwnam('console-mcp').pw_uid, pwd.getpwnam('console-mcp-visible').pw_uid}
+    allowed = {uid, site['serviceUid']}
+    if 'visibleServiceUid' in site['desktop']:
+        allowed.add(site['desktop']['visibleServiceUid'])
     path = Path('/run/console-mcp-desktop/agent.sock')
     path.unlink(missing_ok=True)  # only after acquiring exclusive lock
     signal.signal(signal.SIGTERM, lambda *_: exit(0))
@@ -137,11 +142,11 @@ def main():
                         request = json.loads(frame,object_pairs_hook=unique)
                         if isinstance(request,dict) and request.get('version') == 2:
                             passive.parse_envelope(request)
-                            if os.getuid()!=1000:
+                            if os.getuid()!=desktop_site()['ownerUid'] or os.geteuid()!=desktop_site()['ownerUid']:
                                 raise ValueError('Wrong desktop user')
-                            env={**os.environ,'CONSOLE_MCP_DESKTOP_LOCAL':'1','CONSOLE_MCP_INTERACTIVE_USER':'alex'}
+                            env={**os.environ,'CONSOLE_MCP_DESKTOP_LOCAL':'1','CONSOLE_MCP_INTERACTIVE_USER':desktop_site()['desktop']['username']}
                             response=passive.run_passive(request,client,
-                                ['/usr/bin/node',str(ROOT/'dist/cli/desktop-passive-cli.js'),request['targetId']],env)
+                                [desktop_node(desktop_site()),str(ROOT/'dist/cli/desktop-passive-cli.js'),request['targetId']],env)
                         else:
                             response = handle(request)
                     except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as exc:

@@ -12,9 +12,16 @@ SOURCE = Path(__file__).resolve().parents[1] / 'ops/ubuntu/script/visible-worker
 
 CONSOLE = '/opt/console-mcp-deploy/releases/' + 'a'*40
 ENTRY = '/opt/console-mcp-deploy/browsing-releases/' + 'a'*40 + '/' + 'b'*40 + '/playwright-worker/src/worker.js'
+sys.path.insert(0,str(SOURCE.parent))
+SITE={'deploymentRoot':CONSOLE,'desktop':{'profileRoot':'/fixture/desktop/profile','nodeExecutable':'/usr/bin/node'}}
 PAIR = {'BROWSER_MCP_CONSOLE_ROOT': CONSOLE, 'BROWSER_MCP_VISIBLE_WORKER_ENTRY': ENTRY}
 
 class WorkerLayoutTest(unittest.TestCase):
+    def setUp(self):
+        for key,value in (("desktop_site",SITE),("desktop_node","/usr/bin/node")):
+            mock=patch("site_config."+key,return_value=value)
+            mock.start();self.addCleanup(mock.stop)
+
     def exercise(self, extra_env=None):
         environment = dict(PAIR, BROWSER_MCP_BROWSER_WORKER_TOKEN='fixture')
         environment.update(extra_env or {})

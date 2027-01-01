@@ -2,6 +2,8 @@
 """User-owned bounded X11 window diagnostics and activation."""
 import ctypes, json, os, re, subprocess, sys, time
 
+from site_config import desktop_owner_uid
+
 def command(*args):
     return subprocess.check_output(args, text=True, timeout=3, stderr=subprocess.DEVNULL)
 def prop(*args):
@@ -45,7 +47,7 @@ def details(w):
       "isMinimized":"_NET_WM_STATE_HIDDEN" in raw,
       "geometry":{"x":num("Absolute upper-left X"),"y":num("Absolute upper-left Y"),"width":num("Width"),"height":num("Height")}}
 def run(op,window):
-    if os.getuid()!=1000 or os.environ.get("CONSOLE_MCP_DESKTOP_LOCAL")!="1": raise PermissionError()
+    if (os.getuid()!=desktop_owner_uid() or os.geteuid()!=desktop_owner_uid()) or os.environ.get("CONSOLE_MCP_DESKTOP_LOCAL")!="1": raise PermissionError()
     ids=inventory()
     if op=="window-inventory":
         return {"ok":True,"status":"WINDOW_INVENTORY_READY","windows":[details(w) for w in ids],"count":len(ids)}
