@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import {Client} from "@modelcontextprotocol/sdk/client/index.js";
 import {StreamableHTTPClientTransport} from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import {loadBrowserConsumer,BROWSER_ATOMIC_READ_TOOLS} from "../dist/Security/Auth/BrowserConsumer.js";
+import {loadBrowserConsumer,BROWSER_ATOMIC_READ_TOOLS,BROWSER_FIXTURE_TOOL} from "../dist/Security/Auth/BrowserConsumer.js";
 const token=()=>randomBytes(32).toString("hex");
 const mainToken=token(),loopToken=token(),browserToken=token();
 const priv={authConfig:{mode:"bearer",bearerTokens:[mainToken]},scopes:["console:read","console:write"]};
@@ -21,11 +21,13 @@ assert.throws(()=>loadBrowserConsumer(config,priv,3336,false,loop),/CUSTODY/);
 async function free(){for(let i=0;i<40;i++){const s=createServer(),p=49152+Math.floor(Math.random()*16384);try{await new Promise((ok,no)=>{s.once("error",no);s.listen(p,"127.0.0.1",ok)});await new Promise(ok=>s.close(ok));return p}catch{}}throw Error("no port");}
 const main=await free();let l=await free(),b=await free();while(l===main)l=await free();while(b===main||b===l)b=await free();
 const temp=await mkdtemp(path.join(os.tmpdir(),"console-browser-consumer-"));
+const fixtureTest=process.env.BROWSER_CONSUMER_FIXTURE_TEST==="1";
 const child=spawn(process.execPath,["dist/index.js"],{stdio:["ignore","pipe","pipe"],env:{
  PATH:process.env.PATH,HOME:temp,CONSOLE_MCP_RELEASE_PROBE:"1",CONSOLE_MCP_MANAGED_RUNTIME:"smoke-test",CONSOLE_MCP_AUTH_MODE:"bearer",
  CONSOLE_MCP_PRIVATE_TUNNEL:"1",CONSOLE_MCP_PRIVATE_TUNNEL_SCOPE:"read-write",CONSOLE_MCP_PRIVATE_TUNNEL_TOKEN:mainToken,
  CONSOLE_MCP_LOOP_CONSUMER:"1",CONSOLE_MCP_LOOP_CONSUMER_PORT:String(l),CONSOLE_MCP_LOOP_CONSUMER_TEST_TOKEN:loopToken,
  CONSOLE_MCP_BROWSER_CONSUMER:"1",CONSOLE_MCP_BROWSER_CONSUMER_PORT:String(b),CONSOLE_MCP_BROWSER_CONSUMER_TEST_TOKEN:browserToken,
+ ...(fixtureTest?{CONSOLE_MCP_BROWSER_FIXTURE_TEST:"1"}:{}),
  CONSOLE_MCP_HOST:"127.0.0.1",CONSOLE_MCP_PORT:String(main),CONSOLE_MCP_WORKSPACE_ROOT:temp,CONSOLE_MCP_TRANSCRIPT_DIR:path.join(temp,"trace"),
  ...(process.env.BROWSER_MCP_CORE_DOMAIN_DEFINITIONS_PATH?{BROWSER_MCP_CORE_DOMAIN_DEFINITIONS_PATH:process.env.BROWSER_MCP_CORE_DOMAIN_DEFINITIONS_PATH}:{})
 }});
@@ -45,8 +47,11 @@ try{
  assert.equal((await lo.listTools()).tools.length,8);
  assert.equal(browser.getServerVersion().name,"console-browser-consumer");
  const tools=(await browser.listTools()).tools;
- assert.deepEqual(new Set(tools.map(t=>t.name)),new Set(BROWSER_ATOMIC_READ_TOOLS));
- for(const t of tools)assert.equal(t.annotations.readOnlyHint,true);
+ assert.deepEqual(new Set(tools.map(t=>t.name)),new Set([...BROWSER_ATOMIC_READ_TOOLS,...(fixtureTest?[BROWSER_FIXTURE_TOOL]:[])]));
+ for(const t of tools)assert.equal(t.annotations.readOnlyHint,t.name!==BROWSER_FIXTURE_TOOL);
+ assert.equal((await rpc(l,loopToken,"tools/call",{name:BROWSER_FIXTURE_TOOL,arguments:{}})).status,403);
+ if(!fixtureTest)assert.equal((await rpc(b,browserToken,"tools/call",{name:BROWSER_FIXTURE_TOOL,arguments:{}})).status,403);
+ if(fixtureTest){const r=await browser.callTool({name:BROWSER_FIXTURE_TOOL,arguments:{nodeId:"unregistered",targetId:"a".repeat(32),expectedPageRevision:"b".repeat(64),expectedFormRevision:"c".repeat(64),operationId:"00000000-0000-4000-8000-000000000001",step:"fill",confirmTestAction:true}});assert.equal(r.structuredContent.mutation_attempted,false);assert.equal(r.structuredContent.status,"REMOTE_NODE_NOT_CONFIGURED");}
  if(process.env.BROWSER_MCP_CORE_DOMAIN_DEFINITIONS_PATH)assert.ok(tools.every(t=>!t.description.includes("definitions could not be loaded")));
  assert.equal((await browser.callTool({name:"read_.system.console.health",arguments:{}})).structuredContent.pid,child.pid);
  console.log("BROWSER_CONSUMER_INDEPENDENT_READ_ATOMIC_CATALOG_PASS");

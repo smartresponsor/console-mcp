@@ -1,4 +1,5 @@
-import { invokeRemoteBrowserNode } from "../service/remote-browser-node.js";
+import {getMcpRequestContext} from "../Infrastructure/Diagnostics/RequestContext.js";
+import { invokeRemoteBrowserNode,invokeRemoteFixtureAction } from "../service/remote-browser-node.js";
 import { desktopSite } from "../Policy/LinuxSiteConfig.js";
 import { resolveWebFailureReason } from "../Consumer/Web/WebFailureReason.js";
 import { defaultWebBrowserOpenPorts, inspectVisibleTarget, selectVisibleTarget, visibleCdpCommand } from "../service/visible-browser-session.js";
@@ -74,6 +75,7 @@ const webBrowserToolNames = [
   "write.web.browser.open",
   "write.web.browser.close",
   "write.browser.tab.close",
+  "write.web.node.fixture.action",
 ] as const;
 
 export function registerWebBrowserBridgeTools(server: McpServer, authConfig: ConsoleAuthConfig): void {
@@ -109,6 +111,18 @@ export function registerWebBrowserBridgeTools(server: McpServer, authConfig: Con
     ...buildConsoleMutationToolRegistration(authConfig),
   }, async (input) => textResult(await closeVisibleBrowser(input)));
 
+  server.registerTool("write.web.node.fixture.action", {
+    description:"One exact confirmed action on an operator-pinned local qualification fixture; no external submission or production mutation.",
+    inputSchema:z.object({nodeId:z.string().regex(/^[a-zA-Z0-9._-]{1,80}$/),targetId:z.string().regex(/^[a-f0-9]{32}$/i),
+      expectedPageRevision:z.string().regex(/^[a-f0-9]{64}$/),expectedFormRevision:z.string().regex(/^[a-f0-9]{64}$/),operationId:z.string().uuid(),
+      step:z.enum(["fill","preview","submit"]),confirmTestAction:z.literal(true)}).strict(),
+    ...buildConsoleMutationToolRegistration(authConfig),
+  },async(input)=>{
+    if(process.env.CONSOLE_MCP_BROWSER_FIXTURE_TEST!=="1"||!getMcpRequestContext()?.browserBindingScope?.startsWith("browser-consumer:"))
+      return textResult({ok:false,status:"REMOTE_FIXTURE_PROFILE_DENIED",mutation_attempted:false});
+    const {nodeId,...args}=input;
+    return textResult(await invokeRemoteFixtureAction(nodeId,args));
+  });
   server.registerTool("read_.web.capability.contract", {
     description: "Read the Web-owned capability contract consumed by the Console MCP Web bridge.",
     inputSchema: z.object({}).strict(),

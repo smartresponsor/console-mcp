@@ -36,14 +36,16 @@ export function requireProtectedBrowserContract(env:NodeJS.ProcessEnv):void{
   }
 }
 
+export const BROWSER_FIXTURE_TOOL="write.web.node.fixture.action";
 export function loadBrowserConsumer(env:NodeJS.ProcessEnv,privateTunnel:PrivateTunnel|null,
     mainPort:number,isolatedProbe:boolean,loop:{port:number;authConfig:BearerAuthConfig}|null):
-    {port:number;authConfig:BearerAuthConfig}|null {
+    {port:number;authConfig:BearerAuthConfig;fixtureTest:boolean}|null {
   const selected=env.CONSOLE_MCP_BROWSER_CONSUMER;
   const suppliedPort=env.CONSOLE_MCP_BROWSER_CONSUMER_PORT;
   const fixtureToken=env.CONSOLE_MCP_BROWSER_CONSUMER_TEST_TOKEN;
-  if((selected===undefined||selected===""||selected==="0")&&!suppliedPort&&!fixtureToken)return null;
-  if(selected!=="1"||!privateTunnel||!privateTunnel.scopes.includes(PRIVATE_SCOPE.readScope)||
+  const fixtureTest=env.CONSOLE_MCP_BROWSER_FIXTURE_TEST==="1";
+  if((selected===undefined||selected===""||selected==="0")&&!suppliedPort&&!fixtureToken&&!fixtureTest)return null;
+  if(selected!=="1"||!privateTunnel||!privateTunnel.scopes.includes(PRIVATE_SCOPE.readScope)||(fixtureTest&&!privateTunnel.scopes.includes(PRIVATE_SCOPE.writeScope))||
      process.platform!=="linux"||!suppliedPort||!/^\d{4,5}$/.test(suppliedPort))throw Error("BROWSER_CONSUMER_PROFILE_INVALID");
   const port=Number(suppliedPort);
   if(port<1024||port>65535||[3333,3334,3335,3336,mainPort,loop?.port].includes(port)||
@@ -53,7 +55,7 @@ export function loadBrowserConsumer(env:NodeJS.ProcessEnv,privateTunnel:PrivateT
   if(!token||!/^[0-9a-f]{64}$/.test(token))throw Error("BROWSER_CONSUMER_CREDENTIAL_INVALID");
   if(privateTunnel.authConfig.bearerTokens.includes(token)||loop?.authConfig.bearerTokens.includes(token))throw Error("BROWSER_CONSUMER_CREDENTIAL_REUSE_DENIED");
   if(!isolatedProbe)requireProtectedBrowserContract(env);
-  return {port,authConfig:{mode:"bearer",bearerTokens:[token]}};
+  return {port,authConfig:{mode:"bearer",bearerTokens:[token]},fixtureTest};
 }
 
 export function browserAtomicReadToolNames():Set<string>{
@@ -64,4 +66,10 @@ export function browserAtomicReadToolNames():Set<string>{
       throw Error("BROWSER_CONSUMER_NONATOMIC_TOOL");
   }
   return names;
+}
+
+export function browserConsumerToolNames(fixtureTest:boolean):Set<string>{
+ const names=browserAtomicReadToolNames();
+ if(fixtureTest){const d=getToolAdmissionDeclaration(BROWSER_FIXTURE_TOOL);if(d.kind!=="atomic"||d.lifecycle!=="experimental")throw Error("BROWSER_FIXTURE_ADMISSION_INVALID");names.add(BROWSER_FIXTURE_TOOL);}
+ return names;
 }

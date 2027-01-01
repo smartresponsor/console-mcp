@@ -122,6 +122,7 @@ export const consoleToolNames = [
   "write.web.browser.close",
   "write.browser.tab.close",
   "read_.web.browser.targets",
+  "write.web.node.fixture.action",
   "write.web.browser.bind",
   "write.web.target.open",
   "write.web.job.open",

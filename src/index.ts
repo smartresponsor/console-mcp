@@ -16,7 +16,7 @@ import { buildHttpTraceRecord, isTraceEnabled, recordHttpTrace, recordMcpMethodT
 import { oauthToolCallsAllowed } from "./Security/Auth/OAuthToolScope.js";
 import { loadPrivateTunnel, privateTunnelRequested, privateTunnelToolNames, PRIVATE_SCOPE } from "./Security/Auth/PrivateTunnel.js";
 import {loadLoopConsumer,loopAtomicToolNames} from "./Security/Auth/LoopConsumer.js";
-import {loadBrowserConsumer,browserAtomicReadToolNames} from "./Security/Auth/BrowserConsumer.js";
+import {loadBrowserConsumer,browserConsumerToolNames} from "./Security/Auth/BrowserConsumer.js";
 import { measureResponseBodyBytes } from "./Infrastructure/Diagnostics/ResponseBodyMeasurement.js";
 import { buildDirectoryFingerprint } from "./Infrastructure/Build/BuildFingerprint.js";
 import { getMcpRequestContext, runWithMcpRequestContext } from "./Infrastructure/Diagnostics/RequestContext.js";
@@ -390,7 +390,7 @@ if (loopConsumer) {
 }
 
 if(browserConsumer){
-  const projection=canonicalRegistry.forConsumerIncluding("runner",browserAtomicReadToolNames());
+  const projection=canonicalRegistry.forConsumerIncluding("runner",browserConsumerToolNames(browserConsumer.fixtureTest));
   profiles.push({name:"browser-consumer",consumer:"runner",host:"127.0.0.1",port:browserConsumer.port,
     authConfig:browserConsumer.authConfig,projectionOverride:projection});
 }
@@ -615,7 +615,7 @@ function createProfileServer(profile: RuntimeProfile) {
       mcpTrace.timings.body_read_ms = Date.now() - bodyStarted;
       const selectedProjection=profile.projectionOverride ?? facadeProjection ?? (transportFacadeRequest ? transportFacadeProjection :
           releaseFacadeRequest ? releaseFacadeProjection : repoFacadeRequest ? repoFacadeProjection : consumerProjections[consumer]);
-      const routeScopes=internalLoop?[PRIVATE_SCOPE.readScope,PRIVATE_SCOPE.writeScope]:internalBrowser?[PRIVATE_SCOPE.readScope]:privateScope;
+      const routeScopes=internalLoop?[PRIVATE_SCOPE.readScope,PRIVATE_SCOPE.writeScope]:internalBrowser?[PRIVATE_SCOPE.readScope,...(browserConsumer?.fixtureTest?[PRIVATE_SCOPE.writeScope]:[])]:privateScope;
       if (routeScopes && !oauthToolCallsAllowed(body, routeScopes, PRIVATE_SCOPE, consumer, selectedProjection.toolNames)) {
         mcpTrace.auth_failure_class = internalLoop?"loop_consumer_tool_admission":internalBrowser?"browser_consumer_tool_admission":"private_tunnel_tool_scope_validation";
         res.writeHead(403, {"Content-Type":"application/json; charset=utf-8"});
