@@ -1,3 +1,4 @@
+import { invokeRemoteBrowserNode } from "../service/remote-browser-node.js";
 import { desktopSite } from "../Policy/LinuxSiteConfig.js";
 import { resolveWebFailureReason } from "../Consumer/Web/WebFailureReason.js";
 import { defaultWebBrowserOpenPorts, inspectVisibleTarget, selectVisibleTarget, visibleCdpCommand } from "../service/visible-browser-session.js";
@@ -35,12 +36,14 @@ type NormalizedTarget = {
 const discoveryWebBrowserPorts = [9222, 9223, 9224] as const;
 
 const webBrowserStatusSchema = z.object({
+  nodeId: z.string().regex(/^[a-zA-Z0-9._-]{1,80}$/).optional(),
   ports: z.array(z.number().int().min(1024).max(65535)).max(20).default([...discoveryWebBrowserPorts]),
   targetId: z.string().regex(/^[A-Fa-f0-9]{32}$/).optional(),
   timeoutMs: z.number().int().min(250).max(10000).default(3000),
 }).strict();
 
 const webBrowserInventorySchema = z.object({
+  nodeId: z.string().regex(/^[a-zA-Z0-9._-]{1,80}$/).optional(),
   ports: z.array(z.number().int().min(1024).max(65535)).max(20).default([...discoveryWebBrowserPorts]),
   includeAllTargets: z.boolean().default(false),
   timeoutMs: z.number().int().min(250).max(10000).default(3000),
@@ -80,13 +83,13 @@ export function registerWebBrowserBridgeTools(server: McpServer, authConfig: Con
     description: "Read-only Web capability status over the Console-owned supervised browser runtime. It never starts a separate Web browser worker.",
     inputSchema: webBrowserStatusSchema,
     ...buildConsoleToolRegistration(authConfig),
-  }, async (input) => textResult(await inspectWebBrowserStatus(input)));
+  }, async (input) => textResult(input.nodeId ? input.targetId ? {ok:false,status:"REMOTE_NODE_ARGUMENTS_DENIED",mutation_attempted:false} : await invokeRemoteBrowserNode(input.nodeId,"read_.web.browser.status") : await inspectWebBrowserStatus(input)));
 
   server.registerTool("read_.web.browser.inventory", {
     description: "Read-only inventory of page targets available to Web capability through Console-owned DevTools ports.",
     inputSchema: webBrowserInventorySchema,
     ...buildConsoleToolRegistration(authConfig),
-  }, async (input) => textResult(await inspectWebBrowserInventory(input)));
+  }, async (input) => textResult(input.nodeId ? await invokeRemoteBrowserNode(input.nodeId,"read_.web.browser.inventory") : await inspectWebBrowserInventory(input)));
 
   server.registerTool("write.web.browser.open", {
     description: "Open a URL through the Console-owned supervised browser runtime. This tool does not launch or own a separate Browser MCP browser.",

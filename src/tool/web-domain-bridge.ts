@@ -1,3 +1,4 @@
+import { invokeRemoteBrowserNode } from "../service/remote-browser-node.js";
 import { randomUUID } from "node:crypto";
 import { classifyWebConsumerOutcome } from "../Consumer/Web/WebOutcomePolicy.js";
 import { lstatSync, realpathSync } from "node:fs";
@@ -108,6 +109,7 @@ export function registerWebDomainBridgeTools(server: McpServer, authConfig: Cons
       inputSchema: typeof (definition.inputSchema as z.ZodObject<z.ZodRawShape>).extend === "function"
         ? (definition.inputSchema as z.ZodObject<z.ZodRawShape>).extend({
           browserSession: browserSessionSchema,
+          ...(["read_.web.browser.targets","read_.web.page.capture.dom","read_.web.page.capture.form"].includes(consoleName) ? {nodeId:webZod.string().regex(/^[a-zA-Z0-9._-]{1,80}$/).optional()} : {}),
           ...(consoleName === "write.web.browser.bind" ? { workflowControl: webZod.discriminatedUnion("action", [
             webZod.object({action:webZod.literal("reserve"),workflowId:webZod.string().uuid(),level:webZod.enum(["browser","target"]),ttlMs:webZod.number().int().min(1).max(30000)}).strict(),
             webZod.object({action:webZod.literal("renew"),workflowId:webZod.string().uuid(),generation:webZod.string().uuid(),ttlMs:webZod.number().int().min(1).max(30000)}).strict(),
@@ -122,6 +124,12 @@ export function registerWebDomainBridgeTools(server: McpServer, authConfig: Cons
       ...registration,
     }, async (input) => {
       const rawInput = isRecord(input) ? input : {};
+      if(typeof rawInput.nodeId==="string"){
+        if(consoleName==="read_.web.browser.targets")return textResult(rawInput.browserSession!==undefined&&rawInput.browserSession!=="visible"?{ok:false,status:"REMOTE_NODE_ARGUMENTS_DENIED",node_id:rawInput.nodeId,mutation_attempted:false}:await invokeRemoteBrowserNode(rawInput.nodeId,consoleName));
+        if(["read_.web.page.capture.dom","read_.web.page.capture.form"].includes(consoleName))
+          return textResult(await invokeRemoteBrowserNode(rawInput.nodeId,consoleName,{targetId:rawInput.targetId,browserSession:rawInput.browserSession}));
+        return textResult({ok:false,status:"REMOTE_NODE_READ_ATOMIC_ONLY",mutation_attempted:false});
+      }
       // The guarded Console dispatcher consumes these fields; the provider may never interpret them.
       if (rawInput.workflowControl !== undefined || rawInput.workflowFence !== undefined)
         return textResult({ok:false,status:"WEB_WORKFLOW_DISPATCH_REQUIRED",automatic_retry_allowed:false});
