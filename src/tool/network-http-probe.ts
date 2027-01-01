@@ -33,9 +33,15 @@ export function probeApprovedHttp(raw:string,method:'HEAD'|'GET',timeoutMs:numbe
     request.on('error',()=>finish('NETWORK_PROBE_CONNECTION_ERROR'));request.end();
   });
 }
-export function registerNetworkHttpProbe(server:McpServer,auth:ConsoleAuthConfig):void{
+export function registerNetworkHttpProbe(server:McpServer,auth:ConsoleAuthConfig,legacyTargetsAllowed=true):void{
   server.registerTool('read_.network.http.probe',{
     description:'Read-only HTTP probe for the two existing approved iPhone addresses. No credentials, DNS or redirect following.',
     inputSchema:z.object({url:z.string().min(1).max(2048),method:z.enum(['GET','HEAD']).default('HEAD'),timeoutMs:z.number().int().min(1000).max(10000).default(5000),maxBodyBytes:z.number().int().min(0).max(65536).default(8192)}).strict(),...buildConsoleToolRegistration(auth),
-  },async({url,method,timeoutMs,maxBodyBytes})=>textResult(await probeApprovedHttp(url,method,timeoutMs,maxBodyBytes)));
+  },async({url,method,timeoutMs,maxBodyBytes})=>{
+    // The legacy approved addresses are not site-portable. A private Network
+    // consumer has no approved active HTTP targets until its own site policy
+    // is implemented and provisioned. Never inherit those old addresses.
+    if(!legacyTargetsAllowed)return textResult({ok:false,status:"PRIVATE_NETWORK_HTTP_SITE_POLICY_REQUIRED",automatic_retry_allowed:false});
+    return textResult(await probeApprovedHttp(url,method,timeoutMs,maxBodyBytes));
+  });
 }

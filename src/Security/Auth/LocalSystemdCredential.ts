@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-export function readConsoleSystemdCredential(env: NodeJS.ProcessEnv, name: "console-private-token" | "console-loop-token" | "console-browser-token", refusal: string): string {
+export function readConsoleSystemdCredential(env: NodeJS.ProcessEnv, name: "console-private-token" | "console-loop-token" | "console-browser-token" | "console-network-token", refusal: string): string {
   // The production secret is never passed in a process environment or used by
   // an unrelated listener. systemd provides the per-service credential.
   if (env.CONSOLE_MCP_MANAGED_RUNTIME !== "systemd" ||
