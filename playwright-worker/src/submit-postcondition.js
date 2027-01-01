@@ -1,5 +1,29 @@
-import { sameActionIdentity } from './action-identity.js';
-import { expectedTransition } from './expected-outcome.js';
+import { requireActionIdentity, sameActionIdentity } from './action-identity.js';
+import { expectedTransition, observeExpectedOutcome } from './expected-outcome.js';
+
+// The approved selector can prove a postcondition without re-enumerating
+// fields, frames, and submit controls on every poll of a large SPA.
+export async function observeBoundSubmitOutcome({ target, before, expected, readIdentity, assertNoBoundary }) {
+  const identity = await readIdentity();
+  requireActionIdentity(before, identity);
+  const url = target.url();
+  await assertNoBoundary();
+  const start = await target.evaluate(() => ({
+    url: location.href, timeOrigin: performance.timeOrigin,
+    visibleText: String(window.document.body?.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 16000)
+  }));
+  const expectedObservation = await observeExpectedOutcome(target, expected);
+  const end = await target.evaluate(() => ({ url: location.href, timeOrigin: performance.timeOrigin }));
+  const after = await readIdentity();
+  requireActionIdentity(identity, after);
+  if (target.isClosed() || target.url() !== url || start.url !== url || end.url !== url ||
+      start.timeOrigin !== end.timeOrigin) {
+    const error = new Error('Document changed during submit outcome observation.');
+    error.webStatus = 'WEB_TARGET_STALE';
+    throw error;
+  }
+  return { after: { ...after, url, expectedObservation }, visibleText: start.visibleText };
+}
 
 /**
  * Observe a single already-triggered submit without ever repeating its mutation.
