@@ -3808,6 +3808,17 @@
       "source": "policy/console-tool-catalog-web-domain.json"
     },
     {
+      "name": "write.web.node.fixture.action",
+      "justification": "Root-provisioned local qualification fixture only; no external effects or production mutation.",
+      "kind": "atomic",
+      "risk": "write",
+      "consumers": [
+        "runner"
+      ],
+      "lifecycle": "experimental",
+      "source": "policy/console-tool-catalog-web-domain.json"
+    },
+    {
       "name": "write.web.page.click",
       "kind": "atomic",
       "risk": "write",

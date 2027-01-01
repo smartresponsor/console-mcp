@@ -156,6 +156,17 @@ export function enforceVisibleBrowserTools(server: McpServer, probes: {
           // operations to the remote read adapter; quarantine still applies.
           if(input.nodeId!==undefined){
             const denied=secretDenial();if(denied)return denied;
+            if(name==="write.web.node.fixture.action"){
+              if(process.env.CONSOLE_MCP_BROWSER_FIXTURE_TEST!=="1"||!getMcpRequestContext()?.browserBindingScope?.startsWith("browser-consumer:")||
+                input.confirmTestAction!==true||input.workflowControl!==undefined||input.workflowFence!==undefined)return workflowDenied("REMOTE_FIXTURE_PROFILE_DENIED");
+              const response=await handler(...args);
+              const body=record(response.structuredContent);
+              if(body.node_id!==input.nodeId||body.execution_authorized!==false||body.fixture_test_only!==true||body.external_effect!==false||
+                 body.automatic_retry_allowed!==false||typeof body.mutation_attempted!=="boolean"||
+                 (body.ok===true&&(body.targetId!==input.targetId||body.step!==input.step||body.status!=="NODE_FIXTURE_STEP_VERIFIED"||body.mutation_attempted!==true)))
+                return workflowDenied("REMOTE_FIXTURE_OUTCOME_UNVERIFIED",true);
+              return response;
+            }
             const remoteCapture=name==="read_.web.page.capture.dom"||name==="read_.web.page.capture.form";
             if(typeof input.nodeId!=="string"||!REMOTE_BROWSER_READ_TOOLS.includes(name as typeof REMOTE_BROWSER_READ_TOOLS[number])||
                 input.workflowControl!==undefined||input.workflowFence!==undefined||

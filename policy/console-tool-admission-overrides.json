@@ -120,6 +120,10 @@
     },
     "write.web.auth.login": {
       "kind": "domainCapability"
+    },
+    "write.web.node.fixture.action": {
+      "lifecycle": "experimental",
+      "justification": "Root-provisioned local qualification fixture only; no external effects or production mutation."
     }
   }
 }

@@ -8,6 +8,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import path from 'node:path';
 import os from 'node:os';
+import { pathToFileURL } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
@@ -32,7 +33,7 @@ export async function loadNodeSite(filename){
  if(process.platform!=='linux'||process.getuid()===0)fail('NODE_SERVICE_NONROOT');
  const site=JSON.parse(await protectedFile(filename));
  const keys=['nodeId','hostname','owner','bindHost','listenPort','cdpPort','profileRoot','browserExecutable','display','xauthority','caFile','certFile','keyFile','clientFingerprint','tokenFile'];
- if(!only(site,keys)||!id(site.nodeId)||site.hostname!==os.hostname()||site.owner!==os.userInfo().username||!ipv4Private(site.bindHost)||
+ if(!(only(site,keys)||only(site,[...keys,'fixture']))||!id(site.nodeId)||site.hostname!==os.hostname()||site.owner!==os.userInfo().username||!ipv4Private(site.bindHost)||
     ![site.listenPort,site.cdpPort].every(p=>Number.isInteger(p)&&p>=1024&&p<=65535)||site.listenPort===site.cdpPort||
     ![site.profileRoot,site.browserExecutable,site.xauthority].every(canon)||!/^:\d{1,3}$/.test(site.display)||!hex(site.clientFingerprint))fail('NODE_SITE_INVALID');
  const home=os.homedir();
@@ -42,6 +43,10 @@ export async function loadNodeSite(filename){
  if(xp.uid!==process.getuid()||!xp.isFile()||xp.mode&0o077||bp.uid!==process.getuid()||!bp.isDirectory()||bp.mode&0o077||ep.uid!==0||ep.mode&0o022)fail('NODE_SITE_PATH_CUSTODY');
  const [ca,cert,key,tokenRaw]=await Promise.all([protectedFile(site.caFile),protectedFile(site.certFile),protectedFile(site.keyFile,true),protectedFile(site.tokenFile,true)]);
  const token=tokenRaw.toString().trim();if(!hex(token))fail('NODE_TOKEN_INVALID');
+ if(site.fixture!==undefined){
+  if(!only(site.fixture,['path','sha256'])||!canon(site.fixture.path)||!site.fixture.path.startsWith('/opt/')||!hex(site.fixture.sha256)||
+     createHash('sha256').update(await protectedFile(site.fixture.path)).digest('hex')!==site.fixture.sha256)fail('NODE_FIXTURE_POLICY_INVALID');
+ }
  return {...site,ca,cert,key,token};
 }
 const result=v=>({structuredContent:v,content:[{type:'text',text:JSON.stringify(v)}]});
@@ -146,16 +151,57 @@ async function capture(s,requested,view){
   return view==='dom'?{...common,dom:{text:data.text}}:{...common,fields:data.fields};
  }finally{page.close();browser.close();}
 }
+// Test-only writes are categorically confined to a pinned local fixture. The
+// page contains a CSP denying form submissions and network connections.
+const fixtureArgs=z.object({targetId,expectedPageRevision:z.string().regex(/^[a-f0-9]{64}$/),expectedFormRevision:z.string().regex(/^[a-f0-9]{64}$/),operationId:z.string().uuid(),step:z.enum(['fill','preview','submit']),confirmTestAction:z.literal(true)}).strict();
+const fixturePhase={fill:['fresh','filled','company'],preview:['filled','previewed','preview'],submit:['previewed','submitted','submit']};
+let fixtureBusy=false;const usedFixtureOperations=new Set();
+const fixtureText='Northwind Qualification';
+async function fixtureAction(s,input){
+ let attempted=false,page;
+ const denial=status=>({ok:false,status,node_id:s.nodeId,hostname:s.hostname,execution_authorized:false,mutation_attempted:attempted,fixture_test_only:true,external_effect:false,outcome_unknown:attempted,automatic_retry_allowed:false});
+ if(!s.fixture||fixtureBusy||usedFixtureOperations.has(input.operationId)||usedFixtureOperations.size>=128)return denial('NODE_FIXTURE_OPERATION_NOT_ADMITTED');
+ fixtureBusy=true;
+ try{
+  const raw=await protectedFile(s.fixture.path);
+  if(createHash('sha256').update(raw).digest('hex')!==s.fixture.sha256)fail('NODE_FIXTURE_PIN_MISMATCH');
+  const expectedUrl=pathToFileURL(s.fixture.path).href;
+  const before=await capture(s,input.targetId,'form');
+  if(before.url!==expectedUrl||before.pageRevision!==input.expectedPageRevision||before.formRevision!==input.expectedFormRevision)fail('NODE_FIXTURE_REVISION_OR_ORIGIN_MISMATCH');
+  const b=await browserState(s),items=b.targets.filter(t=>t.id===input.targetId&&t.url===expectedUrl);
+  if(items.length!==1)fail('NODE_FIXTURE_TARGET_MISMATCH');
+  await foreground(s,b.pid);
+  page=await openCdp(exactSocket(s,items[0].webSocketDebuggerUrl,'page',input.targetId));
+  const [from,to,control]=fixturePhase[input.step];
+  const expression=`(()=>{const e=document.getElementById(${JSON.stringify(control)}),state=document.getElementById('fixture-state'),c=document.getElementById('company');if(!e||!state||!c)return null;const r=e.getBoundingClientRect();return {url:location.href,phase:state.dataset.phase,value:c.value,visible:document.visibilityState,focused:document.hasFocus(),disabled:e.disabled===true,x:r.x+r.width/2,y:r.y+r.height/2,w:innerWidth,h:innerHeight};})()`;
+  const inspect=async()=>{const r=await page.call('Runtime.evaluate',{expression,returnByValue:true,throwOnSideEffect:true});return r?.result?.value;};
+  const pre=await inspect();
+  if(!obj(pre)||pre.url!==expectedUrl||pre.phase!==from||pre.visible!=='visible'||pre.focused!==true||pre.disabled!==false||
+     pre.value!==(input.step==='fill'?'':fixtureText)||![pre.x,pre.y,pre.w,pre.h].every(Number.isFinite)||pre.x<0||pre.y<0||pre.x>=pre.w||pre.y>=pre.h)fail('NODE_FIXTURE_PRECONDITION');
+  // One exact staged action, no arbitrary selector, script, target URL or key.
+  usedFixtureOperations.add(input.operationId);attempted=true;
+  await page.call('Input.dispatchMouseEvent',{type:'mousePressed',button:'left',clickCount:1,x:pre.x,y:pre.y});
+  await page.call('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',clickCount:1,x:pre.x,y:pre.y});
+  if(input.step==='fill')await page.call('Input.insertText',{text:fixtureText});
+  const post=await inspect();
+  if(!obj(post)||post.url!==expectedUrl||post.phase!==to||post.value!==fixtureText)fail('NODE_FIXTURE_POSTCONDITION');
+  const after=await capture(s,input.targetId,'form');
+  if(after.url!==expectedUrl||after.pageRevision===before.pageRevision)fail('NODE_FIXTURE_POSTCONDITION');
+  return {ok:true,status:'NODE_FIXTURE_STEP_VERIFIED',node_id:s.nodeId,hostname:s.hostname,execution_authorized:false,mutation_attempted:true,fixture_test_only:true,external_effect:false,automatic_retry_allowed:false,step:input.step,phase:to,targetId:input.targetId,pageRevision:after.pageRevision,formRevision:after.formRevision,receipt:hash([s.nodeId,input.operationId,input.step,before.pageRevision,after.pageRevision])};
+ }catch(e){return denial(/^[A-Z0-9_]{1,100}$/.test(e.message)?e.message:'NODE_FIXTURE_OPERATION_FAILED');}
+ finally{page?.close();fixtureBusy=false;}
+}
 export const NODE_TOOLS=Object.freeze(['read_.system.console.node.status','read_.web.browser.status','read_.web.browser.inventory','read_.web.browser.targets','read_.web.page.capture.dom','read_.web.page.capture.form']);
 function nodeServer(s){
  const mcp=new McpServer({name:'console-browser-node',version:'1'});
  const read=(name,schema,fn)=>mcp.registerTool(name,{description:'Node-local read-only atomic browser operation; no mutation authority.',inputSchema:schema,annotations:{readOnlyHint:true}},async input=>{
   try{return result(await fn(input));}catch(e){return result({ok:false,status:/^[A-Z0-9_]{1,100}$/.test(e.message)?e.message:'NODE_ATOMIC_UNAVAILABLE',...base(s)});}
  });
- read('read_.system.console.node.status',z.object({}).strict(),async()=>({ok:true,status:'CONSOLE_BROWSER_NODE_READY',...base(s),pid:process.pid,scope:'read-only'}));
+ read('read_.system.console.node.status',z.object({}).strict(),async()=>({ok:true,status:'CONSOLE_BROWSER_NODE_READY',...base(s),pid:process.pid,scope:s.fixture?'read-plus-fixture':'read-only',fixture_test_authorized:Boolean(s.fixture)}));
  read('read_.web.browser.status',z.object({}).strict(),async()=>{const b=await browserState(s);return {ok:true,status:'NODE_CDP_CONNECTED',...base(s),browser_pid:b.pid,page_target_count:b.targets.length,visibility_verified:false,user_interaction_ready:false};});
  for(const name of ['read_.web.browser.inventory','read_.web.browser.targets'])read(name,z.object({}).strict(),async()=>{const b=await browserState(s);return {ok:true,status:'NODE_BROWSER_INVENTORY_READY',...base(s),targets:b.targets.slice(0,100).map(t=>({targetId:t.id,title:t.title,url:t.url})),visibility_verified:false,user_interaction_ready:false};});
  for(const view of ['dom','form'])read('read_.web.page.capture.'+view,z.object({targetId,browserSession:z.literal('visible')}).strict(),input=>capture(s,input.targetId,view));
+ if(s.fixture)mcp.registerTool('write.web.node.fixture.action',{description:'Perform one exact confirmed action on the pinned local qualification fixture; never submits externally.',inputSchema:fixtureArgs,annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false}},async input=>result(await fixtureAction(s,input)));
  return mcp;
 }
 export function createNodeServer(s){
