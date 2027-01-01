@@ -8,9 +8,11 @@ export async function startRepoSocketListener(options: {
   socketPath: string;
   expectedUid: number;
   expectedGid: number;
+  grouped?: boolean;
   handler: (req: IncomingMessage, res: ServerResponse) => void;
 }): Promise<Server> {
   assertRepoSocketPreflight(options.socketPath, options.expectedUid, options.expectedGid);
+  if (options.grouped && (options.expectedGid <= 0 || !(process.getgroups?.() ?? []).includes(options.expectedGid))) throw new Error("Repo dedicated group not effective");
   const originalParent = fs.lstatSync(path.dirname(options.socketPath));
   const server = createServer((req, res) => {
     if (req.url !== "/mcp/repo" || req.method !== "POST") {
@@ -40,8 +42,12 @@ export async function startRepoSocketListener(options: {
         parent.ino !== originalParent.ino || parent.dev !== originalParent.dev) {
       throw new Error("Repo socket post-bind verification failed");
     }
+    if (options.grouped) {
+      if (stat.gid !== options.expectedGid) fs.chownSync(options.socketPath, options.expectedUid, options.expectedGid);
+      fs.chmodSync(options.socketPath, 0o660);
+    }
     const secured = fs.lstatSync(options.socketPath);
-    if (secured.ino !== stat.ino || secured.dev !== stat.dev || (secured.mode & 0o777) !== 0o600) {
+    if (secured.ino !== stat.ino || secured.dev !== stat.dev || (options.grouped && secured.gid !== options.expectedGid) || (secured.mode & 0o777) !== (options.grouped ? 0o660 : 0o600)) {
       throw new Error("Repo socket inode changed during setup");
     }
     return server;

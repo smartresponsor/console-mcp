@@ -1,4 +1,5 @@
 import { requireLinuxSiteConfig } from "../Policy/LinuxSiteConfig.js";
+import { readGitCredential } from "./git-private-credential.js";
 import { statSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { loadConsolePolicy } from "../Policy/ConsolePolicy.js";
@@ -10,7 +11,9 @@ import { startRepoSocketListener } from "./repo-socket-listener.js";
 async function main(): Promise<void> {
   if(process.platform==="linux")requireLinuxSiteConfig();
   const socketPath = process.env.NET282_SOCKET_PATH;
-  const token = process.env.NET282_BEARER_TOKEN;
+  const privateMode = process.env.GIT_OWNER_PRIVATE_PROFILE === "1";
+  if (privateMode && (process.env.NET282_BEARER_TOKEN !== undefined || process.env.NET282_OWNER_ACCESS !== "1" || socketPath !== "/run/git-owner/mcp.sock")) throw new Error("GIT_PRIVATE_PROFILE_INVALID");
+  const token = privateMode ? readGitCredential("git-owner.service") : process.env.NET282_BEARER_TOKEN;
   const root = process.env.NET282_POLICY_ROOT;
   const transcriptDir = process.env.NET282_TRANSCRIPT_DIR;
   if (!socketPath || !token || token.length < 32 || !root || !transcriptDir) {
@@ -36,7 +39,7 @@ async function main(): Promise<void> {
   const { register, projection } = createRepoCanonicalRegistrar(policy, auth, ownerAccess);
   const parent = statSync(dirname(socketPath));
   const server = await startRepoSocketListener({
-    socketPath, expectedUid: process.getuid!(), expectedGid: parent.gid,
+    socketPath, grouped: privateMode, expectedUid: process.getuid!(), expectedGid: parent.gid,
     handler: createRepoMcpHandler(projection, register, auth, transcriptDir, ownerAccess),
   });
   process.stderr.write("NET282_REPO_RUNTIME_READY\n");
