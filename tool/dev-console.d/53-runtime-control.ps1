@@ -116,6 +116,14 @@ function Get-ConfiguredSecretValue {
         return $null
     }
 
+    if ($env:VAULTING_RUNTIME_CHILD) {
+        if ($env:VAULTING_RUNTIME_CHILD -cne '1') { throw 'VAULTING_RUNTIME_CHILD_INVALID' }
+        $preloaded = [Environment]::GetEnvironmentVariable($Name, 'Process')
+        if ([string]::IsNullOrWhiteSpace($preloaded)) { throw 'VAULTING_PRELOADED_CONSOLE_BEARER_REQUIRED' }
+        if ($WithSource) { return [pscustomobject]@{ value = $preloaded.Trim(); source = 'vaulting-preloaded'; secret_id = $null } }
+        return $preloaded.Trim()
+    }
+
     foreach ($scope in @('Process', 'User', 'Machine')) {
         $scopeValue = [System.Environment]::GetEnvironmentVariable($Name, $scope)
         if (-not [string]::IsNullOrWhiteSpace($scopeValue)) {
