@@ -1,0 +1,11 @@
+import assert from 'node:assert/strict';
+import {validateNodeRegistry,invokeRemoteBrowserNode} from '../dist/service/remote-browser-node.js';
+const desktop={nodeId:'desktop',hostname:'desktop',endpoint:'https://172.30.10.20:18775/mcp',serverFingerprint:'a'.repeat(64),credentialPrefix:'browser-node-desktop'};
+const jobs={nodeId:'jobs',hostname:'jobs',endpoint:'https://172.30.10.21:18775/mcp',serverFingerprint:'b'.repeat(64),credentialPrefix:'browser-node-jobs'};
+assert.deepEqual(validateNodeRegistry({schemaVersion:1,nodes:[desktop,jobs]}),[desktop,jobs]);
+for(const x of [{...desktop,endpoint:'http://172.30.10.20:18775/mcp'},{...desktop,endpoint:'https://8.8.8.8:18775/mcp'},{...desktop,endpoint:'https://172.30.10.20:18775/mcp?x=1'},{...desktop,nodeId:'../jobs'},{...desktop,credentialPrefix:'console-private-token'}])assert.throws(()=>validateNodeRegistry({schemaVersion:1,nodes:[x]}));
+for(const x of [[desktop,desktop],[desktop,{...jobs,endpoint:desktop.endpoint}],[desktop,{...jobs,credentialPrefix:desktop.credentialPrefix}]])assert.throws(()=>validateNodeRegistry({schemaVersion:1,nodes:x}));
+assert.equal((await invokeRemoteBrowserNode('desktop','write.web.page.click')).status,'REMOTE_NODE_READ_ATOMIC_ONLY');
+assert.equal((await invokeRemoteBrowserNode('desktop','read_.web.page.capture.dom',{targetId:'a'.repeat(32),browserSession:'isolated'})).status,'REMOTE_NODE_ARGUMENTS_DENIED');
+assert.equal((await invokeRemoteBrowserNode('desktop','read_.web.browser.status')).status,'REMOTE_NODE_NOT_CONFIGURED');
+console.log('REMOTE_BROWSER_NODE_REGISTRY_AND_READ_DENIAL_PASS');

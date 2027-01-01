@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "nodes": [
+    {
+      "nodeId": "example-browser",
+      "hostname": "example-browser",
+      "endpoint": "https://172.30.10.50:18775/mcp",
+      "serverFingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "credentialPrefix": "browser-node-example"
+    }
+  ]
+}

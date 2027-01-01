@@ -1,0 +1,17 @@
+{
+  "nodeId": "example-browser",
+  "hostname": "example-browser",
+  "owner": "operator",
+  "bindHost": "172.30.10.50",
+  "listenPort": 18775,
+  "cdpPort": 9224,
+  "profileRoot": "/home/operator/.local/share/console-browser-node/profile",
+  "browserExecutable": "/opt/microsoft/msedge/msedge",
+  "display": ":0",
+  "xauthority": "/home/operator/.Xauthority",
+  "caFile": "/etc/console-browser-node/ca.crt",
+  "certFile": "/etc/console-browser-node/server.crt",
+  "keyFile": "/etc/console-browser-node/server.key",
+  "clientFingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "tokenFile": "/etc/console-browser-node/token"
+}

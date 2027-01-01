@@ -1,0 +1,182 @@
+// Console execution plane for a single explicitly configured graphical node.
+// Only local, read-only atomic operations. No generic CDP, shell, navigation,
+// credential entry, clicks, or mutations are exposed to the control plane.
+import { createServer } from 'node:https';
+import { createHash,timingSafeEqual } from 'node:crypto';
+import { readFile,lstat,realpath,stat } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import path from 'node:path';
+import os from 'node:os';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { z } from 'zod';
+
+const exec=promisify(execFile), hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+const id=x=>typeof x==='string'&&/^[a-zA-Z0-9._-]{1,80}$/.test(x);
+const targetId=z.string().regex(/^[a-f0-9]{32}$/i);
+const obj=x=>x&&typeof x==='object'&&!Array.isArray(x);
+const only=(x,keys)=>obj(x)&&Object.keys(x).length===keys.length&&keys.every(k=>Object.hasOwn(x,k));
+const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
+const fail=code=>{throw Error(code);};
+const canon=x=>typeof x==='string'&&path.isAbsolute(x)&&path.resolve(x)===x;
+const ipv4Private=x=>/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$|^172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}$|^192\.168\.\d{1,3}\.\d{1,3}$/.test(x)&&x.split('.').every(v=>Number(v)<=255);
+async function protectedFile(p,privateOwner=false){
+ if(!canon(p)||await realpath(p)!==p)fail('NODE_FILE_CUSTODY');
+ const f=await lstat(p);
+ if(!f.isFile()||f.nlink!==1||f.size>262144||f.mode&0o022||f.uid!==(privateOwner?process.getuid():0)||privateOwner&&(f.mode&0o777)!==0o400)fail('NODE_FILE_CUSTODY');
+ for(let d=path.dirname(p);;d=path.dirname(d)){const s=await lstat(d);if(!s.isDirectory()||s.uid!==0||s.mode&0o022)fail('NODE_FILE_CUSTODY');if(path.dirname(d)===d)break;}
+ return readFile(p);
+}
+export async function loadNodeSite(filename){
+ if(process.platform!=='linux'||process.getuid()===0)fail('NODE_SERVICE_NONROOT');
+ const site=JSON.parse(await protectedFile(filename));
+ const keys=['nodeId','hostname','owner','bindHost','listenPort','cdpPort','profileRoot','browserExecutable','display','xauthority','caFile','certFile','keyFile','clientFingerprint','tokenFile'];
+ if(!only(site,keys)||!id(site.nodeId)||site.hostname!==os.hostname()||site.owner!==os.userInfo().username||!ipv4Private(site.bindHost)||
+    ![site.listenPort,site.cdpPort].every(p=>Number.isInteger(p)&&p>=1024&&p<=65535)||site.listenPort===site.cdpPort||
+    ![site.profileRoot,site.browserExecutable,site.xauthority].every(canon)||!/^:\d{1,3}$/.test(site.display)||!hex(site.clientFingerprint))fail('NODE_SITE_INVALID');
+ const home=os.homedir();
+ if(!site.profileRoot.startsWith(home+'/')||!site.xauthority.startsWith(home+'/')||await realpath(site.profileRoot)!==site.profileRoot||
+    await realpath(site.browserExecutable)!==site.browserExecutable||await realpath(site.xauthority)!==site.xauthority)fail('NODE_SITE_PATH_MISMATCH');
+ const xp=await lstat(site.xauthority),bp=await lstat(site.profileRoot),ep=await lstat(site.browserExecutable);
+ if(xp.uid!==process.getuid()||!xp.isFile()||xp.mode&0o077||bp.uid!==process.getuid()||!bp.isDirectory()||bp.mode&0o077||ep.uid!==0||ep.mode&0o022)fail('NODE_SITE_PATH_CUSTODY');
+ const [ca,cert,key,tokenRaw]=await Promise.all([protectedFile(site.caFile),protectedFile(site.certFile),protectedFile(site.keyFile,true),protectedFile(site.tokenFile,true)]);
+ const token=tokenRaw.toString().trim();if(!hex(token))fail('NODE_TOKEN_INVALID');
+ return {...site,ca,cert,key,token};
+}
+const result=v=>({structuredContent:v,content:[{type:'text',text:JSON.stringify(v)}]});
+const base=s=>({node_id:s.nodeId,hostname:s.hostname,execution_authorized:false,mutation_attempted:false});
+const displayEnv=s=>({...process.env,DISPLAY:s.display,XAUTHORITY:s.xauthority});
+async function run(exe,args,env=process.env){return (await exec(exe,args,{env,timeout:2500,maxBuffer:65536})).stdout.trim();}
+function props(raw){return Object.fromEntries(raw.split('\n').filter(l=>l.includes('=')).map(l=>[l.slice(0,l.indexOf('=')),l.slice(l.indexOf('=')+1)]));}
+async function localSession(s){
+ const out=await run('/usr/bin/loginctl',['list-sessions','--no-legend','--no-pager']);
+ const sessions=[];
+ for(const row of out.split('\n').filter(Boolean)){
+  const sid=row.trim().split(/\s+/)[0];if(!/^[a-zA-Z0-9]+$/.test(sid))continue;
+  const p=props(await run('/usr/bin/loginctl',['show-session',sid,'-p','Name','-p','Type','-p','Active','-p','Remote','-p','LockedHint','-p','Display','-p','Class']));
+  if(p.Name===s.owner&&p.Type==='x11'&&p.Active==='yes'&&p.Remote==='no'&&p.LockedHint==='no'&&p.Display===s.display&&p.Class==='user')sessions.push(sid);
+ }
+ if(sessions.length!==1)fail('NODE_X11_SESSION_UNVERIFIED');return sessions[0];
+}
+async function localBrowser(s){
+ const out=await run('/usr/bin/ss',['-H','-ltnp','sport = :'+s.cdpPort]);
+ const rows=out.split('\n').filter(Boolean);
+ if(rows.length!==1||!rows[0].includes('127.0.0.1:'+s.cdpPort+' '))fail('NODE_CDP_LISTENER_UNVERIFIED');
+ const matches=[...rows[0].matchAll(/pid=(\d+)/g)];
+ if(new Set(matches.map(m=>m[1])).size!==1)fail('NODE_BROWSER_PID_UNVERIFIED');
+ const pid=Number(matches[0][1]),uid=(await stat('/proc/'+pid)).uid;
+ if(uid!==process.getuid()||await realpath('/proc/'+pid+'/exe')!==s.browserExecutable)fail('NODE_BROWSER_IDENTITY_UNVERIFIED');
+ const unit=props(await run('/usr/bin/systemctl',['--user','show','console-browser-node-edge.service','-p','MainPID','-p','ActiveState','-p','ControlGroup']));
+ const cg=(await readFile('/proc/'+pid+'/cgroup','utf8')).split('\n').find(l=>l.startsWith('0::'))?.slice(3);
+ if(unit.MainPID!==String(pid)||unit.ActiveState!=='active'||!unit.ControlGroup||!cg)fail('NODE_BROWSER_UNIT_UNVERIFIED');
+ if(cg!==unit.ControlGroup){
+  // Chromium/Edge can move the unit's reported MainPID into a user application
+  // scope. Prove the exact PID-qualified scope and the same user manager parent.
+  const scope='app-org.chromium.Chromium-'+pid+'.scope';
+  if(cg!==path.join(path.dirname(unit.ControlGroup),scope))fail('NODE_BROWSER_UNIT_UNVERIFIED');
+  const scopeInfo=props(await run('/usr/bin/systemctl',['--user','show',scope,'-p','ActiveState','-p','ControlGroup']));
+  if(scopeInfo.ActiveState!=='active'||scopeInfo.ControlGroup!==cg)fail('NODE_BROWSER_UNIT_UNVERIFIED');
+ }
+ let args=(await readFile('/proc/'+pid+'/cmdline','utf8')).split('\0').filter(Boolean);
+ // Chromium may rewrite argv into one process-title string. The exact local
+ // unit, socket-owned PID, executable and tokenized profile/port are all required.
+ if(args.length===1&&args[0].startsWith(s.browserExecutable+' ')&&!/\s/.test(s.profileRoot))args=args[0].split(/ +/);
+ if(args[0]!==s.browserExecutable||!args.includes('--user-data-dir='+s.profileRoot)||!args.includes('--remote-debugging-port='+s.cdpPort))fail('NODE_BROWSER_PROFILE_UNVERIFIED');
+ const proc=(await readFile('/proc/'+pid+'/stat','utf8')),tail=proc.slice(proc.lastIndexOf(')')+2).split(' ');
+ const start=tail[19];if(!/^\d+$/.test(start??''))fail('NODE_BROWSER_START_UNVERIFIED');
+ return {pid,start};
+}
+async function cdpJson(s,p){
+ const res=await fetch('http://127.0.0.1:'+s.cdpPort+p,{redirect:'error',signal:AbortSignal.timeout(2500)});
+ if(!res.ok)fail('NODE_CDP_UNAVAILABLE');
+ const text=await res.text();if(text.length>1024*1024)fail('NODE_CDP_RESPONSE_LIMIT');
+ return JSON.parse(text);
+}
+function exactSocket(s,value,type,target){
+ const u=new URL(value);
+ if(u.protocol!=='ws:'||!['127.0.0.1','localhost'].includes(u.hostname)||Number(u.port)!==s.cdpPort||u.username||u.password||u.search||u.hash||
+   !(type==='browser'?/^\/devtools\/browser\/[a-zA-Z0-9-]{1,128}$/.test(u.pathname):u.pathname==='/devtools/page/'+target))
+   fail('NODE_CDP_SOCKET_IDENTITY');
+ return 'ws://127.0.0.1:'+s.cdpPort+u.pathname;
+}
+async function browserState(s){
+ const session=await localSession(s),pid=await localBrowser(s),v=await cdpJson(s,'/json/version'),ws=exactSocket(s,v.webSocketDebuggerUrl,'browser');
+ const targets=(await cdpJson(s,'/json/list')).filter(t=>t.type==='page'&&/^[a-f0-9]{32}$/i.test(t.id));
+ return {session,...pid,ws,targets};
+}
+async function openCdp(url){
+ const ws=new WebSocket(url),pending=new Map();let sequence=0,closed=false;
+ let openTimer;
+ try{await new Promise((resolve,reject)=>{openTimer=setTimeout(()=>reject(Error('NODE_CDP_TIMEOUT')),3000);ws.addEventListener('open',resolve,{once:true});ws.addEventListener('error',()=>reject(Error('NODE_CDP_ERROR')),{once:true});});}
+ catch(e){ws.close();throw e;}finally{clearTimeout(openTimer);}
+ ws.addEventListener('message',e=>{try{const m=JSON.parse(e.data);const p=pending.get(m.id);if(p){pending.delete(m.id);clearTimeout(p.t);m.error?p.reject(Error('NODE_CDP_REFUSED')):p.resolve(m.result);}}catch{}});
+ ws.addEventListener('close',()=>{closed=true;for(const p of pending.values()){clearTimeout(p.t);p.reject(Error('NODE_CDP_CLOSED'));}pending.clear();});
+ return {call(method,params={}){if(closed)fail('NODE_CDP_CLOSED');return new Promise((resolve,reject)=>{const id=++sequence,t=setTimeout(()=>{pending.delete(id);reject(Error('NODE_CDP_TIMEOUT'));},3000);pending.set(id,{t,resolve,reject});ws.send(JSON.stringify({id,method,params}));});},close(){ws.close();}};
+}
+const snapshotExpression=`(()=>{const t=(document.body?.innerText||"").replace(/\\s+/g," ").trim().slice(0,24000),fields=[];for(const e of document.querySelectorAll('input,textarea,select')){if(fields.length>=100)break;const type=(e.type||e.tagName.toLowerCase()).toLowerCase(),label=(e.getAttribute('aria-label')||[...e.labels||[]].map(x=>x.innerText).join(' ')||e.getAttribute('placeholder')||'').slice(0,256);fields.push({tag:e.tagName.toLowerCase(),type,label,id:(e.id||'').slice(0,128),name:(e.name||'').slice(0,128),required:e.required===true,disabled:e.disabled===true,visible:e.getClientRects().length>0});}return {url:location.href,title:document.title,text:t,fields,visibility:document.visibilityState,focused:document.hasFocus()};})()`;
+async function foreground(s,pid){
+ const active=(await run('/usr/bin/xdotool',['getactivewindow'],displayEnv(s)));
+ if(!/^\d+$/.test(active))fail('NODE_ACTIVE_WINDOW_UNVERIFIED');
+ const owner=Number(await run('/usr/bin/xdotool',['getwindowpid',active],displayEnv(s)));
+ if(owner!==pid)fail('NODE_ACTIVE_WINDOW_MISMATCH');
+ const props=await run('/usr/bin/xprop',['-id',active,'_NET_WM_STATE'],displayEnv(s));
+ if(props.includes('_NET_WM_STATE_HIDDEN'))fail('NODE_ACTIVE_WINDOW_HIDDEN');
+ return active;
+}
+async function capture(s,requested,view){
+ const before=await browserState(s),items=before.targets.filter(t=>t.id===requested);
+ if(items.length!==1)fail('NODE_EXACT_TARGET_MISSING');
+ const active=await foreground(s,before.pid);
+ const socket=exactSocket(s,items[0].webSocketDebuggerUrl,'page',requested);
+ const browser=await openCdp(before.ws),page=await openCdp(socket);
+ try{
+  const t=await browser.call('Target.getTargetInfo',{targetId:requested});
+  if(t?.targetInfo?.targetId!==requested||t.targetInfo.type!=='page')fail('NODE_TARGET_IDENTITY');
+  const r=await page.call('Runtime.evaluate',{expression:snapshotExpression,returnByValue:true,awaitPromise:false,throwOnSideEffect:true});
+  const data=r?.result?.value;if(!obj(data)||data.visibility!=='visible'||data.focused!==true||typeof data.text!=='string'||!Array.isArray(data.fields))fail('NODE_FOREGROUND_TAB_UNVERIFIED');
+  if(data.url!==items[0].url||data.title!==items[0].title)fail('NODE_TARGET_REVISION_CHANGED');
+  const after=await browserState(s),t2=after.targets.filter(t=>t.id===requested);
+  if(after.pid!==before.pid||after.start!==before.start||after.ws!==before.ws||after.session!==before.session||t2.length!==1||t2[0].url!==data.url||await foreground(s,before.pid)!==active)fail('NODE_TARGET_IDENTITY_CHANGED');
+  const pageRevision=hash([s.nodeId,before.ws,requested,data.url,data.title,data.text]);
+  const formRevision=hash([pageRevision,data.fields]);
+  const common={ok:true,status:'NODE_EXACT_READ_CAPTURE',...base(s),targetId:requested,url:data.url,title:data.title,pageRevision,formRevision,captureView:view,
+   // Read-only local foreground evidence is intentionally not a mutation grant.
+   visibility_verified:false,user_interaction_ready:false,read_foreground_observed:true};
+  return view==='dom'?{...common,dom:{text:data.text}}:{...common,fields:data.fields};
+ }finally{page.close();browser.close();}
+}
+export const NODE_TOOLS=Object.freeze(['read_.system.console.node.status','read_.web.browser.status','read_.web.browser.inventory','read_.web.browser.targets','read_.web.page.capture.dom','read_.web.page.capture.form']);
+function nodeServer(s){
+ const mcp=new McpServer({name:'console-browser-node',version:'1'});
+ const read=(name,schema,fn)=>mcp.registerTool(name,{description:'Node-local read-only atomic browser operation; no mutation authority.',inputSchema:schema,annotations:{readOnlyHint:true}},async input=>{
+  try{return result(await fn(input));}catch(e){return result({ok:false,status:/^[A-Z0-9_]{1,100}$/.test(e.message)?e.message:'NODE_ATOMIC_UNAVAILABLE',...base(s)});}
+ });
+ read('read_.system.console.node.status',z.object({}).strict(),async()=>({ok:true,status:'CONSOLE_BROWSER_NODE_READY',...base(s),pid:process.pid,scope:'read-only'}));
+ read('read_.web.browser.status',z.object({}).strict(),async()=>{const b=await browserState(s);return {ok:true,status:'NODE_CDP_CONNECTED',...base(s),browser_pid:b.pid,page_target_count:b.targets.length,visibility_verified:false,user_interaction_ready:false};});
+ for(const name of ['read_.web.browser.inventory','read_.web.browser.targets'])read(name,z.object({}).strict(),async()=>{const b=await browserState(s);return {ok:true,status:'NODE_BROWSER_INVENTORY_READY',...base(s),targets:b.targets.slice(0,100).map(t=>({targetId:t.id,title:t.title,url:t.url})),visibility_verified:false,user_interaction_ready:false};});
+ for(const view of ['dom','form'])read('read_.web.page.capture.'+view,z.object({targetId,browserSession:z.literal('visible')}).strict(),input=>capture(s,input.targetId,view));
+ return mcp;
+}
+export function createNodeServer(s){
+ return createServer({key:s.key,cert:s.cert,ca:s.ca,requestCert:true,rejectUnauthorized:true,minVersion:'TLSv1.2',requestTimeout:20000,headersTimeout:5000},async(req,res)=>{
+  const send=(code,v)=>{if(!res.headersSent)res.writeHead(code,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(v));};
+  if(req.url!=='/mcp')return send(404,{error:'NOT_FOUND'});
+  if(req.method!=='POST')return send(405,{error:'POST_REQUIRED'});
+  const peer=req.socket.getPeerCertificate(),fp=peer?.fingerprint256?.replaceAll(':','').toLowerCase();
+  const a=req.headers.authorization;
+  if(!req.socket.authorized||fp!==s.clientFingerprint||typeof a!=='string'||!/^Bearer [a-f0-9]{64}$/.test(a)||!timingSafeEqual(Buffer.from(a.slice(7)),Buffer.from(s.token)))return send(401,{error:'NODE_AUTH_REQUIRED'});
+  let body;try{const chunks=[];let n=0;for await(const c of req){n+=c.length;if(n>65536)return send(413,{error:'BODY_LIMIT'});chunks.push(c);}body=JSON.parse(Buffer.concat(chunks));if(!obj(body))return send(400,{error:'BAD_REQUEST'});}catch{return send(400,{error:'BAD_REQUEST'});}
+  const m=nodeServer(s),t=new StreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true});
+  res.once('close',()=>{void t.close().catch(()=>{});void m.close().catch(()=>{});});
+  try{await m.connect(t);await t.handleRequest(req,res,body);}catch{if(!res.headersSent)send(500,{error:'NODE_PROTOCOL_FAILURE'});else res.destroy();}
+ });
+}
+if(process.argv[1]&&path.resolve(process.argv[1])===new URL(import.meta.url).pathname){
+ try{
+  const s=await loadNodeSite(process.argv[2]),server=createNodeServer(s);
+  await new Promise((ok,no)=>{server.once('error',no);server.listen(s.listenPort,s.bindHost,ok);});
+  for(const sig of ['SIGINT','SIGTERM'])process.once(sig,()=>server.close(()=>process.exit(0)));
+  console.log(JSON.stringify({status:'CONSOLE_BROWSER_NODE_LISTENING',node_id:s.nodeId,mutation_authorized:false}));
+ }catch(e){console.error('CONSOLE_BROWSER_NODE_START_DENIED:'+(/^[A-Z0-9_]+$/.test(e.message)?e.message:'ENVIRONMENT'));process.exitCode=1;}
+}
