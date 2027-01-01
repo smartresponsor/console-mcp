@@ -61,3 +61,33 @@ profile does not claim per-user delegated OAuth identity semantics.
 Run npm run test:private-tunnel and the existing local Codex/site regression.
 The local test uses only synthetic random credentials at ephemeral high
 loopback ports. It is not evidence of actual native service or tunnel enrollment.
+
+## Internal Loop MCP consumer (optional, separate from ChatGPT)
+
+The private Console service may explicitly enable a second loopback listener
+for the independent Loop MCP runtime, using the same Node process, canonical
+registry, guarded handlers, request identity and ingress fence. It is not the
+legacy 3335 runner, another Console runtime, or an external facade.
+
+Set `CONSOLE_MCP_LOOP_CONSUMER=1` and
+`CONSOLE_MCP_LOOP_CONSUMER_PORT=<site's unused local port>` (3337 is one
+example; reserved Console ports 3333–3336 are rejected). This is admitted only
+in the Linux private read-write profile, never implicitly. Provision a new
+independent 32-byte hex local secret with systemd
+`LoadCredential=console-loop-token:<root-controlled file>`. Give the Loop MCP
+service only that local token, not the ChatGPT tunnel bearer or platform key.
+
+The endpoint is strictly http://127.0.0.1:PORT/mcp with exactly eight tools:
+the existing seven atomic Loop browser operations (preflight, draft, submit,
+settle, inventory, copy, activate) and console health. Missing/wrong/copied
+keys, other paths, legacy GO/ADOPT/cycle/queue and arbitrary repository tools
+are denied. Existing ChatGPT 228-tool projection retains a distinct token and
+identity. No automatic browser action, Loop dispatch, public routing, or
+release migration is performed by adding the internal listener.
+
+`npm run test:loop-consumer` verifies both routes with synthetic credentials
+on high loopback ports. Native activation requires the reviewed updated core
+artifact and selected site manifest/credentials, including restart/rollback
+qualification. Never expose the internal listener through OpenAI Tunnel or
+Cloudflare. Desktop/native browser readiness remains a separate deployment
+concern: a successful atomic catalog handshake is not browser execution.

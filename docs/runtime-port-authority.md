@@ -10,6 +10,7 @@ It is not an inventory of active listeners or of every optional facade.
 | `3333` | Console MCP ChatGPT OAuth | Loopback listener; the only upstream eligible for the [public tunnel](cloudflared-tunnel.md). |
 | `3334` | Console MCP Codex bearer | Loopback only; never a public tunnel upstream. |
 | `3336` | Private Console MCP (Linux headless) | Explicit alternative fresh-site profile; dedicated local token, OpenAI outbound tunnel only; never a public proxy upstream. |
+| site-selected (e.g. `3337`) | Internal Loop MCP atomic consumer | Explicit loopback-only listener of the same private Console process; separate credential, exact eight-tool projection, never public. |
 | `8000` | Symfony/App managed local host | Default in the [PHP server tool](../src/tool/local-php-server.ts) and [localhost inspection](../src/tool/localhost.ts). |
 | `8080` | Mobiling mobile-edge development runtime | Default in the [mobile-edge server tool](../src/tool/mobile-edge-server.ts). |
 | `9223` | Primary managed browser CDP | Local browser tooling, not an MCP or RDP endpoint. |
