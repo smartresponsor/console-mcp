@@ -18,6 +18,7 @@ import { loadPrivateTunnel, privateTunnelRequested, privateTunnelToolNames, PRIV
 import {loadLoopConsumer,loopAtomicToolNames} from "./Security/Auth/LoopConsumer.js";
 import {loadBrowserConsumer,browserConsumerToolNames} from "./Security/Auth/BrowserConsumer.js";
 import {loadPrivateNetworkConsumer,privateNetworkConsumerToolNames} from "./Security/Auth/PrivateNetworkConsumer.js";
+import {loadPrivateLoopFacade,privateLoopFacadeToolNames} from "./Security/Auth/PrivateLoopFacade.js";
 import { measureResponseBodyBytes } from "./Infrastructure/Diagnostics/ResponseBodyMeasurement.js";
 import { buildDirectoryFingerprint } from "./Infrastructure/Build/BuildFingerprint.js";
 import { getMcpRequestContext, runWithMcpRequestContext } from "./Infrastructure/Diagnostics/RequestContext.js";
@@ -116,12 +117,13 @@ if (privateTunnel && !isolatedReleaseProbe && linuxSiteConfig()?.profile !== "he
 const loopConsumer=loadLoopConsumer(process.env,privateTunnel,policy.port,isolatedReleaseProbe);
 const browserConsumer=loadBrowserConsumer(process.env,privateTunnel,policy.port,isolatedReleaseProbe,loopConsumer);
 const privateNetworkConsumer=loadPrivateNetworkConsumer(process.env,privateTunnel,policy.port,isolatedReleaseProbe,loopConsumer,browserConsumer);
+const privateLoopFacade=loadPrivateLoopFacade(process.env,privateTunnel,policy.port,isolatedReleaseProbe,[loopConsumer,browserConsumer,privateNetworkConsumer]);
 const externalWatchdogHost = isolatedReleaseProbe || linuxSiteConfig()?.profile==="headless"
   ? { stop: async (): Promise<void> => {} }
   : await startExternalWatchdogHost(externalWatchdogWorkspaceRoot);
 
 type RuntimeProfile = {
-  name: "chatgpt-oauth" | "chatgpt-private-tunnel" | "loop-consumer" | "browser-consumer" | "private-network-consumer" | "codex-bearer" | "runner-bearer" | "network-tunnel" | "looping-tunnel" | "repo-tunnel";
+  name: "chatgpt-oauth" | "chatgpt-private-tunnel" | "loop-consumer" | "browser-consumer" | "private-network-consumer" | "private-loop-facade" | "codex-bearer" | "runner-bearer" | "network-tunnel" | "looping-tunnel" | "repo-tunnel";
   socketPath?: string;
   projectionOverride?: ConsumerToolProjection;
   consumer: ConsumerName;
@@ -401,6 +403,11 @@ if(privateNetworkConsumer){
   profiles.push({name:"private-network-consumer",consumer:"runner",host:"127.0.0.1",port:privateNetworkConsumer.port,
     authConfig:privateNetworkConsumer.authConfig,projectionOverride:projection});
 }
+if(privateLoopFacade){
+  const projection=canonicalRegistry.forConsumerIncluding("runner",privateLoopFacadeToolNames());
+  profiles.push({name:"private-loop-facade",consumer:"runner",host:"127.0.0.1",port:privateLoopFacade.port,
+    authConfig:privateLoopFacade.authConfig,projectionOverride:projection});
+}
 const buildFingerprint = buildDirectoryFingerprint(path.dirname(fileURLToPath(import.meta.url)));
 
 const runtimeInfo: ConsoleRuntimeInfo = {
@@ -435,6 +442,7 @@ function createProfileServer(profile: RuntimeProfile) {
   const internalLoop=profile.name==="loop-consumer";
   const internalBrowser=profile.name==="browser-consumer";
   const internalPrivateNetwork=profile.name==="private-network-consumer";
+  const loopFacade=profile.name==="private-loop-facade";
   const trustedNetworkSocket = profile.name === "network-tunnel" && Boolean(profile.socketPath);
   const trustedLoopingSocket = profile.name === "looping-tunnel" && Boolean(profile.socketPath);
   const trustedRepoSocket = profile.name === "repo-tunnel" && Boolean(profile.socketPath);
@@ -526,7 +534,7 @@ function createProfileServer(profile: RuntimeProfile) {
       res.end("Not found.");
       return;
     }
-    if ((privateScope || internalLoop || internalBrowser || internalPrivateNetwork) && (req.url !== policy.endpoint || req.method !== "POST")) {
+    if ((privateScope || internalLoop || internalBrowser || internalPrivateNetwork || loopFacade) && (req.url !== policy.endpoint || req.method !== "POST")) {
       res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
       res.end("Not found.");
       return;
@@ -623,9 +631,9 @@ function createProfileServer(profile: RuntimeProfile) {
       mcpTrace.timings.body_read_ms = Date.now() - bodyStarted;
       const selectedProjection=profile.projectionOverride ?? facadeProjection ?? (transportFacadeRequest ? transportFacadeProjection :
           releaseFacadeRequest ? releaseFacadeProjection : repoFacadeRequest ? repoFacadeProjection : consumerProjections[consumer]);
-      const routeScopes=internalLoop?[PRIVATE_SCOPE.readScope,PRIVATE_SCOPE.writeScope]:internalBrowser?[PRIVATE_SCOPE.readScope,...(browserConsumer?.fixtureTest?[PRIVATE_SCOPE.writeScope]:[])]:internalPrivateNetwork?[PRIVATE_SCOPE.readScope]:privateScope;
+      const routeScopes=(internalLoop||loopFacade)?[PRIVATE_SCOPE.readScope,PRIVATE_SCOPE.writeScope]:internalBrowser?[PRIVATE_SCOPE.readScope,...(browserConsumer?.fixtureTest?[PRIVATE_SCOPE.writeScope]:[])]:internalPrivateNetwork?[PRIVATE_SCOPE.readScope]:privateScope;
       if (routeScopes && !oauthToolCallsAllowed(body, routeScopes, PRIVATE_SCOPE, consumer, selectedProjection.toolNames)) {
-        mcpTrace.auth_failure_class = internalLoop?"loop_consumer_tool_admission":internalBrowser?"browser_consumer_tool_admission":internalPrivateNetwork?"private_network_consumer_tool_admission":"private_tunnel_tool_scope_validation";
+        mcpTrace.auth_failure_class = loopFacade?"loop_facade_tool_admission":internalLoop?"loop_consumer_tool_admission":internalBrowser?"browser_consumer_tool_admission":internalPrivateNetwork?"private_network_consumer_tool_admission":"private_tunnel_tool_scope_validation";
         res.writeHead(403, {"Content-Type":"application/json; charset=utf-8"});
         res.end(JSON.stringify({jsonrpc:"2.0",error:{code:-32003,message:"Insufficient local profile scope or tool admission."},id:firstJsonRpcRequest(body).id}));
         return;
@@ -647,7 +655,7 @@ function createProfileServer(profile: RuntimeProfile) {
       const serverSetupStarted = Date.now();
       const registrationStarted = Date.now();
       mcpServer = buildServer(policySnapshot, projectRoot, authConfig, consumer,selectedProjection,
-        internalLoop?{name:"console-loop-consumer",title:"Console atomic Loop consumer"}:internalBrowser?{name:"console-browser-consumer",title:"Console atomic Browser consumer"}:internalPrivateNetwork?{name:"console-network-private-consumer",title:"Console atomic private Network consumer"}:repoFacadeRequest || (chatGptFacadeRequest && url.pathname === `${policy.endpoint.replace(/\/$/, "")}/repo`) ? GIT_FACADE_IDENTITY : undefined,!internalPrivateNetwork);
+        loopFacade?{name:"loop-facade",title:"Loop Facade"}:internalLoop?{name:"console-loop-consumer",title:"Console atomic Loop consumer"}:internalBrowser?{name:"console-browser-consumer",title:"Console atomic Browser consumer"}:internalPrivateNetwork?{name:"console-network-private-consumer",title:"Console atomic private Network consumer"}:repoFacadeRequest || (chatGptFacadeRequest && url.pathname === `${policy.endpoint.replace(/\/$/, "")}/repo`) ? GIT_FACADE_IDENTITY : undefined,!internalPrivateNetwork);
       mcpTrace.timings.tool_registration_ms = Date.now() - registrationStarted;
       await mcpServer.connect(transport);
       mcpTrace.timings.server_setup_ms = Date.now() - serverSetupStarted;
