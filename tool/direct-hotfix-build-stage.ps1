@@ -9,7 +9,7 @@ param(
 )
 $ErrorActionPreference='Stop'
 if(-not $IsWindows -or -not $ConfirmStage){throw 'WINDOWS_OWNER_STAGE_CONFIRMATION_REQUIRED'}
-if($ExpectedSha -cne 'fe642b3ecebc062dfcf584ca44154713b737f0ec'){throw 'HOTFIX_PROFILE_NOT_ADMITTED'}
+if($ExpectedSha -cne '0d0e749eee62f0ea7ebf2df16844521fcd13ce64'){throw 'HOTFIX_PROFILE_NOT_ADMITTED'}
 $control=(Resolve-Path -LiteralPath $ControlRoot).Path
 $code=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $controlCommon=(& git -C $control rev-parse --path-format=absolute --git-common-dir|Out-String).Trim()

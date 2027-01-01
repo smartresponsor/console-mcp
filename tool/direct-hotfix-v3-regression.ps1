@@ -1,6 +1,6 @@
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'dev-console.d/88-hotfix-v3.ps1')
-$script:mode='disabled';$script:profile='windows-web-auth';$script:sha='fe642b3ecebc062dfcf584ca44154713b737f0ec'
+$script:mode='disabled';$script:profile='windows-web-auth';$script:sha='0d0e749eee62f0ea7ebf2df16844521fcd13ce64'
 $script:calls=[Collections.Generic.List[string]]::new()
 $dir=Join-Path ([IO.Path]::GetTempPath()) ('direct-hotfix-fixture-'+[guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $dir|Out-Null
