@@ -1,0 +1,16 @@
+import {loadConsolePolicy} from "../dist/Policy/ConsolePolicy.js";
+import {createRepoCanonicalRegistrar} from "../dist/engine/repo-canonical-registrar.js";
+import {createConsumerFilteredServer} from "../dist/engine/canonical-tool-registry.js";
+import {McpServer} from "@modelcontextprotocol/sdk/server/mcp.js";
+import {Client} from "@modelcontextprotocol/sdk/client/index.js";
+import {InMemoryTransport} from "@modelcontextprotocol/sdk/inMemory.js";
+import {writeFileSync} from "node:fs";
+const auth={mode:"bearer",bearerTokens:["fixture-not-deployed"]};
+const policy=await loadConsolePolicy(process.cwd());
+const r=createRepoCanonicalRegistrar(policy,auth,true);
+const s=new McpServer({name:"git-facade",version:"1"}), c=new Client({name:"fixture",version:"1"});
+const [a,b]=InMemoryTransport.createLinkedPair();
+r.register(createConsumerFilteredServer(s,r.projection));await s.connect(a);await c.connect(b);
+const result=await c.listTools(); if(result.nextCursor||result.tools.length!==37)throw Error("schema count");
+writeFileSync("policy/git-facade-canonical.json",JSON.stringify(result.tools.sort((a,b)=>a.name.localeCompare(b.name)),null,2)+"\n");
+await c.close();await s.close();

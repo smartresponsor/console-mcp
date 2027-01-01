@@ -1,0 +1,17 @@
+import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
+import {projectGit,outwardToInternal} from "../dist/engine/git-projection.js";
+import {startGitFacade} from "../dist/engine/git-facade-runtime.js";
+import {readGitCredential} from "../dist/engine/git-private-credential.js";
+const tools=JSON.parse(readFileSync(new URL("../policy/git-facade-canonical.json",import.meta.url)));
+const mapped=projectGit(tools);
+assert.equal(mapped.length,37);
+assert(mapped.every(x=>/^(read_|write)\.git\./.test(x.name)));
+assert.equal(outwardToInternal.get("write.git.patch.apply"),"write.repo.patch.apply");
+for(const old of ["read_.repo.workspace.status","write.repo.file.replace.text","write.repo.patch.apply","write.repo.path.move","write.repo.workspace.create"])assert(!outwardToInternal.has(old));
+assert(!outwardToInternal.has("write.git.documentating.site.publish"));
+assert.throws(()=>projectGit(tools.slice(1)));
+assert.throws(()=>projectGit([...tools.slice(1),tools[1]]));
+assert.throws(()=>readGitCredential("git-owner.service"));
+await assert.rejects(startGitFacade({backend:"/tmp/not-used/a.sock",frontend:"/tmp/not-used/b.sock",ownerUid:process.getuid(),backendGid:process.getgid(),tunnelGid:process.getgid(),token:"0".repeat(64),expectedTools:tools}),/GIT_IDENTITY_INVALID/);
+console.log("GIT_PRIVATE_FACADE_NEGATIVES_PASS");
