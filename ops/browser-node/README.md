@@ -33,7 +33,14 @@ multi-node scheduling and active Loop dispatch are deliberately not enabled.
 
 ## Provision each graphical node
 
-1. Prepare a native graphical owner session, Edge, X11 tools (`loginctl`,
+1. For Ubuntu 24.04 amd64, use `install-ubuntu-prereqs.sh --check` to audit the
+   native packages. An operator may run it as root with `--install VENDOR_KEY_FILE SHA256`
+   using an independently verified Microsoft public signing key. The QEMU standard
+   VGA profile additionally installs the running kernel's modules-extra and loads
+   bochs DRM; neither a whole-system upgrade nor a reboot is required. It does not
+   change passwords or log in. Start the configured display manager separately,
+   and authenticate the owner in a real graphical session.
+   Prepare a native graphical owner session, Edge, X11 tools (`loginctl`,
    `xdotool`, `xprop`, `ss`) and pinned Node 22. Install dependencies using
    `npm ci --ignore-scripts` from this directory; package this adapter and its
    locked dependencies into a pinned archive and install root-owned under
