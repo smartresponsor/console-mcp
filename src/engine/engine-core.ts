@@ -1,3 +1,4 @@
+import { linuxSiteConfig } from "../Policy/LinuxSiteConfig.js";
 import {legacyOrchestrationAdmission,legacyOrchestrationHeld,legacyOrchestrationDenied} from "./legacy-orchestration-admission.js";
 import { assertDeploymentProducerSupported, deploymentAdmissionRequired } from "../Infrastructure/Process/DeploymentCommissioning.js";
 import { assertEngineOwnedDirectory, durableEngineWrite, durableEngineAppend, readEngineRevision, acquireDurableEngineLock, releaseDurableEngineLock, syncEngineDirectory } from "./EngineDurablePublication.js";
@@ -190,7 +191,7 @@ const REPO_RC_PHASE_PLAN = [
   "status_report",
 ] as const;
 
-export function createEnginePaths(root: string, workspaceRoot = process.env.CONSOLE_MCP_WORKSPACE_ROOT ?? "D:\\PhpstormProjects\\www"): EnginePaths {
+export function createEnginePaths(root: string, workspaceRoot = linuxSiteConfig()?.workspaceRoot ?? process.env.CONSOLE_MCP_WORKSPACE_ROOT ?? path.resolve(root,"..")): EnginePaths {
   const runDir = path.join(root, "var", "run", "engine");
   const logDir = path.join(root, "var", "log", "engine");
   return {

@@ -1,3 +1,4 @@
+import { linuxSiteConfig } from "../dist/Policy/LinuxSiteConfig.js";
 import assert from "node:assert/strict";
 import {deploymentAdmissionRequired,assertDeploymentProducerSupported} from "../dist/Infrastructure/Process/DeploymentCommissioning.js";
 import * as legacy from "../dist/Infrastructure/Process/DeploymentAdmission.js";
@@ -43,9 +44,11 @@ try{
     assert.equal(await invoke("read_.system.console.health"),before+3);
     set("disabled");
     marker={state:"open"};
+    const site=linuxSiteConfig();
     process.env.CONSOLE_MCP_REPO_OWNER_ROUTING="1";
-    assert.throws(()=>assertManagedExecutionAdmission("/home/alex/smartresponse","npm"),/MANAGED_INDIRECT_WRITER_ISOLATION_REQUIRED/);
-    assert.throws(()=>assertManagedExecutionAdmission("/home/alex/smartresponse","git",true),/MANAGED_ASYNC_EXECUTION_ISOLATION_REQUIRED/);
+    const workspace=site?.workspaceRoot??"/tmp/fixture/workspace";
+    assert.throws(()=>assertManagedExecutionAdmission(workspace,"npm"),site?/MANAGED_INDIRECT_WRITER_ISOLATION_REQUIRED/:/SITE_CONFIGURATION_REQUIRED/);
+    assert.throws(()=>assertManagedExecutionAdmission(workspace,"git",true),site?/MANAGED_ASYNC_EXECUTION_ISOLATION_REQUIRED/:/SITE_CONFIGURATION_REQUIRED/);
   }
   assert.equal(gate.snapshot().activeHandlers,0);
   console.log("DEPLOYMENT_COMMISSIONING_COMPATIBILITY_PASS");

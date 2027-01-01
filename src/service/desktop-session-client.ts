@@ -1,3 +1,4 @@
+import { desktopSite } from "../Policy/LinuxSiteConfig.js";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
@@ -21,6 +22,7 @@ type DesktopAgentOperation = "status" | "verify" | "verify-background";
 
 export async function requestDesktopSessionAgent(operation: DesktopAgentOperation, timeoutMs: number, targetId?: string, requestId: string = randomUUID(), signal?: AbortSignal): Promise<Record<string, unknown>> {
   const failure = (status: string) => ({ ok: false, status, requestId });
+  if (!desktopSite()) return failure("DESKTOP_AGENT_NOT_CONFIGURED");
   try {
     const stdout = await new Promise<string>((resolve, reject) => {
       const child = execFile("/usr/bin/python3", [fileURLToPath(new URL("../../ops/ubuntu/script/desktop-agent-client.py", import.meta.url))],
@@ -46,7 +48,8 @@ export async function requestDesktopSessionAgent(operation: DesktopAgentOperatio
 
 /** Status-only IPC never proves GUI visibility. */
 export async function inspectDesktopSessionAgent(uid: number, timeoutMs = 8000): Promise<DesktopAgentStatus> {
-  const body = uid !== 1000 ? {status: "DESKTOP_AGENT_INVALID_UID", ok: false} : !Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 15000 ? {status: "DESKTOP_AGENT_INVALID_TIMEOUT", ok: false} : await requestDesktopSessionAgent("status", timeoutMs);
+  const site=desktopSite();
+  const body = !site ? {status:"DESKTOP_AGENT_NOT_CONFIGURED",ok:false} : uid !== site.ownerUid ? {status: "DESKTOP_AGENT_INVALID_UID", ok: false} : !Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 15000 ? {status: "DESKTOP_AGENT_INVALID_TIMEOUT", ok: false} : await requestDesktopSessionAgent("status", timeoutMs);
   const status = String(body.status);
   const eligible = body.ok === true && status === "DESKTOP_SESSION_ELIGIBLE";
   return { ok: eligible, status, desktopEligible: eligible, visibilityVerified: false, userInteractionReady: false };
@@ -55,6 +58,7 @@ type PassiveRequest={version:2;operation:"observe-passive";requestId:string;targ
 type PassiveTransport=(request:PassiveRequest,timeout:number)=>Promise<unknown>;
 function passiveDenied(reason:string){return {ok:false,status:"PASSIVE_NATIVE_OBSERVATION_UNAVAILABLE",reason,visibility_verified:false,user_interaction_ready:false,execution_authorized:false};}
 async function passiveTransport(request:PassiveRequest,timeout:number):Promise<unknown>{
+  if(!desktopSite()) throw new Error("DESKTOP_AGENT_NOT_CONFIGURED");
   const {execFile}=await import("node:child_process");
   const {fileURLToPath}=await import("node:url");
   return new Promise((resolve,reject)=>{

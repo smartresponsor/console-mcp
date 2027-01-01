@@ -6,6 +6,8 @@ import { assertOwnerRepositoryMutationRoot } from "./RepositoryMutationContract.
 import { assertReadablePath } from "../../Policy/PathGuard.js";
 import type { ConsolePolicy } from "../../Policy/ConsolePolicy.js";
 
+import { ownerUid, ownerSharedGid } from "./GitOwnershipContract.js";
+
 const hash = (v: Buffer | string) => createHash("sha256").update(v).digest("hex");
 const sig = (s: Stats) => [s.dev,s.ino,s.uid,s.gid,s.mode,s.nlink,s.size,s.mtimeMs,s.ctimeMs].join(":");
 const maxBytes = 256 * 1024 * 1024;
@@ -48,7 +50,7 @@ export function observeOwnerGitEvidence(policy: ConsolePolicy, cwd: string, nonc
       if (++entries>maxEntries) throw new Error("OWNER_EVIDENCE_ENTRY_LIMIT");
       if (rel!==".") assertReadablePath(p,policy.deniedPath,[cwd]);
       const s=lstatSync(p);
-      if (s.dev!==root.dev || s.uid!==1000 || s.gid!==1001 || (s.mode&0o022)!==0 || s.isSymbolicLink()) throw new Error("OWNER_EVIDENCE_ENTRY_POLICY");
+      if (s.dev!==root.dev || s.uid!==ownerUid() || s.gid!==ownerSharedGid() || (s.mode&0o022)!==0 || s.isSymbolicLink()) throw new Error("OWNER_EVIDENCE_ENTRY_POLICY");
       if (s.isDirectory()) {
         record([rel,sig(s)]);
         const names=readdirSync(p).sort();
@@ -62,11 +64,11 @@ export function observeOwnerGitEvidence(policy: ConsolePolicy, cwd: string, nonc
       if (sig(lstatSync(p))!==sig(s)) throw new Error("OWNER_EVIDENCE_DRIFT");
     };
     const ix=lstatSync(index);
-    if (ix.uid!==1000 || ix.gid!==1001 || (ix.mode&0o077)!==0 || ix.dev!==root.dev) throw new Error("OWNER_EVIDENCE_INDEX_POLICY");
+    if (ix.uid!==ownerUid() || ix.gid!==ownerSharedGid() || (ix.mode&0o077)!==0 || ix.dev!==root.dev) throw new Error("OWNER_EVIDENCE_INDEX_POLICY");
     const indexSha256=file(index,ix);
     const refsSha256=hash(git(["show-ref","--head"]));
     const headFile=path.join(gitdir,"HEAD"),hs=lstatSync(headFile);
-    if (hs.uid!==1000 || hs.gid!==1001 || (hs.mode&0o077)!==0 || hs.dev!==root.dev) throw new Error("OWNER_EVIDENCE_HEAD_POLICY");
+    if (hs.uid!==ownerUid() || hs.gid!==ownerSharedGid() || (hs.mode&0o077)!==0 || hs.dev!==root.dev) throw new Error("OWNER_EVIDENCE_HEAD_POLICY");
     const headFileSha256=file(headFile,hs);
     visit(cwd,".");
     if (sig(lstatSync(index))!==sig(ix) || sig(lstatSync(headFile))!==sig(hs) || git(["rev-parse","--verify","HEAD"]).toString().trim()!==head || hash(git(["show-ref","--head"]))!==refsSha256) throw new Error("OWNER_EVIDENCE_GIT_DRIFT");
@@ -74,5 +76,5 @@ export function observeOwnerGitEvidence(policy: ConsolePolicy, cwd: string, nonc
   };
   const a=observe(),b=observe();
   if (JSON.stringify(a)!==JSON.stringify(b)) throw new Error("OWNER_EVIDENCE_DRIFT");
-  return {ok:true,status:"OWNER_GIT_OBSERVATION",workspacePath:cwd,nonce,actorUid:1000,observation:a,observationSha256:hash(JSON.stringify(a)),writerExclusionProven:false,executionAuthorized:false};
+  return {ok:true,status:"OWNER_GIT_OBSERVATION",workspacePath:cwd,nonce,actorUid:ownerUid(),observation:a,observationSha256:hash(JSON.stringify(a)),writerExclusionProven:false,executionAuthorized:false};
 }

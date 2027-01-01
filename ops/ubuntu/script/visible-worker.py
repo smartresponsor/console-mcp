@@ -8,12 +8,18 @@ import signal
 import subprocess
 import time
 import urllib.request
+from site_config import desktop_site, desktop_node
+from pathlib import Path
 # Runtime is a paired, installed release, never a mutable engineering checkout.
 console_root = os.environ.get('BROWSER_MCP_CONSOLE_ROOT', '')
 worker_entry = os.environ.get('BROWSER_MCP_VISIBLE_WORKER_ENTRY', '')
-console_match = re.fullmatch(r'/opt/console-mcp-deploy/releases/([a-f0-9]{40})', console_root)
+site=desktop_site()
+release_parent=str(Path(site['deploymentRoot']).parent.parent)
+console_match = re.fullmatch(re.escape(release_parent)+r'/releases/([a-f0-9]{40})', console_root)
+if console_root != site['deploymentRoot']:
+    raise RuntimeError('VISIBLE_WORKER_RELEASE_PAIR_REQUIRED')
 if not console_match or not re.fullmatch(
-        r'/opt/console-mcp-deploy/browsing-releases/' + console_match[1]
+        re.escape(release_parent)+r'/browsing-releases/' + console_match[1]
         + r'/[a-f0-9]{40}/playwright-worker/src/worker[.]js', worker_entry):
     raise RuntimeError('VISIBLE_WORKER_RELEASE_PAIR_REQUIRED')
 for member in (worker_entry, console_root + '/dist/service/visible-browser-session.js'):
@@ -63,9 +69,9 @@ try:
                 raise RuntimeError('Worker authentication required')
             env = {**os.environ, 'BROWSER_MCP_WORKER_PORT': '8793', 'BROWSER_MCP_HEADLESS': 'false',
                    'BROWSER_MCP_EXTERNAL_VISIBLE_BROWSER': 'true', 'BROWSER_MCP_REMOTE_DEBUGGING_PORT': '9224',
-                   'BROWSER_MCP_USER_DATA_DIR': '/home/alex/.config/console-mcp-edge-visible',
+                   'BROWSER_MCP_USER_DATA_DIR': site['desktop']['profileRoot'],
                    'PORT': '8793'}
-            child = subprocess.Popen(['/usr/bin/node', worker_entry], env=env)
+            child = subprocess.Popen([desktop_node(site), worker_entry], env=env)
         time.sleep(2)
 finally:
     if child and child.poll() is None:

@@ -1,12 +1,14 @@
+import { requireLinuxSiteConfig } from "../Policy/LinuxSiteConfig.js";
 import { statSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { loadConsolePolicy } from "../Policy/ConsolePolicy.js";
-import { SMARTRESPONSE_ROOT } from "../Infrastructure/Process/GitOwnershipContract.js";
+import { ownerWorkspaceRoot, ownerUid } from "../Infrastructure/Process/GitOwnershipContract.js";
 import { createRepoCanonicalRegistrar } from "./repo-canonical-registrar.js";
 import { createRepoMcpHandler } from "./repo-mcp-dispatcher.js";
 import { startRepoSocketListener } from "./repo-socket-listener.js";
 
 async function main(): Promise<void> {
+  if(process.platform==="linux")requireLinuxSiteConfig();
   const socketPath = process.env.NET282_SOCKET_PATH;
   const token = process.env.NET282_BEARER_TOKEN;
   const root = process.env.NET282_POLICY_ROOT;
@@ -22,13 +24,13 @@ async function main(): Promise<void> {
   const ownerAccess = ownerGrant === "1";
   const policy = await loadConsolePolicy(resolve(root));
   if (ownerAccess) {
-    if (process.platform !== "linux" || process.getuid?.() !== 1000 || process.geteuid?.() !== 1000 ||
-        policy.workspaceRoot !== SMARTRESPONSE_ROOT) throw new Error("Git Facade owner access requires UID 1000 and canonical sandbox root");
+    if (process.platform !== "linux" || process.getuid?.() !== ownerUid() || process.geteuid?.() !== ownerUid() ||
+        policy.workspaceRoot !== ownerWorkspaceRoot()) throw new Error("Git Facade owner access requires configured owner UID and canonical sandbox root");
     // Reuse the existing owner path and execution contracts, not a second
     // registry or a broader filesystem policy.
     process.env.CONSOLE_MCP_REPO_OWNER_ROUTING = "1";
     process.env.CONSOLE_MCP_REPO_FACADE_ENABLED = "1";
-    policy.allowedRoots = [SMARTRESPONSE_ROOT];
+    policy.allowedRoots = [ownerWorkspaceRoot()];
   }
   const auth = { mode: "bearer" as const, bearerTokens: [token] };
   const { register, projection } = createRepoCanonicalRegistrar(policy, auth, ownerAccess);

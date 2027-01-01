@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import time
+from site_config import desktop_owner_uid, desktop_site, assert_desktop_owner
 
 SESSION_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}')
 MAX_SESSIONS = 512
@@ -56,7 +57,7 @@ class NativeLogin:
         # All IDs come from the authoritative D-Bus user inventory.
         uid = ctypes.c_uint()
         raw = sid.encode('ascii')
-        if self.lib.sd_session_get_uid(raw, ctypes.byref(uid)) < 0 or uid.value != 1000:
+        if self.lib.sd_session_get_uid(raw, ctypes.byref(uid)) < 0 or uid.value != desktop_owner_uid():
             raise RuntimeError('Native session UID mismatch')
         kind = self.string('sd_session_get_type', sid)
         cls = self.string('sd_session_get_class', sid)
@@ -82,7 +83,7 @@ class Logind:
 
     def inventory(self, deadline):
         manager = self.interface('/org/freedesktop/login1', SERVICE+'.Manager')
-        path = manager.GetUser(self.dbus.UInt32(1000), timeout=remaining(deadline))
+        path = manager.GetUser(self.dbus.UInt32(desktop_owner_uid()), timeout=remaining(deadline))
         user = self.interface(path, PROPERTIES)
         rows = user.Get(SERVICE+'.User', 'Sessions', timeout=remaining(deadline))
         ids = [str(row[0]) for row in rows]
@@ -95,9 +96,9 @@ class Logind:
 
     def properties(self, sid, path, deadline):
         p = self.interface(path, PROPERTIES).GetAll(SERVICE+'.Session', timeout=remaining(deadline))
-        if str(p['Id']) != sid or int(p['User'][0]) != 1000:
+        if str(p['Id']) != sid or int(p['User'][0]) != desktop_owner_uid():
             raise RuntimeError('Logind selected identity mismatch')
-        return dict(Id=sid, User='1000', Name=str(p['Name']), Display=str(p['Display']),
+        return dict(Id=sid, User=str(desktop_owner_uid()), Name=str(p['Name']), Display=str(p['Display']),
                     Type=str(p['Type']), Class=str(p['Class']),
                     Remote='yes' if p['Remote'] else 'no',
                     Active='yes' if p['Active'] else 'no',
@@ -119,13 +120,15 @@ def classify_inventory(native, paths, deadline):
 def graphical(rows):
     found = [sid for sid, props in rows.items() if props == ('x11', 'user', False)]
     if len(found) != 1:
-        raise RuntimeError('Exactly one alex X11 login required')
+        raise RuntimeError('Exactly one configured owner X11 login required')
     return found[0]
 
 
 def check_selected(p, sid):
-    if (p['Id'], p['User'], p['Type'], p['Class'], p['Remote']) != (sid, '1000', 'x11', 'user', 'no'):
+    if (p['Id'], p['User'], p['Type'], p['Class'], p['Remote']) != (sid, str(desktop_owner_uid()), 'x11', 'user', 'no'):
         raise RuntimeError('Logind selected identity mismatch')
+    if p['Name']!=desktop_site()['desktop']['username']:
+        raise RuntimeError('Logind selected username mismatch')
     if p['Active'] not in ('yes','no') or p['LockedHint'] not in ('yes','no'):
         raise RuntimeError('Logind active/locked state unavailable')
 
@@ -142,7 +145,7 @@ def verify_environment(sid, deadline):
                 displays.add(env['DISPLAY'])
         except (OSError, ValueError):
             pass
-    if displays != {os.environ.get('DISPLAY')} or os.environ.get('XAUTHORITY') != '/run/user/1000/gdm/Xauthority' or os.environ.get('XDG_RUNTIME_DIR') != '/run/user/1000':
+    if displays != {os.environ.get('DISPLAY')} or os.environ.get('XAUTHORITY') != f'/run/user/{desktop_owner_uid()}/gdm/Xauthority' or os.environ.get('XDG_RUNTIME_DIR') != f'/run/user/{desktop_owner_uid()}':
         raise RuntimeError('GNOME graphical environment not imported')
     if os.stat(os.environ['XAUTHORITY']).st_uid != os.getuid():
         raise RuntimeError('Wrong Xauthority owner')
@@ -169,8 +172,7 @@ def resolve(native, logind, deadline):
 
 
 def session(timeout=3.0):
-    if os.getuid() != 1000 or os.geteuid() != 1000:
-        raise RuntimeError('Exactly one alex X11 login required')
+    assert_desktop_owner()
     deadline = time.monotonic() + timeout
     logind = None
     try:

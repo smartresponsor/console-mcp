@@ -94,8 +94,9 @@ test("Gold rejects inherited registration ACL before creating refs or worktree",
  skip: process.env.CONSOLE_GOLD_OWNER_WORKTREE_TEST !== "1"
 }, async () => {
  const { chmod, lstat } = await import("node:fs/promises");
- const { SMARTRESPONSE_ROOT } = await import("../dist/Infrastructure/Process/GitOwnershipContract.js");
+ const { ownerWorkspaceRoot } = await import("../dist/Infrastructure/Process/GitOwnershipContract.js");
  const { assertOwnerRepositoryMutationRoot } = await import("../dist/Infrastructure/Process/RepositoryMutationContract.js");
+ const SMARTRESPONSE_ROOT=ownerWorkspaceRoot();
  const fixture = await mkdtemp(path.join(SMARTRESPONSE_ROOT, "mcp", ".worktrees", "owner-acl-regression-"));
  const source = path.join(fixture, "source");
  const registry = path.join(source, ".git", "worktrees");

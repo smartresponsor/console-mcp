@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "platform": "linux",
+  "profile": "headless",
+  "workspaceRoot": "/srv/projects/workspace",
+  "deploymentRoot": "/opt/console-mcp",
+  "stateRoot": "/var/lib/console-mcp",
+  "ownerUid": 2201,
+  "sharedGid": 2202,
+  "serviceUid": 2203
+}

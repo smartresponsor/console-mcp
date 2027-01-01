@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { linuxSiteConfig, assertManagedLinuxSite } from "./LinuxSiteConfig.js";
 
 export type AllowedRootPolicy = {
   defaultRoot: string;
@@ -52,18 +53,26 @@ export async function loadConsolePolicy(baseDir: string): Promise<ConsolePolicy>
   const deniedPath = await readJson<DeniedPathPolicy>(path.join(baseDir, "policy", "denied-path.json"));
   const allowedChecks = await readJson<AllowedCheckPolicy>(path.join(baseDir, "policy", "allowed-check.json"));
 
+  const site = linuxSiteConfig();
   const configuredWorkspaceRoot = process.env.CONSOLE_MCP_WORKSPACE_ROOT?.trim();
+  if(process.platform==="win32"&&process.env.CONSOLE_MCP_MANAGED_RUNTIME==="watchdog-session-relay"&&!configuredWorkspaceRoot)throw new Error("SITE_WORKSPACE_CONFIGURATION_REQUIRED");
   const platformRoot = allowedRoot.platformRoots?.[process.platform]?.trim();
   const configuredDefaultRoot = platformRoot || allowedRoot.defaultRoot;
   const policyDefaultRoot = path.isAbsolute(configuredDefaultRoot) ? configuredDefaultRoot : path.resolve(baseDir, "..");
-  const workspaceRoot = normalizePath(configuredWorkspaceRoot || policyDefaultRoot);
+  const workspaceRoot = normalizePath(site?.workspaceRoot ?? (configuredWorkspaceRoot || policyDefaultRoot));
+  if (site && (configuredWorkspaceRoot && configuredWorkspaceRoot!==site.workspaceRoot)) throw new Error("SITE_WORKSPACE_MISMATCH");
   const host = process.env.CONSOLE_MCP_HOST?.trim() || "127.0.0.1";
   const port = parsePort(process.env.CONSOLE_MCP_PORT) ?? 3333;
   const maxFileBytes = parsePositiveInt(process.env.CONSOLE_MCP_MAX_FILE_BYTES) ?? 262144;
   const maxSearchResults = parsePositiveInt(process.env.CONSOLE_MCP_MAX_SEARCH_RESULTS) ?? 50;
   const maxStatusLines = parsePositiveInt(process.env.CONSOLE_MCP_MAX_STATUS_LINES) ?? 200;
   const transcriptDir = normalizePath(process.env.CONSOLE_MCP_TRANSCRIPT_DIR ?? path.join(baseDir, "var", "transcript"));
-  const configuredAllowedRoots = [workspaceRoot, allowedRoot.defaultRoot, ...allowedRoot.allowedRoots]
+  if (site && process.env.CONSOLE_MCP_EXTRA_ALLOWED_ROOTS?.trim()) throw new Error("SITE_EXTRA_ROOTS_UNADMITTED");
+  if (site && process.env.CONSOLE_MCP_MANAGED_RUNTIME && process.env.CONSOLE_MCP_MANAGED_RUNTIME !== "smoke-test") {
+    if (process.env.CONSOLE_MCP_ROOT!==site.deploymentRoot || host!=="127.0.0.1" || port!==3333) throw new Error("SITE_RUNTIME_MISMATCH");
+    assertManagedLinuxSite(site,baseDir,workspaceRoot,transcriptDir);
+  }
+  const configuredAllowedRoots = (site ? [workspaceRoot] : [workspaceRoot, allowedRoot.defaultRoot, ...allowedRoot.allowedRoots])
     .filter((root) => root === workspaceRoot || path.isAbsolute(root));
   const allowedRoots = appendExtraAllowedRoots(configuredAllowedRoots).map(normalizePath);
 

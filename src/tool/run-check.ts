@@ -1,3 +1,4 @@
+import { linuxSiteConfig } from "../Policy/LinuxSiteConfig.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { existsSync, lstatSync, realpathSync, readFileSync } from "node:fs";
@@ -117,7 +118,7 @@ export async function executeNamedCheck(policy: ConsolePolicy, baseDir: string, 
 async function startNamedCheck(policy: ConsolePolicy, baseDir: string, workspacePath: string, checkName: string, timeoutMs?: number, approvalId?: string): Promise<Record<string, unknown>> {
   const workspace = assertAllowedRoot(workspacePath, policy.allowedRoots);
   if(checkName==="messaging.phpunit.catalog"){
-    if(!useIsolatedExecution(workspace)||workspace!=="/home/alex/smartresponse/messaging")throw new Error("ISOLATED_CATALOG_SCOPE_REQUIRED");
+    if(!useIsolatedExecution(workspace)||workspace!==linuxSiteConfig()?.messagingRoot)throw new Error("ISOLATED_CATALOG_SCOPE_REQUIRED");
     return startIsolatedExecution(workspace,"gate-check",checkName,timeoutMs??120000,approvalId);
   }
   const check = await resolveCheckDefinition(policy, baseDir, workspace, checkName);

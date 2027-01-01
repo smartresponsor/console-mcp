@@ -1,3 +1,4 @@
+import { linuxSiteConfig } from "./Policy/LinuxSiteConfig.js";
 import { enforceVisibleBrowserTools } from "./service/visible-browser-tools.js";
 import { runtimeToolIngress } from "./service/runtime-tool-ingress.js";
 import { startMaintenanceDiagnosticPublisher } from "./service/maintenance-diagnostic-publisher.js";
@@ -42,7 +43,7 @@ import { registerGitWorktreeTools } from "./tool/git-worktree.js";
 import { registerJsonTransportTool } from "./tool/json-transport.js";
 import { transportFacadeToolNames } from "./engine/transport-facade-tools.js";
 import { GIT_FACADE_IDENTITY, gitFacadeToolNames, gitFacadeOwnerToolNames, excludeGitFacadeOwnerTools } from "./engine/repo-facade-tools.js";
-import { SMARTRESPONSE_ROOT } from "./Infrastructure/Process/GitOwnershipContract.js";
+import { ownerWorkspaceRoot, ownerUid } from "./Infrastructure/Process/GitOwnershipContract.js";
 import { releaseTransactionFacadeToolNames, releaseExtendedFacadeToolNames, RELEASE_TRANSACTION_FACADE_TOOL_NAMES, RELEASE_LIFECYCLE_CANDIDATE_NAMES } from "./engine/release-transaction-facade-tools.js";
 import { registerReleaseBrokerTools } from "./tool/release-broker.js";
 import { registerTailscaleTools } from "./tool/tailscale.js";
@@ -98,7 +99,7 @@ if (normalizedPath && !process.env.Path) {
 
 const projectRoot = path.resolve(process.cwd());
 const policy = await loadConsolePolicy(projectRoot);
-const externalWatchdogWorkspaceRoot = process.env.CONSOLE_MCP_WORKSPACE_ROOT?.trim() || path.resolve(projectRoot, "..", "..");
+const externalWatchdogWorkspaceRoot = policy.workspaceRoot;
 const releaseProbeRequested = process.env.CONSOLE_MCP_RELEASE_PROBE === "1";
 const isolatedReleaseProbe = releaseProbeRequested && managedRuntimeToken === "smoke-test"
   && ["bearer", "oauth"].includes(process.env.CONSOLE_MCP_AUTH_MODE ?? "")
@@ -106,7 +107,7 @@ const isolatedReleaseProbe = releaseProbeRequested && managedRuntimeToken === "s
 if (releaseProbeRequested && !isolatedReleaseProbe) {
   throw new Error("Release probe requires an isolated smoke-test auth profile on a high loopback port.");
 }
-const externalWatchdogHost = isolatedReleaseProbe
+const externalWatchdogHost = isolatedReleaseProbe || linuxSiteConfig()?.profile==="headless"
   ? { stop: async (): Promise<void> => {} }
   : await startExternalWatchdogHost(externalWatchdogWorkspaceRoot);
 
@@ -277,7 +278,7 @@ const repoFacadeEnabled = process.env.CONSOLE_MCP_REPO_FACADE_ENABLED === "1";
 const repoFacadePath = "/repo/mcp";
 const repoOwnerRouting = process.platform === "linux" && process.env.CONSOLE_MCP_REPO_OWNER_ROUTING === "1";
 if (repoOwnerRouting && repoFacadeEnabled && profiles.some(profile => profile.socketPath)) throw new Error("Owner OAuth runtime cannot expose trusted tunnel sockets.");
-if (repoOwnerRouting && repoFacadeEnabled && (process.getuid?.() !== 1000 || process.geteuid?.() !== 1000 || policy.workspaceRoot !== SMARTRESPONSE_ROOT)) throw new Error("Repo owner facade requires UID 1000 and canonical sandbox root.");
+if (repoOwnerRouting && repoFacadeEnabled && (process.getuid?.() !== ownerUid() || process.geteuid?.() !== ownerUid() || policy.workspaceRoot !== ownerWorkspaceRoot())) throw new Error("Repo owner facade requires configured owner UID and canonical sandbox root.");
 const releaseFacadeEnabled = process.env.CONSOLE_MCP_RELEASE_TRANSACTION_FACADE_ENABLED === "1";
 // Separate gates: publishing an extended candidate never hides a tool from main.
 // The cutover gate may be enabled only after independent live facade publication proof.
@@ -400,7 +401,7 @@ function createProfileServer(profile: RuntimeProfile) {
   const trustedNetworkSocket = profile.name === "network-tunnel" && Boolean(profile.socketPath);
   const trustedLoopingSocket = profile.name === "looping-tunnel" && Boolean(profile.socketPath);
   const trustedRepoSocket = profile.name === "repo-tunnel" && Boolean(profile.socketPath);
-  const policySnapshot = { ...policy, host, port, ...(repoOwnerRouting && repoFacadeEnabled ? { allowedRoots: [SMARTRESPONSE_ROOT] } : {}) };
+  const policySnapshot = { ...policy, host, port, ...(repoOwnerRouting && repoFacadeEnabled ? { allowedRoots: [ownerWorkspaceRoot()] } : {}) };
 
   const server = createServer(async (req, res) => {
     if (profile.socketPath && runtimeToolIngress.rejectClosedUnixRequest(res)) return;

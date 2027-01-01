@@ -1,3 +1,4 @@
+import { desktopSite } from "../Policy/LinuxSiteConfig.js";
 import { resolveWebFailureReason } from "../Consumer/Web/WebFailureReason.js";
 import { defaultWebBrowserOpenPorts, inspectVisibleTarget, selectVisibleTarget, visibleCdpCommand } from "../service/visible-browser-session.js";
 import { inspectWindowsPassiveStatus } from "../service/windows-passive-status.js";
@@ -226,7 +227,7 @@ async function inspectWebCapabilityContract(): Promise<Record<string, unknown>> 
 
 async function passiveDesktopDiagnostic(port:number|undefined,budget:number):Promise<Record<string,unknown>>{
   if(process.platform==="win32")return inspectWindowsPassiveStatus(port,budget);
-  const desktopUid=process.env.CONSOLE_MCP_INTERACTIVE_UID??process.getuid?.()?.toString();
+  const desktopUid=desktopSite()?.ownerUid;
   if(budget<100)return {ok:false,status:"DESKTOP_DIAGNOSTIC_DEADLINE_EXHAUSTED",desktopEligible:false,visibilityVerified:false,userInteractionReady:false};
   if(desktopUid===undefined)return {ok:false,status:"DESKTOP_AGENT_NOT_CONFIGURED",desktopEligible:false,visibilityVerified:false,userInteractionReady:false};
   return inspectDesktopSessionAgent(Number(desktopUid),Math.min(1000,budget));
@@ -332,9 +333,11 @@ async function inspectWebBrowserInventory(input: z.infer<typeof webBrowserInvent
 
 async function closeVisibleBrowserTab(input: z.infer<typeof browserTabCloseSchema>): Promise<Record<string, unknown>> {
   // A target-only CDP operation. Never send Browser.close or kill the Edge process.
+  const site=desktopSite();
+  if(!site)return {ok:false,status:"DESKTOP_AGENT_NOT_CONFIGURED",mutation_attempted:false};
   const visible = await inspectVisibleTarget({ port: 9224, targetId: input.targetId, background: true, capability: "cdp" });
-  if (!visible.ok || visible.evidence.userId !== 1000 ||
-      visible.evidence.profile !== "/home/alex/.config/console-mcp-edge-visible" ||
+  if (!visible.ok || visible.evidence.userId !== site.ownerUid ||
+      visible.evidence.profile !== site.desktop.profileRoot ||
       !visible.evidence.browserPid || !visible.evidence.browserInstance) {
     return { ok: false, status: resolveWebFailureReason(visible).reasonCode, reason: visible.reason, mutation_attempted: false };
   }
@@ -395,9 +398,11 @@ async function closeVisibleBrowserTab(input: z.infer<typeof browserTabCloseSchem
 async function closeVisibleBrowser(input: z.infer<typeof webBrowserCloseSchema>): Promise<Record<string, unknown>> {
   // The verified browser PID/profile/window/target identity is the authorization gate.
   // Only the separately owned user-visible Edge on 9224 can be closed.
+  const site=desktopSite();
+  if(!site)return {ok:false,status:"DESKTOP_AGENT_NOT_CONFIGURED",mutation_attempted:false};
   const visible = await inspectVisibleTarget({ port: 9224, targetId: input.targetId });
-  if (!visible.ok || visible.evidence.userId !== 1000 ||
-      visible.evidence.profile !== "/home/alex/.config/console-mcp-edge-visible" ||
+  if (!visible.ok || visible.evidence.userId !== site.ownerUid ||
+      visible.evidence.profile !== site.desktop.profileRoot ||
       !visible.evidence.browserPid || !visible.evidence.browserInstance) {
     return { ok: false, status: resolveWebFailureReason(visible).reasonCode, mutation_attempted: false, reason: visible.reason };
   }

@@ -1,3 +1,4 @@
+import { linuxSiteConfig } from "../Policy/LinuxSiteConfig.js";
 import {legacyOrchestrationHeld,legacyOrchestrationDenied} from "./legacy-orchestration-admission.js";
 import { resolveMcpSiblingRepository } from "../service/mcp-sibling-repository.js";
 import { mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
@@ -69,9 +70,9 @@ const WORKER_LOG = path.join(ENGINE_LOG_DIR, "worker.jsonl");
 const ERROR_LOG = path.join(ENGINE_LOG_DIR, "error.jsonl");
 const EXECUTION_CONTROL_FILE = path.join(ENGINE_RUN_DIR, "execution-control.json");
 
-const DEFAULT_WORKSPACE_ROOT = process.env.CONSOLE_MCP_WORKSPACE_ROOT
+const DEFAULT_WORKSPACE_ROOT = linuxSiteConfig()?.workspaceRoot ?? (process.env.CONSOLE_MCP_WORKSPACE_ROOT
   ? path.resolve(process.env.CONSOLE_MCP_WORKSPACE_ROOT)
-  : path.resolve("D:\\PhpstormProjects\\www");
+  : path.resolve(NORMALIZED_ROOT,".."));
 const SHARED_ENGINE_PATHS = createEnginePaths(NORMALIZED_ROOT, DEFAULT_WORKSPACE_ROOT);
 const execFileAsync = promisify(execFile);
 const CHATGPT_LOOP_RUNNER = path.resolve(resolveMcpSiblingRepository("looping", NORMALIZED_ROOT), "tool", "runner-repo-smoke.ps1");

@@ -1,3 +1,4 @@
+import { desktopSite } from "../Policy/LinuxSiteConfig.js";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readdir, readFile, readlink, stat } from "node:fs/promises";
@@ -129,17 +130,19 @@ export async function visibleCdpCommand(url: string, method: string, params: Rec
 }
 async function linuxEvidence(port: number, e: VisibleSessionEvidence, f: VisibleFacts, bounds: any, background = false, cdpOnly = false): Promise<void> {
   let guiSession: Record<string, string> | null = null;
+  const site=desktopSite();
+  if(!cdpOnly&&!site)return;
   // CDP transport admission is independent of logind and desktop availability.
   // Native GUI admission retains the full logind/session checks below.
   if (!cdpOnly) {
     const eligible: Record<string, string>[] = [];
-    if (port === 9224 && process.env.CONSOLE_MCP_DESKTOP_LOCAL === "1" && process.getuid?.() === 1000) {
+    if (port === 9224 && process.env.CONSOLE_MCP_DESKTOP_LOCAL === "1" && process.getuid?.() === site?.ownerUid) {
       // Use the same bounded sd-login/D-Bus authority as the desktop agent.
       // Never enumerate hundreds of stale SSH sessions via individual CLI calls.
       // No fallback to a less restrictive resolver is permitted on this route.
       const session = JSON.parse(await command("/usr/bin/python3",
         [fileURLToPath(new URL("../../ops/ubuntu/script/visible-session.py", import.meta.url))], process.env, 4000));
-      if (session.User === "1000" && session.Name === "alex" && session.Type === "x11" &&
+      if (session.User === String(site?.ownerUid) && session.Name === site?.desktop.username && session.Type === "x11" &&
           session.Class === "user" && session.Remote === "no" && session.Active === "yes" &&
           ["yes", "no"].includes(session.LockedHint) && /^[\w-]+$/.test(session.Id)) eligible.push(session);
     } else {
@@ -149,7 +152,7 @@ async function linuxEvidence(port: number, e: VisibleSessionEvidence, f: Visible
         if (session.Active === "yes" && session.Remote === "no" && session.Class === "user" && ["x11", "wayland"].includes(session.Type)) eligible.push(session);
       }
     }
-    const intended = process.env.CONSOLE_MCP_INTERACTIVE_USER;
+    const intended = site?.desktop.username;
     const selected = intended ? eligible.filter(session => session.Name === intended) : eligible;
     f.ambiguous = selected.length > 1;
     f.gui = selected.length === 1;
@@ -197,16 +200,16 @@ async function linuxEvidence(port: number, e: VisibleSessionEvidence, f: Visible
   // Native GUI admission still requires the same-user display/window checks below.
   if (!guiSession || !f.sameUser || f.headless) return;
   const s = guiSession;
-  if (port === 9224 && (e.profile !== "/home/alex/.config/console-mcp-edge-visible" ||
+  if (port === 9224 && (e.profile !== site?.desktop.profileRoot ||
       await readlink(`/proc/${p.pid}/exe`) !== "/opt/microsoft/msedge/msedge")) { f.process = false; return; }
   const penv = Object.fromEntries((await readFile(`/proc/${p.pid}/environ`, "utf8")).split("\0").map(v => { const i = v.indexOf("="); return [v.slice(0, i), v.slice(i + 1)]; }));
   const cgroup = await readFile(`/proc/${p.pid}/cgroup`, "utf8");
   // Display plus membership in the intended logind scope is required. Xvfb/service displays fail here.
   f.sameDisplay = cgroup.includes(`/session-${s.Id}.scope`) || (
-    process.env.CONSOLE_MCP_DESKTOP_LOCAL === "1" && process.getuid?.() === 1000 &&
-    cgroup.includes("/user-1000.slice/user@1000.service/") &&
+    process.env.CONSOLE_MCP_DESKTOP_LOCAL === "1" && process.getuid?.() === site?.ownerUid &&
+    cgroup.includes(`/user-${site?.ownerUid}.slice/user@${site?.ownerUid}.service/`) &&
     (cgroup.endsWith("/console-mcp-visible-edge.service\n") || cgroup.endsWith(`/app-org.chromium.Chromium-${p.pid}.scope\n`)) &&
-    e.profile === "/home/alex/.config/console-mcp-edge-visible" &&
+    e.profile === site?.desktop.profileRoot &&
     (!penv.DISPLAY || penv.DISPLAY === process.env.DISPLAY) &&
     (!penv.XAUTHORITY || penv.XAUTHORITY === process.env.XAUTHORITY));
   e.display = penv.DISPLAY || (process.env.CONSOLE_MCP_DESKTOP_LOCAL === "1" && port === 9224 ? process.env.DISPLAY ?? null : null);
@@ -272,23 +275,25 @@ async function windowsEvidence(port: number, e: VisibleSessionEvidence, f: Visib
   // HWND ambiguity is a native denial; listener/process ownership is shared.
   f.ambiguous = !cdpOnly && proof.reason === "AMBIGUOUS_VISIBLE_SESSIONS";
 }
-export async function inspectVisibleTarget(options: { port: number; targetId?: string; correlationId?: string; expected?: VisibleSessionEvidence; background?: boolean; capability?: BrowserCapability; passiveObservation?: boolean; signal?: AbortSignal }, requestAgent = requestDesktopSessionAgent): Promise<VisibleSessionResult> {
+export async function inspectVisibleTarget(options: { port: number; targetId?: string; correlationId?: string; expected?: VisibleSessionEvidence; background?: boolean; capability?: BrowserCapability; passiveObservation?: boolean; signal?: AbortSignal }, requestAgent = requestDesktopSessionAgent, siteResolver = desktopSite): Promise<VisibleSessionResult> {
   const capability = options.capability ?? (platform() === "win32" ? "cdp" : "native-gui");
   const cdpOnly = capability === "cdp";
-  if(options.passiveObservation && (platform()!=="linux"||process.env.CONSOLE_MCP_DESKTOP_LOCAL!=="1"||process.getuid?.()!==1000||options.port!==9224||options.background||cdpOnly))throw new Error("PASSIVE_OBSERVATION_NOT_ADMITTED");
+  const site=platform()==="linux"?siteResolver():null;
+  if(options.passiveObservation && (platform()!=="linux"||process.env.CONSOLE_MCP_DESKTOP_LOCAL!=="1"||(!site||process.getuid?.()!==site.ownerUid)||options.port!==9224||options.background||cdpOnly))throw new Error("PASSIVE_OBSERVATION_NOT_ADMITTED");
   const classify = cdpOnly ? classifyCdpSession : classifyVisibleSession;
   const correlationId = options.correlationId ?? randomUUID();
   const e: VisibleSessionEvidence = { host: hostname(), os: platform(), runtimeOwner: "console-mcp", interactiveUser: null, userId: null, guiSessionId: null, browserPid: null, processStartedAt: null, profile: null, display: null, windowId: null, cdpWindowId: null, endpoint: `http://127.0.0.1:${options.port}`, browserInstance: null, targetId: options.targetId ?? null, verifiedAt: null };
   const f: VisibleFacts = { cdp: false, target: false, process: false, gui: false, window: false, headless: false, sameUser: false, sameDisplay: false, sameWindow: false, locked: false, sessionStateKnown: false, ambiguous: false };
   try {
     options.signal?.throwIfAborted();
+    if (!cdpOnly && platform()==="linux" && !site && options.port===9224) return invalidate(result(e, f, correlationId, capability), "DESKTOP_AGENT_NOT_CONFIGURED");
     if (!cdpOnly && platform() === "linux" && options.port === 9224 && process.env.CONSOLE_MCP_DESKTOP_LOCAL !== "1") {
       if (!options.targetId || !/^[A-Fa-f0-9]{32}$/.test(options.targetId)) return result(e, f, correlationId, capability);
       const reply = await requestAgent(options.background ? "verify-background" : "verify", 16000, options.targetId, correlationId, options.signal);
       const verified = reply as unknown as VisibleSessionResult;
       const exactEndpoint = verified.evidence?.endpoint === e.endpoint && verified.evidence.targetId === options.targetId;
       const nativeReply = exactEndpoint && Array.isArray(verified.states) && typeof verified.reason === "string";
-      if (nativeReply && verified.evidence.userId === 1000 &&
+      if (nativeReply && site!==null && verified.evidence.userId === site.ownerUid && verified.evidence.profile===site.desktop.profileRoot &&
           (!verified.ok || (verified.visibility_verified && verified.user_interaction_ready) ||
             (options.background && verified.status === "BACKGROUND_TARGET_BOUND"))) {
         verified.correlationId = correlationId;

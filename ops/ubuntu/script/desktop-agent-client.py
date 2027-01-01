@@ -5,6 +5,7 @@ import socket
 import struct
 import sys
 import time
+from site_config import desktop_owner_uid
 
 
 class Denied(Exception):
@@ -26,7 +27,7 @@ def exchange(body, budget):
         client.settimeout(remaining())
         client.connect('/run/console-mcp-desktop/agent.sock')
         _, uid, _ = struct.unpack('3i', client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-        if uid != 1000:
+        if uid != desktop_owner_uid():
             raise Denied('DESKTOP_AGENT_PEER_MISMATCH')
         client.settimeout(remaining())
         client.sendall(json.dumps(body, separators=(',', ':')).encode() + b'\n')
