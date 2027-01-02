@@ -1,3 +1,4 @@
+import { requestDesktopSessionAgent } from "./desktop-session-client.js";
 import { acquireVisibleProcessLease, runWithHeldVisibleProcessLease, runWithDelegatedAdmissionPin, type ProcessLease } from "./visible-browser-process-lock.js";
 import { consoleWebDomainToolNames } from "../tool/web-domain-bridge.js";
 import { resolveWebFailureReason } from "../Consumer/Web/WebFailureReason.js";
@@ -16,7 +17,83 @@ import { browserWorkflowReservations, type WorkflowFence, type WorkflowResource 
 import { createChatPromptScreenshotBudget, type ScreenshotBudget } from "../engine/chat-prompt-screenshot-target.js";
 import { observeWithinScreenshotBudget } from "../engine/chat-prompt-screenshot-budget.js";
 import { isIsolatedPageScreenshot, hasIsolatedScreenshotProof, isIsolatedDomRead, hasIsolatedCdpProof } from "./isolated-page-screenshot-policy.js";
-import { defaultWebBrowserOpenPorts, inspectVisibleTarget, readLocalCdpJson, selectVisibleTarget, sameVisibleRuntime, sameCdpRuntime, type VisibleSessionEvidence, type VisibleSessionResult } from "./visible-browser-session.js";
+import { defaultWebBrowserOpenPorts, inspectVisibleTarget, readLocalCdpJson, visibleCdpCommand, selectVisibleTarget, sameVisibleRuntime, sameCdpRuntime, type VisibleSessionEvidence, type VisibleSessionResult } from "./visible-browser-session.js";
+
+// With an already proven native Edge window, activate its exact tab at the
+// browser transport (not a renderer that may be suspended). No navigation,
+// page input or change to the admission contract. Revalidate the live browser
+// instance and target-to-CDP-window identity immediately before activation.
+export async function activateExactForegroundTab(e: VisibleSessionEvidence, targetId: string,
+    held: () => boolean, signal: AbortSignal, read: typeof readLocalCdpJson = readLocalCdpJson,
+    command: typeof visibleCdpCommand = visibleCdpCommand): Promise<void> {
+  if (!held() || signal.aborted || e.endpoint !== "http://127.0.0.1:9224" ||
+      e.targetId !== targetId || !/^[a-f0-9]{32}$/i.test(targetId) ||
+      !/^0x[0-9a-f]+$/i.test(e.windowId ?? "") || !Number.isSafeInteger(e.cdpWindowId) ||
+      !/^\/devtools\/browser\/[a-zA-Z0-9-]{1,128}$/.test(e.browserInstance ?? "")) throw Error("TAB_ACTIVATION_IDENTITY_UNVERIFIED");
+  const version = await read(9224,"/json/version") as {webSocketDebuggerUrl?:string};
+  const ws = new URL(version.webSocketDebuggerUrl ?? "");
+  if (ws.protocol!=="ws:" || ws.hostname!=="127.0.0.1" || ws.port!=="9224" ||
+      ws.pathname!==e.browserInstance || ws.username || ws.password || ws.search || ws.hash ||
+      !held() || signal.aborted) throw Error("TAB_ACTIVATION_INSTANCE_CHANGED");
+  const w = await command(ws.href,"Browser.getWindowForTarget",{targetId},false,signal);
+  if (w?.windowId!==e.cdpWindowId || !held() || signal.aborted) throw Error("TAB_ACTIVATION_WINDOW_CHANGED");
+  await command(ws.href,"Target.activateTarget",{targetId},false,signal);
+  if (!held() || signal.aborted) throw Error("TAB_ACTIVATION_LEASE_LOST");
+}
+
+// One bounded focus recovery, before any page operation, under the existing
+// browser-instance lease. The native node profile or an explicit legacy-site opt-in admits it.
+export async function recoverNativeForeground(candidate: VisibleSessionResult, targetId: string,
+    expected: VisibleSessionEvidence | undefined, held: () => boolean,
+    focus: typeof requestDesktopSessionAgent = requestDesktopSessionAgent,
+    inspect: typeof inspectVisibleTarget = inspectVisibleTarget,
+    activate: typeof activateExactForegroundTab = activateExactForegroundTab): Promise<VisibleSessionResult> {
+  const e = candidate.evidence;
+  if (candidate.ok || !held() || process.platform !== "linux" ||
+      (process.env.CONSOLE_MCP_BROWSER_CONSUMER_MODE !== "native-desktop" && process.env.CONSOLE_MCP_EXACT_FOREGROUND_RECOVERY !== "true") ||
+      !/^[a-f0-9]{32}$/i.test(targetId) || e.targetId !== targetId ||
+      e.endpoint !== "http://127.0.0.1:9224" || e.os !== "linux" ||
+      !e.browserInstance || e.cdpWindowId == null || !e.browserPid || !e.guiSessionId || !e.processStartedAt || !e.profile ||
+      !candidate.states.includes("GUI_SESSION_IDENTIFIED") ||
+      !candidate.states.includes("CDP_TARGET_BOUND") ||
+      !["WEB_WINDOW_FOREGROUND_MISMATCH", "WEB_PAGE_NOT_FOREGROUND"].includes(resolveWebFailureReason(candidate).reasonCode) ||
+      (expected && (!sameVisibleRuntime(expected, e) || expected.cdpWindowId !== e.cdpWindowId || expected.targetId !== targetId)))
+    return candidate;
+  const signal = AbortSignal.timeout(18000);
+  const denied = (stage: string): VisibleSessionResult => ({...candidate,evidence:{...candidate.evidence,verificationStage:stage}});
+  try {
+    // A native window already verified by the local agent does not need a
+    // second OS focus request. The legacy site explicitly opts into this tab
+    // recovery; the native-desktop default is unchanged.
+    if (process.env.CONSOLE_MCP_EXACT_FOREGROUND_RECOVERY === "true" &&
+        resolveWebFailureReason(candidate).reasonCode === "WEB_PAGE_NOT_FOREGROUND" && e.windowId) {
+      const before = await inspect({port:9224,targetId,correlationId:candidate.correlationId,capability:"native-gui",signal});
+      if (!held() || signal.aborted || !sameVisibleRuntime(e,before.evidence) ||
+          before.evidence.targetId!==targetId || before.evidence.windowId!==e.windowId ||
+          before.evidence.cdpWindowId!==e.cdpWindowId ||
+          (!before.ok && resolveWebFailureReason(before).reasonCode!=="WEB_PAGE_NOT_FOREGROUND"))
+        return denied("EXACT_TAB_PRECONDITION_UNVERIFIED");
+      if (!before.ok) await activate(before.evidence,targetId,held,signal);
+      const after=await inspect({port:9224,targetId,expected:before.evidence,correlationId:candidate.correlationId,capability:"native-gui",signal});
+      if (!held() || signal.aborted || !after.ok || !after.visibility_verified || !after.user_interaction_ready ||
+          !sameVisibleRuntime(before.evidence,after.evidence) || after.evidence.targetId!==targetId ||
+          after.evidence.windowId!==e.windowId || after.evidence.cdpWindowId!==e.cdpWindowId)
+        return denied("EXACT_TAB_ACTIVATION_UNVERIFIED");
+      return after;
+    }
+    const reply = await focus("focus", 15000, targetId, candidate.correlationId, signal) as unknown as VisibleSessionResult;
+    if (!held() || signal.aborted || !reply.ok || !reply.visibility_verified || !reply.user_interaction_ready ||
+        !reply.evidence?.windowId || !sameVisibleRuntime(e, reply.evidence) ||
+        reply.evidence.targetId !== targetId || reply.evidence.cdpWindowId !== e.cdpWindowId ||
+        (expected && expected.windowId !== reply.evidence.windowId)) return candidate;
+    const fresh = await inspect({port:9224,targetId,expected:reply.evidence,correlationId:candidate.correlationId,
+      capability:"native-gui",signal});
+    if (!held() || signal.aborted || !fresh.ok || !fresh.visibility_verified || !fresh.user_interaction_ready ||
+        !sameVisibleRuntime(reply.evidence,fresh.evidence) || fresh.evidence.targetId !== targetId ||
+        fresh.evidence.windowId !== reply.evidence.windowId || fresh.evidence.cdpWindowId !== reply.evidence.cdpWindowId) return candidate;
+    return fresh;
+  } catch { return denied("FOREGROUND_RECOVERY_FAILED"); }
+}
 
 const backgroundWebTools = new Set(["read_.web.page.capture", "read_.web.page.capture.dom", "read_.web.page.capture.form", "read_.web.form.inspect", "read_.web.form.extract", "read_.web.page.wait", "read_.web.chatgpt.snapshot"]);
 const cdpWebTools = new Set([...backgroundWebTools,
@@ -119,8 +196,20 @@ export function enforceVisibleBrowserTools(server: McpServer, probes: {
     get(target, property, receiver) {
       if (property !== "registerTool") return Reflect.get(target, property, receiver);
       return (name: string, config: unknown, handler: (...args: any[]) => Promise<any>) => {
-        const guarded = async (...args: any[]) => {
+        const guarded = async (dispatch: Record<string,unknown>, ...args: any[]) => {
           const input = record(args[0]);
+          const trace=(fields:Record<string,unknown>)=>{
+            if(name==="write.web.browser.bind") Object.assign(dispatch,fields);
+          };
+          trace({revision:"exact-bind-dispatch-v2",phase:"entry",
+            platform_linux:process.platform==="linux",os_leases_required:osLeasesRequired(),
+            legacy_opt_in:process.env.CONSOLE_MCP_EXACT_FOREGROUND_RECOVERY==="true",
+            native_consumer:process.env.CONSOLE_MCP_BROWSER_CONSUMER_MODE==="native-desktop",
+            session:input.browserSession===undefined?"omitted":
+              ["visible","isolated","background","grants"].includes(String(input.browserSession))?input.browserSession:"invalid",
+            exact_target_argument:typeof input.targetId==="string"&&/^[a-f0-9]{32}$/i.test(input.targetId),
+            expected_target_argument:typeof input.expectedTargetId==="string",
+            workflow_control:input.workflowControl!==undefined});
           // A filled page can echo credentials into text, URLs or screenshots.
           // Quarantine survives process recreation and has no remote reset route.
           const secretDenial = () => {
@@ -154,9 +243,16 @@ export function enforceVisibleBrowserTools(server: McpServer, probes: {
             const fence=record(input.workflowFence ?? control) as WorkflowFence;
             let dispatched=false;
             const port=9224,endpoint="http://127.0.0.1:9224";
-            const verify=async(resource:WorkflowResource, expected?:VisibleSessionEvidence, readOnly=false) => {
-              const proof=await probes.inspect({port,targetId:resource.targetId,expected,background:readOnly,
+            const verify=async(resource:WorkflowResource, expected?:VisibleSessionEvidence, readOnly=false, held?:()=>boolean) => {
+              let proof=await probes.inspect({port,targetId:resource.targetId,expected,background:readOnly,
                 capability:readOnly?"cdp":"native-gui",signal:AbortSignal.timeout(20000)});
+              trace({phase:"workflow_preproof",candidate_reason:resolveWebFailureReason(proof).reasonCode,
+                same_instance:proof.evidence.browserInstance===resource.browserInstance,
+                held:held?.()===true,level:resource.level});
+              if(!readOnly && !expected && held && resource.level==="browser" && proof.evidence.browserInstance===resource.browserInstance){
+                proof=await recoverNativeForeground(proof,resource.targetId,undefined,held,undefined,probes.inspect);
+                trace({phase:"workflow_recovery_returned",recovery_stage:proof.evidence.verificationStage??null,recovery_ok:proof.ok});
+              }
               if(!proof.ok || proof.evidence.endpoint!==endpoint || proof.evidence.browserInstance!==resource.browserInstance ||
                   proof.evidence.targetId!==resource.targetId || (!readOnly && (!proof.visibility_verified || !proof.user_interaction_ready)) ||
                   (expected && (readOnly ? !sameCdpRuntime(expected,proof.evidence) :
@@ -183,8 +279,8 @@ export function enforceVisibleBrowserTools(server: McpServer, probes: {
                     socket.username||socket.password||socket.search||socket.hash||!/^\/devtools\/browser\/[a-zA-Z0-9-]{1,128}$/.test(socket.pathname))
                   return workflowDenied("WEB_WORKFLOW_RESOURCE_INVALID");
                 const resource:WorkflowResource={endpoint,browserInstance:socket.pathname,targetId:input.targetId,level:control.level as "browser"|"target"};
-                const receipt=await browserWorkflowReservations.reserve(String(control.workflowId),resource,Number(control.ttlMs),async()=>{
-                  await verify(resource,undefined,resource.level==="target");
+                const receipt=await browserWorkflowReservations.reserve(String(control.workflowId),resource,Number(control.ttlMs),async held=>{
+                  await verify(resource,undefined,resource.level==="target",held);
                 });
                 return workflowReply({ok:true,status:"WEB_WORKFLOW_RESERVED",...receipt,resource,automatic_retry_allowed:false});
               }
@@ -203,9 +299,9 @@ export function enforceVisibleBrowserTools(server: McpServer, probes: {
                 return workflowDenied("WEB_WORKFLOW_RESOURCE_MISMATCH");
               if(writeStep&&resource.level!=="browser")return workflowDenied("WEB_WORKFLOW_MUTATION_REQUIRES_BROWSER_SCOPE");
               const {workflowFence:_workflowFence,...constrained}=input;
-              return await browserWorkflowReservations.run(fence,resource,writeStep,async()=>{
+              return await browserWorkflowReservations.run(fence,resource,writeStep,async held=>{
                 let before:VisibleSessionResult;
-                try{before=await verify(resource,undefined,readOnly);}
+                try{before=await verify(resource,undefined,readOnly,held);}
                 catch{return {value:workflowDenied("WEB_WORKFLOW_TARGET_UNVERIFIED"),disposition:"not_attempted"};}
                 dispatched=true;
                 const response=await handler(constrained,...args.slice(1));
@@ -407,8 +503,10 @@ export function enforceVisibleBrowserTools(server: McpServer, probes: {
                 }
               }
               if (signal.aborted) return denyPin("VISIBLE_DISCOVERY_TIMEOUT");
-              const candidate = await probes.inspect({ port, targetId: pin.targetId ?? undefined,
+              let candidate = await probes.inspect({ port, targetId: pin.targetId ?? undefined,
                 expected: pin, correlationId, background, capability, signal });
+              if (!candidate.ok && !background && !cdpOnly && name.startsWith("write.") && pin.targetId && pinnedProcessLease?.ok)
+                candidate = await recoverNativeForeground(candidate,pin.targetId,pin,()=>Boolean(pinnedProcessLease?.ok&&pinnedProcessLease.isHeld()),undefined,probes.inspect);
               if (signal.aborted) return denyPin("VISIBLE_DISCOVERY_TIMEOUT");
               if (pinnedProcessLease?.ok && !pinnedProcessLease.isHeld()) return denyPin("CROSS_PROCESS_LEASE_UNAVAILABLE");
               // Keep the exact window identity as well as the process/instance pin. A tab moved
@@ -444,6 +542,8 @@ export function enforceVisibleBrowserTools(server: McpServer, probes: {
             visibility_verified:false,user_interaction_ready:false,page_authentication_observation:"NOT_CHECKED"
           });
           const atomicDiscovery = osLeasesRequired() && process.platform === "linux";
+          trace({phase:"discovery",atomic_discovery:atomicDiscovery,exact_bind:exactBind,pinned:!!pin,
+            candidate_ports:candidates.map(p=>p===9224?"visible":p===9223?"isolated":"other")});
           const readInstance = async (port: number) => {
             const version = record(await (probes.readVersion ?? (p => readLocalCdpJson(p,"/json/version")))(port));
             const socket = new URL(String(version.webSocketDebuggerUrl));
@@ -482,19 +582,70 @@ export function enforceVisibleBrowserTools(server: McpServer, probes: {
             try { if (await readInstance(port) !== instance) return blocked(earlyDenial(port,"VISIBLE_TARGET_IDENTITY_CHANGED",instance)); }
             catch { return blocked(earlyDenial(port,"SESSION_UNAVAILABLE",instance)); }
             const candidate = await probes.select([port],targetId,correlationId,background,capability);
+            // Exact legacy bind may recover foreground after all admissible CDP
+            // instances are inspected. Keep only the verified visible candidate's
+            // lease; never activate an ambiguous target or on a read.
+            const pendingForeground = name === "write.web.browser.bind" &&
+              typeof input.targetId === "string" && targetId === input.targetId &&
+              (input.browserSession === "visible" || input.browserSession === undefined) &&
+              !background && !cdpOnly && port === visibleCdpPort &&
+              candidate.evidence.endpoint === endpoint && candidate.evidence.browserInstance === instance &&
+              candidate.evidence.targetId === targetId && !candidate.ok &&
+              ["WEB_WINDOW_FOREGROUND_MISMATCH","WEB_PAGE_NOT_FOREGROUND"].includes(resolveWebFailureReason(candidate).reasonCode);
+            trace({phase:"candidate_probed",candidate_port:port===9224?"visible":port===9223?"isolated":"other",
+              candidate_ok:candidate.ok,candidate_reason:resolveWebFailureReason(candidate).reasonCode,
+              candidate_instance_match:candidate.evidence.browserInstance===instance,
+              candidate_endpoint_match:candidate.evidence.endpoint===endpoint,
+              candidate_target_match:candidate.evidence.targetId===targetId,
+              held:held.isHeld(),pending_foreground:pendingForeground,background,cdp_only:cdpOnly});
             if (!held.isHeld()) return blocked(earlyDenial(port,"CROSS_PROCESS_LEASE_UNAVAILABLE",instance));
             if (candidate.ok && (candidate.evidence.endpoint !== endpoint || candidate.evidence.browserInstance !== instance ||
                 (targetId && candidate.evidence.targetId !== targetId)))
               return blocked(earlyDenial(port,"VISIBLE_TARGET_IDENTITY_CHANGED",instance));
             inspected.push(candidate);
-            if (!candidate.ok) await releaseEarly(leaseKey);
+            if (!candidate.ok && !pendingForeground) await releaseEarly(leaseKey);
             if (!exactBind && !discoverCapture) break;
+          }
+          // A compatibility connector may omit browserSession while retaining an
+          // exact targetId. Only the explicitly enabled legacy profile may recover
+          // that case, and only if all other instances positively prove target absence.
+          trace({phase:"post_discovery",inspected_count:inspected.length,
+            exact_eligible:inspected.filter(c=>c.evidence.targetId===targetId && c.evidence.endpoint==="http://127.0.0.1:"+visibleCdpPort && !c.ok &&
+              ["WEB_WINDOW_FOREGROUND_MISMATCH","WEB_PAGE_NOT_FOREGROUND"].includes(resolveWebFailureReason(c).reasonCode)).length});
+          if (!pin && atomicDiscovery && name === "write.web.browser.bind" &&
+              typeof input.targetId === "string" && targetId === input.targetId &&
+              (input.browserSession === "visible" ||
+                (input.browserSession === undefined && process.env.CONSOLE_MCP_EXACT_FOREGROUND_RECOVERY === "true"))) {
+            const visible = inspected.filter(c=>c.evidence.endpoint === "http://127.0.0.1:"+visibleCdpPort &&
+              c.evidence.targetId === targetId && !c.ok &&
+              ["WEB_WINDOW_FOREGROUND_MISMATCH","WEB_PAGE_NOT_FOREGROUND"].includes(resolveWebFailureReason(c).reasonCode));
+            if (visible.length===1) {
+              const c=visible[0], k=c.evidence.endpoint+":"+c.evidence.browserInstance, held=early.get(k);
+              const otherAbsent=inspected.every(p=>p===c ||
+                (!p.ok && p.reason==="BROWSER_TARGET_STALE" && p.states.includes("CDP_CONNECTED") && !p.states.includes("BROWSER_TARGET_EXISTS")));
+              const selectionProved=inspected.length===candidates.length && otherAbsent &&
+                (input.browserSession==="visible" ? inspected.length===1 : candidates.length>1);
+              const denial=(stage:string):VisibleSessionResult=>({...c,evidence:{...c.evidence,verificationStage:stage}});
+              trace({phase:"recovery_selection",selection_proved:selectionProved,held:held?.ok===true&&held.isHeld()});
+              let recovered:VisibleSessionResult;
+              if (!selectionProved) return blocked(denial("EXACT_FOREGROUND_SELECTION_UNVERIFIED"));
+              else if (!held?.ok || !held.isHeld()) return blocked(denial("EXACT_FOREGROUND_LEASE_UNVERIFIED"));
+              else {
+                recovered=await recoverNativeForeground(c,targetId,undefined,()=>held.isHeld(),undefined,probes.inspect);
+                if (recovered===c) recovered=denial("EXACT_FOREGROUND_RECOVERY_NOT_ADMITTED");
+                trace({phase:"recovery_returned",recovery_ok:recovered.ok,recovery_stage:recovered.evidence.verificationStage??null});
+                if (!held.isHeld()) return blocked(earlyDenial(visibleCdpPort,"CROSS_PROCESS_LEASE_UNAVAILABLE",c.evidence.browserInstance));
+              }
+              inspected[inspected.indexOf(c)]=recovered;
+              if (!recovered.ok) return blocked(recovered);
+            }
           }
           const valid = inspected.filter(candidate => candidate.ok);
           if (!pin && (exactBind || discoverCapture) && valid.length !== 1) {
             if (valid.length > 1) return blocked({ ...valid[0], reason: "AMBIGUOUS_VISIBLE_SESSIONS",
               resolution_candidates: valid.map(({ reason, evidence }) => ({ reason, evidence })) });
             const matched = inspected.find(candidate => candidate.reason !== "BROWSER_TARGET_STALE" && candidate.reason !== "SESSION_UNAVAILABLE");
+            trace({phase:"discovery_denied"});
             return blocked(matched ?? inspected[0]);
           }
           const before = exactBind || discoverCapture ? valid[0] ?? inspected[0] : inspected[0];
@@ -681,12 +832,17 @@ export function enforceVisibleBrowserTools(server: McpServer, probes: {
         // postcondition checks. MCP structuredContent and text must report the
         // same final verdict, never the original upstream success or secret data.
         const publish = async (...args: any[]) => {
-          const response = await guarded(...args);
+          const dispatch:Record<string,unknown>={};
+          const response = await guarded(dispatch,...args);
           if (!/^(write|read_)\.web\./.test(name) && name !== "write.browser.tab.close") return response;
           if (!Array.isArray(response?.content) || response.content.length !== 1 || response.content[0].type !== "text") return response;
           let payload: unknown;
           try { payload = JSON.parse(response.content[0].text); } catch { return response; }
           if (!payload || typeof payload !== "object" || Array.isArray(payload)) return response;
+          if(name==="write.web.browser.bind" && record(payload).ok===false){
+            const annotated={...record(payload),foreground_dispatch:dispatch};
+            return {...response,content:[{type:"text",text:JSON.stringify(annotated)}],structuredContent:annotated,isError:true};
+          }
           return { ...response, structuredContent: payload, isError: response.isError === true || record(payload).ok === false };
         };
         return (target.registerTool as any).call(target, name, config, publish);
