@@ -104,7 +104,7 @@ try {
   await page.locator('form').evaluate(node => { node.action = 'https://example.invalid'; });
   check(!await fillElement(locator, value, origin));
   await page.locator('form').evaluate(node => { node.action = location.href; });
-  const approval = await import(pathToFileURL(process.env.CONSOLE_TEST_APPROVAL_RECEIPT_SOURCE ?? resolve(resolveMcpSiblingRepository('browsing'), 'playwright-worker/src/approval-receipt.js')));
+  const approval = await import(pathToFileURL(process.env.CONSOLE_TEST_APPROVAL_RECEIPT_SOURCE ?? resolve(resolveMcpSiblingRepository('browser'), 'playwright-worker/src/approval-receipt.js')));
   const routes = new Map();
   const visibleRequest = new AsyncLocalStorage();
   let writes = 0;
