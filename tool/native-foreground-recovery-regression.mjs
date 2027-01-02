@@ -9,7 +9,9 @@ const focus=async(op,timeout,target,correlation)=>{assert.equal(op,'focus');asse
 const inspect=async(options)=>{inspections++;assert.equal(options.targetId,A);assert.equal(options.expected.windowId,ready.evidence.windowId);return after};
 const call=(candidate=failed,target=A,expected=undefined)=>recoverNativeForeground(candidate,target,expected,()=>held,focus,inspect);
 const old=process.env.CONSOLE_MCP_BROWSER_CONSUMER_MODE;
+const oldLegacy=process.env.CONSOLE_MCP_EXACT_FOREGROUND_RECOVERY;
 try {
+ delete process.env.CONSOLE_MCP_EXACT_FOREGROUND_RECOVERY;
  process.env.CONSOLE_MCP_BROWSER_CONSUMER_MODE='native-desktop';
  assert.equal(await call(),ready); assert.equal(focusCalls,1); assert.equal(inspections,1);
  for(const candidate of [ready,{...failed,reason:'SESSION_LOCKED',status:'WEB_GUI_SESSION_LOCKED'},{...failed,reason:'TARGET_BELONGS_TO_ANOTHER_SESSION',status:'WEB_BROWSER_PROFILE_MISMATCH'},{...failed,states:[]},{...failed,evidence:{...evidence,endpoint:'http://127.0.0.1:9223'}},{...failed,evidence:{...evidence,browserPid:null}}]){const n=focusCalls; assert.equal(await call(candidate),candidate);assert.equal(focusCalls,n);}
@@ -22,6 +24,9 @@ try {
  after=ready;assert.equal(await call(failed,A,ready.evidence),ready);
  assert.equal(await call(failed,A,{...ready.evidence,windowId:'0x200001'}),failed);
  process.env.CONSOLE_MCP_BROWSER_CONSUMER_MODE='node-router'; const n=focusCalls;assert.equal(await call(),failed);assert.equal(focusCalls,n);
+ process.env.CONSOLE_MCP_EXACT_FOREGROUND_RECOVERY='true';
+ assert.equal(await call(),ready);
+ assert.equal(await call({...failed,evidence:{...evidence,cdpWindowId:null}}).then(x=>x.ok),false);
  console.log('NATIVE_FOREGROUND_RECOVERY_REGRESSION_PASS');
-} finally { if(old===undefined)delete process.env.CONSOLE_MCP_BROWSER_CONSUMER_MODE;else process.env.CONSOLE_MCP_BROWSER_CONSUMER_MODE=old; }
+} finally { if(old===undefined)delete process.env.CONSOLE_MCP_BROWSER_CONSUMER_MODE;else process.env.CONSOLE_MCP_BROWSER_CONSUMER_MODE=old; if(oldLegacy===undefined)delete process.env.CONSOLE_MCP_EXACT_FOREGROUND_RECOVERY;else process.env.CONSOLE_MCP_EXACT_FOREGROUND_RECOVERY=oldLegacy; }
 
