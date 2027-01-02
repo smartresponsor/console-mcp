@@ -35,6 +35,12 @@ assert.equal(r.status,'NODE_NATIVE_ARTIFACT_IMPORT_NOT_CONFIGURED');assert.equal
 assert.equal((await invokeNativeConsole(site,consoleWebArtifactImportToolName,{...pdf,approved:false},connector)).status,'NODE_NATIVE_TOOL_DENIED');
 assert.equal((await invokeNativeConsole(site,consoleWebArtifactImportToolName,{...pdf,nodeId:'other'},connector)).status,'NODE_NATIVE_TOOL_DENIED');
 
+const begin={approved:true,approvalText:'IMPORT',operation:'begin',filename:'big.pdf',transferId:'00000000-0000-4000-8000-000000000001',size:6*1024*1024,expectedSha256:'a'.repeat(64)};
+assert.equal((await invokeNativeConsole(site,consoleWebArtifactImportToolName,begin,connector)).status,'NODE_NATIVE_ARTIFACT_TRANSFER_NOT_CONFIGURED');
+const transferConnector=async()=>({...await connector(),listTools:async()=>({tools:all.map(name=>({name,annotations:{readOnlyHint:name.startsWith('read_.')},...(name===consoleWebArtifactImportToolName?{inputSchema:{properties:{operation:{type:'string'}}}}:{})}))})});
+r=await invokeNativeConsole(site,consoleWebArtifactImportToolName,begin,transferConnector);
+assert.equal(r.status,'WEB_APPROVAL_REQUIRED');assert.deepEqual(received.arguments,begin);
+assert.equal((await invokeNativeConsole(site,consoleWebArtifactImportToolName,{...begin,offset:0},transferConnector)).status,'NODE_NATIVE_TOOL_DENIED');
 r=await invokeNativeConsole(site,'write.web.form.fill',{browserSession:'visible'},async()=>({...await connector(),callTool:async()=>{throw Error('timeout')}}));
 assert.equal(r.outcome_unknown,true);assert.equal(r.automatic_retry_allowed,false);
 r=await invokeNativeConsole(site,'write.web.form.fill',{browserSession:'visible'},async()=>({...await connector(),listTools:async()=>({tools:[]})}));

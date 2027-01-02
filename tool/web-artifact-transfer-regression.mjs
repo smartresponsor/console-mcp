@@ -1,0 +1,64 @@
+import assert from 'node:assert/strict';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdtemp,rm,readFile,stat,readdir,symlink,writeFile,link } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { transferPdfArtifact,parseArtifactRequest,verifyArtifactTransferResult,configuredArtifactMaxBytes,CHUNK_BYTES } from '../dist/service/web-artifact-transfer.js';
+const hash=b=>createHash('sha256').update(b).digest('hex');
+const base={approved:true,approvalText:'IMPORT'};
+const root=await mkdtemp(join(tmpdir(),'mcpp-transfer-'));
+const owner='browser-consumer:test';
+const bytes=Buffer.alloc(6*1024*1024+123,65);bytes.write('%PDF-1.4\n');bytes.write('\n%%EOF\n',bytes.length-7);
+const expectedSha256=hash(bytes),transferId=randomUUID(),common={...base,expectedSha256,transferId};
+const call=(operation,extra={},who=owner,env={})=>transferPdfArtifact({...common,operation,...extra},root,who,env);
+const expectError=(p,status)=>assert.rejects(p,e=>e.message===status);
+const append=(offset,b=bytes.subarray(offset,offset+CHUNK_BYTES),extra={})=>call('append',{offset,encoded:b.toString('base64'),chunkSha256:hash(b),...extra});
+try{
+ assert.equal(configuredArtifactMaxBytes({}),25*1024*1024);assert.equal(configuredArtifactMaxBytes({BROWSER_MCP_MAX_UPLOAD_BYTES:'7340032'}),7340032);
+ assert.throws(()=>configuredArtifactMaxBytes({BROWSER_MCP_MAX_UPLOAD_BYTES:'999999999'}),/TRANSFER_LIMIT_INVALID/);
+ let r=await call('begin',{filename:'large-fixture.pdf',size:bytes.length});assert.equal(r.nextOffset,0);assert.equal(r.chunkBytes,CHUNK_BYTES);
+ assert.equal((await call('begin',{filename:'large-fixture.pdf',size:bytes.length})).nextOffset,0);
+ await expectError(call('status',{},'different-owner'),'WEB_ARTIFACT_TRANSFER_BINDING');
+ await expectError(call('commit'),'WEB_ARTIFACT_TRANSFER_INCOMPLETE');
+ await expectError(append(CHUNK_BYTES),'WEB_ARTIFACT_TRANSFER_OFFSET_MISMATCH');
+ await expectError(append(0,bytes.subarray(0,CHUNK_BYTES),{chunkSha256:'0'.repeat(64)}),'WEB_ARTIFACT_CHUNK_HASH_MISMATCH');
+ await expectError(call('begin',{filename:'other.pdf',size:bytes.length}),'WEB_ARTIFACT_TRANSFER_BINDING');
+ r=await append(0);assert.equal(r.nextOffset,CHUNK_BYTES);assert.equal(r.mutation_attempted,true);
+ r=await append(0);assert.equal(r.nextOffset,CHUNK_BYTES);assert.equal(r.mutation_attempted,false);
+ const changed=Buffer.from(bytes.subarray(0,CHUNK_BYTES));changed[99]^=1;
+ await expectError(append(0,changed),'WEB_ARTIFACT_CHUNK_REPLAY_CONFLICT');
+ const session=join(root,'.mcpp-transfer-'+transferId);
+ const chunkOrphan=join(session,'.tmp-'+randomUUID()+'.partial');
+ await link(join(session,'part-000000.part'),chunkOrphan);
+ assert.equal((await call('status')).nextOffset,CHUNK_BYTES);
+ assert.equal((await stat(join(session,'part-000000.part'))).nlink,1);
+
+ assert.equal((await readdir(root)).filter(x=>x.endsWith('.pdf')).length,0);
+ for(let offset=CHUNK_BYTES;offset<bytes.length;offset+=CHUNK_BYTES){r=await append(offset);assert.equal(r.nextOffset,Math.min(offset+CHUNK_BYTES,bytes.length));}
+ r=await call('commit');assert.equal(r.status,'WEB_ARTIFACT_IMPORTED');assert.equal(r.sha256,expectedSha256);assert.equal(r.size,bytes.length);
+ assert.equal(verifyArtifactTransferResult(parseArtifactRequest({...common,operation:'commit'}),r),true);
+ const final=join(root,r.artifactRef);assert.equal(hash(await readFile(final)),expectedSha256);assert.equal((await stat(final)).mode&0o777,0o640);
+ const finalOrphan=join(session,'.tmp-'+randomUUID()+'.partial');
+ await link(final,finalOrphan);
+ assert.equal((await call('commit')).artifactRef,r.artifactRef);
+ assert.equal((await stat(final)).nlink,1);assert.equal((await call('status')).state,'committed');
+ await expectError(call('abort'),'WEB_ARTIFACT_TRANSFER_ALREADY_COMMITTED');
+ const bad={...base,expectedSha256:'f'.repeat(64),transferId:randomUUID()};
+ const small=Buffer.from('%PDF-1.4\nabc\n%%EOF\n');
+ const doBad=(operation,extra={})=>transferPdfArtifact({...bad,operation,...extra},root,owner,{});
+ await doBad('begin',{filename:'bad.pdf',size:small.length});await doBad('append',{offset:0,encoded:small.toString('base64'),chunkSha256:hash(small)});
+ await expectError(doBad('commit'),'WEB_ARTIFACT_HASH_MISMATCH');assert.equal((await readdir(root)).filter(x=>x.endsWith('.pdf')).length,1);
+ assert.equal((await doBad('abort')).state,'aborted');assert.equal((await doBad('status')).state,'aborted');
+ const cfg={...base,expectedSha256,transferId:randomUUID(),operation:'begin',filename:'large.pdf',size:bytes.length};
+ await expectError(transferPdfArtifact(cfg,root,owner,{BROWSER_MCP_MAX_UPLOAD_BYTES:'5242880'}),'WEB_ARTIFACT_SIZE_INVALID');
+ // Expired private staging is pruned on a subsequent begin, never final files.
+ const badSession=join(root,'.mcpp-transfer-'+bad.transferId),manifest=join(badSession,'manifest.json');
+ const expired=JSON.parse(await readFile(manifest,'utf8'));expired.createdAt=Date.now()-25*60*60*1000;await writeFile(manifest,JSON.stringify(expired));
+ const q={...cfg,transferId:randomUUID(),size:1024};await transferPdfArtifact(q,root,owner,{});
+ assert.ok(!(await readdir(root)).includes('.mcpp-transfer-'+bad.transferId));assert.equal(hash(await readFile(final)),expectedSha256);
+ const unsafe={...cfg,transferId:randomUUID()};await symlink(root,join(root,'.mcpp-transfer-'+unsafe.transferId));
+ await expectError(transferPdfArtifact(unsafe,root,owner,{}),'WEB_ARTIFACT_TRANSFER_CUSTODY');
+ assert.throws(()=>parseArtifactRequest({...common,operation:'status',filename:'extra.pdf'}),/TRANSFER_ARGUMENTS_INVALID/);
+ assert.equal(verifyArtifactTransferResult(parseArtifactRequest({...common,operation:'commit'}),{...r,sha256:'0'.repeat(64)}),false);
+ console.log('CHUNK_ARTIFACT_6MIB_STREAMING_SHA256_RESUME_NEGATIVE_PASS');
+}finally{await rm(root,{recursive:true,force:true});}
