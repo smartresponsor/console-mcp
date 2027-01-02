@@ -38,25 +38,8 @@ type LoadedWebDefinitions = {
 
 const requireFromHere = createRequire(import.meta.url);
 
-export const consoleWebDomainToolNames = [
-  "read_.web.browser.targets",
-  "write.web.browser.bind",
-  "write.web.target.open",
-  "write.web.job.open",
-  "read_.web.chatgpt.snapshot",
-  "read_.web.page.capture",
-  "read_.web.page.capture.dom",
-  "read_.web.page.capture.form",
-  "read_.web.page.wait",
-  "read_.web.form.inspect",
-  "write.web.page.click",
-  "read_.web.form.extract",
-  "write.web.form.proposal.preview",
-  "write.web.form.fill",
-  "write.web.form.upload",
-  "write.web.form.review.snapshot",
-  "write.web.form.submit",
-] as const;
+export { consoleWebDomainToolNames } from "../service/browser-web-contract.js";
+import { consoleWebDomainToolNames } from "../service/browser-web-contract.js";
 
 const correlationCapabilities = new Set([
   "web.click",
@@ -109,7 +92,7 @@ export function registerWebDomainBridgeTools(server: McpServer, authConfig: Cons
       inputSchema: typeof (definition.inputSchema as z.ZodObject<z.ZodRawShape>).extend === "function"
         ? (definition.inputSchema as z.ZodObject<z.ZodRawShape>).extend({
           browserSession: browserSessionSchema,
-          ...(["read_.web.browser.targets","read_.web.page.capture.dom","read_.web.page.capture.form"].includes(consoleName) ? {nodeId:webZod.string().regex(/^[a-zA-Z0-9._-]{1,80}$/).optional()} : {}),
+          nodeId:webZod.string().regex(/^[a-zA-Z0-9._-]{1,80}$/).optional(),
           ...(consoleName === "write.web.browser.bind" ? { workflowControl: webZod.discriminatedUnion("action", [
             webZod.object({action:webZod.literal("reserve"),workflowId:webZod.string().uuid(),level:webZod.enum(["browser","target"]),ttlMs:webZod.number().int().min(1).max(30000)}).strict(),
             webZod.object({action:webZod.literal("renew"),workflowId:webZod.string().uuid(),generation:webZod.string().uuid(),ttlMs:webZod.number().int().min(1).max(30000)}).strict(),
