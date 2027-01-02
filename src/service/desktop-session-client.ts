@@ -18,7 +18,7 @@ export const desktopAgentTransportFailures = new Set([
   "DESKTOP_AGENT_IDENTITY_MISMATCH",
 ]);
 
-type DesktopAgentOperation = "status" | "verify" | "verify-background";
+type DesktopAgentOperation = "status" | "verify" | "verify-background" | "focus";
 
 export async function requestDesktopSessionAgent(operation: DesktopAgentOperation, timeoutMs: number, targetId?: string, requestId: string = randomUUID(), signal?: AbortSignal): Promise<Record<string, unknown>> {
   const failure = (status: string) => ({ ok: false, status, requestId });
