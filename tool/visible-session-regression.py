@@ -84,6 +84,13 @@ class Discovery(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,"state mismatch"):
             self.run_fixture(n,l)
 
+    def test_local_default_screen_alias_only(self):
+        self.assertEqual(m.normalize_x11_display(":0"),":0")
+        self.assertEqual(m.normalize_x11_display(":0.0"),":0")
+        self.assertEqual(m.normalize_x11_display(":12.0"),":12")
+        for value in (":0.1","localhost:0","unix:0","001:0",":00",None,""):
+            self.assertIsNone(m.normalize_x11_display(value))
+
     def test_supported_display_manager_authority(self):
         self.assertEqual(m.expected_xauthority("gdm-password"),"/run/user/1000/gdm/Xauthority")
         owner=Mock(pw_name="alex",pw_dir="/home/alex")
