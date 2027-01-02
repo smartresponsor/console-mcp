@@ -22,17 +22,17 @@ import { isIsolatedPageScreenshot, hasIsolatedScreenshotProof, isIsolatedDomRead
 import { defaultWebBrowserOpenPorts, inspectVisibleTarget, readLocalCdpJson, selectVisibleTarget, sameVisibleRuntime, sameCdpRuntime, type VisibleSessionEvidence, type VisibleSessionResult } from "./visible-browser-session.js";
 
 // One bounded focus recovery, before any page operation, under the existing
-// browser-instance lease. Only the dedicated native node profile admits it.
+// browser-instance lease. The native node profile or an explicit legacy-site opt-in admits it.
 export async function recoverNativeForeground(candidate: VisibleSessionResult, targetId: string,
     expected: VisibleSessionEvidence | undefined, held: () => boolean,
     focus: typeof requestDesktopSessionAgent = requestDesktopSessionAgent,
     inspect: typeof inspectVisibleTarget = inspectVisibleTarget): Promise<VisibleSessionResult> {
   const e = candidate.evidence;
   if (candidate.ok || !held() || process.platform !== "linux" ||
-      process.env.CONSOLE_MCP_BROWSER_CONSUMER_MODE !== "native-desktop" ||
+      (process.env.CONSOLE_MCP_BROWSER_CONSUMER_MODE !== "native-desktop" && process.env.CONSOLE_MCP_EXACT_FOREGROUND_RECOVERY !== "true") ||
       !/^[a-f0-9]{32}$/i.test(targetId) || e.targetId !== targetId ||
       e.endpoint !== "http://127.0.0.1:9224" || e.os !== "linux" ||
-      !e.browserInstance || !e.browserPid || !e.guiSessionId || !e.processStartedAt || !e.profile ||
+      !e.browserInstance || e.cdpWindowId == null || !e.browserPid || !e.guiSessionId || !e.processStartedAt || !e.profile ||
       !candidate.states.includes("GUI_SESSION_IDENTIFIED") ||
       !candidate.states.includes("CDP_TARGET_BOUND") ||
       !["WEB_WINDOW_FOREGROUND_MISMATCH", "WEB_PAGE_NOT_FOREGROUND"].includes(resolveWebFailureReason(candidate).reasonCode) ||
