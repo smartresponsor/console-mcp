@@ -5,19 +5,17 @@ import { z } from "zod";
 import type { ConsoleAuthConfig } from "../Security/Auth/ConsoleAuth.js";
 import { buildConsoleMutationToolRegistration, textResult } from "./common.js";
 import { importPdfArtifact } from "../service/web-artifact-import.js";
+import { artifactImportShape, parseArtifactRequest, transferPdfArtifact } from "../service/web-artifact-transfer.js";
+import { getMcpRequestContext } from "../Infrastructure/Diagnostics/RequestContext.js";
 
 import { consoleWebArtifactImportToolName } from "../service/browser-web-contract.js";
 export const webArtifactImportToolName = consoleWebArtifactImportToolName;
 
 export function registerWebArtifactImportTool(server: McpServer, authConfig: ConsoleAuthConfig): void {
   server.registerTool(webArtifactImportToolName, {
-    description: "Import an explicitly approved, SHA256-verified PDF into the dedicated browser upload root, returning a relative artifactRef. Never submits a form.",
+    description: "Import an explicitly approved SHA256 PDF. Small files use filename/encoded/hash as before. Larger files use operation begin/append/status/commit/abort with a stable UUID transferId, whole hash, size and ordered SHA256 chunks. Never uploads or submits a form.",
     inputSchema: z.object({
-      approved: z.literal(true),
-      approvalText: z.literal("IMPORT"),
-      filename: z.string().min(1).max(132),
-      encoded: z.string().min(1).max(8 * 1024 * 1024),
-      expectedSha256: z.string().regex(/^[a-fA-F0-9]{64}$/),
+      ...artifactImportShape,
       ...(process.env.CONSOLE_MCP_BROWSER_CONSUMER_MODE==="node-router"?{nodeId:z.string().regex(/^[a-zA-Z0-9._-]{1,80}$/).optional()}:{}),
     }).strict(),
     ...buildConsoleMutationToolRegistration(authConfig),
@@ -31,11 +29,17 @@ export function registerWebArtifactImportTool(server: McpServer, authConfig: Con
     }
     try {
       if (realpathSync(root)!==root) throw new Error("WEB_ARTIFACT_UPLOAD_ROOT_UNSAFE");
-      const imported = await importPdfArtifact({ ...input, uploadRoot: root });
+      const request=parseArtifactRequest(input);
+      if(request.operation && request.operation!=="single"){
+        const context=getMcpRequestContext();
+        if(!context?.workflowAuthenticated||!context.browserBindingScope)return textResult({ok:false,status:"WEB_ARTIFACT_TRANSFER_AUTH_REQUIRED",automatic_retry_allowed:false});
+        return textResult(await transferPdfArtifact(request,root,context.browserBindingScope));
+      }
+      const imported = await importPdfArtifact({ encoded:request.encoded!,filename:request.filename!,expectedSha256:request.expectedSha256, uploadRoot: root });
       return textResult({ ok: true, status: "WEB_ARTIFACT_IMPORTED", ...imported, mutation_attempted:true, automatic_retry_allowed:false });
     } catch (error) {
       const message = error instanceof Error ? error.message : "WEB_ARTIFACT_IMPORT_FAILED";
-      return textResult({ ok: false, status: message.startsWith("WEB_ARTIFACT_") ? message : "WEB_ARTIFACT_IMPORT_FAILED" });
+      return textResult({ ok: false, status: message.startsWith("WEB_ARTIFACT_") ? message : "WEB_ARTIFACT_IMPORT_FAILED", automatic_retry_allowed:false });
     }
   });
 }

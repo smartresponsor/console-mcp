@@ -108,3 +108,36 @@ import method; other operations retain the previous request-size bound.
 Never print the encoded PDF or copy it to other nodes. Provision the upload
 directory once with the dedicated shared upload group; the browser worker
 consumes only files admitted in that directory.
+
+
+### Resumable artifact import (PDF)
+
+The existing `write.web.artifact.import` / Browser `web.artifact.import`
+tool accepts the original single-request arguments unchanged (PDF ≤ 5 MiB).
+For larger documents use the same tool with an explicit operation and a fresh
+client-generated UUIDv4 `transferId`. Browser calls additionally require
+`nodeId`. Every request carries `approved: true`, `approvalText: IMPORT`
+and the **whole-file** `expectedSha256`. Do not include a local path or URL.
+
+- `begin`: add filename, total size and transferId. Returns chunkBytes
+  (currently 256 KiB), nextOffset and the accepted whole hash.
+- `append`: add transferId, offset, Base64-encoded exact chunk and
+  chunkSha256. Only the next offset is accepted. A byte-identical already
+  accepted chunk is idempotent; conflicting replay or offset is rejected.
+- `status`: add transferId; returns the next offset or committed artifactRef.
+  Use this after transport uncertainty before explicitly resuming.
+- `commit`: add transferId, no encoded body. Assembles and verifies the
+  complete size/type/SHA256, then publishes one relative artifactRef atomically.
+- `abort`: add transferId; discards private pending chunks. Cannot delete a
+  committed artifact.
+
+The native Console upload owner stores owner-private resumable parts, binds
+each session to the authenticated request scope and UUID, and expires staging
+after 24 hours. Expired staging is cleaned when starting a new transfer; final
+files are not deleted. Up to four active transfers and a bounded retained
+manifest count are admitted per owner runtime. Set the existing
+`BROWSER_MCP_MAX_UPLOAD_BYTES` on both native Console and its Worker to the
+same value (default 25 MiB, hard ceiling 100 MiB). Import still accepts only
+PDF, and never selects a browser file input or submits a form. Existing
+nodes without the operation schema continue accepting small PDFs, while
+new chunk operations fail closed until their native runtime is upgraded.

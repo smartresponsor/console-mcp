@@ -1,4 +1,5 @@
 import { consoleWebDomainToolNames,consoleWebArtifactImportToolName } from "./browser-web-contract.js";
+import { parseArtifactRequest, verifyArtifactTransferResult, type ArtifactRequest } from "./web-artifact-transfer.js";
 import { readFileSync,lstatSync,realpathSync } from "node:fs";
 import { request } from "node:https";
 import { checkServerIdentity } from "node:tls";
@@ -77,7 +78,7 @@ function typedResult(out:Out,p:Site):R{
  if(r.isError===true&&s.ok===true)throw Error("REMOTE_NODE_INCONSISTENT_RESULT");
  return s;
 }
-async function qualifyPeer(p:Peer):Promise<{version:string;artifactImport:boolean}>{
+async function qualifyPeer(p:Peer):Promise<{version:string;artifactImport:boolean;artifactTransfer:boolean}>{
  const initial=unwrap(await rpc(p,"initialize",{protocolVersion:"2024-11-05",capabilities:{},clientInfo:{name:"console-node-router",version:"1"}}));
  if(!object(initial.serverInfo)||initial.serverInfo.name!=="console-browser-node"||typeof initial.protocolVersion!=="string")throw Error("REMOTE_NODE_SERVER_MISMATCH");
  const version=initial.protocolVersion;
@@ -89,7 +90,8 @@ async function qualifyPeer(p:Peer):Promise<{version:string;artifactImport:boolea
     list.tools.some(x=>!expected.includes(x.name)||x.annotations?.readOnlyHint!==x.name.startsWith("read_.")))throw Error("REMOTE_NODE_CATALOG_MISMATCH");
  const h=typedResult(await rpc(p,"tools/call",{name:"read_.system.console.node.status",arguments:{}},version),p);
  if(h.ok!==true||h.scope!==(p.native?"native-console":p.fixtureTest?"read-plus-fixture":"read-only")||(h.fixture_test_authorized===true)!==Boolean(p.fixtureTest)||(p.native&&h.native_console_ready!==true))throw Error("REMOTE_NODE_HEALTH_UNVERIFIED");
- return {version,artifactImport};
+ const artifactTransfer=artifactImport&&list.tools.some(t=>t.name===consoleWebArtifactImportToolName&&object(t.inputSchema)&&object(t.inputSchema.properties)&&Object.hasOwn(t.inputSchema.properties,"operation"));
+ return {version,artifactImport,artifactTransfer};
 }
 export async function invokeRemoteBrowserNode(nodeId:string,tool:string,args:R={}):Promise<R>{
  if(!id(nodeId)||!REMOTE_BROWSER_READ_TOOLS.some(n=>n===tool))return denied("REMOTE_NODE_READ_ATOMIC_ONLY",String(nodeId).slice(0,80));
@@ -128,20 +130,19 @@ export async function invokeRemoteNativeBrowserNode(nodeId:string,tool:string,ar
  const refuse=(status:string):R=>({ok:false,status,node_id:nodeId,mutation_attempted:dispatched&&mutation,outcome_unknown:dispatched&&mutation,automatic_retry_allowed:false});
  const artifact=tool===consoleWebArtifactImportToolName;
  if(!id(nodeId)||(!artifact&&!consoleWebDomainToolNames.some(n=>n===tool)))return refuse("REMOTE_NATIVE_TOOL_DENIED");
- if(artifact&&(!only(args,["approved","approvalText","filename","encoded","expectedSha256"])||args.approved!==true||args.approvalText!=="IMPORT"||typeof args.filename!=="string"||! /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.pdf$/i.test(args.filename)||typeof args.encoded!=="string"||args.encoded.length>8*1024*1024||typeof args.expectedSha256!=="string"||! /^[a-f0-9]{64}$/i.test(args.expectedSha256)))return refuse("REMOTE_NATIVE_ARTIFACT_ARGUMENTS_DENIED");
+ let artifactRequest:ArtifactRequest|undefined;
+ if(artifact){try{artifactRequest=parseArtifactRequest(args);}catch{return refuse("REMOTE_NATIVE_ARTIFACT_ARGUMENTS_DENIED");}}
  let p:Peer;
  try{p=peerFor(nodeId);}catch{return null;}
  if(!p.native)return null;
  if((!artifact&&args.browserSession!=="visible")||Object.hasOwn(args,"nodeId"))return refuse("REMOTE_NATIVE_VISIBLE_REQUIRED");
  try{
-  const {version,artifactImport}=await qualifyPeer(p);if(artifact&&!artifactImport)return refuse("REMOTE_NATIVE_ARTIFACT_IMPORT_NOT_CONFIGURED");dispatched=true;
+  const {version,artifactImport,artifactTransfer}=await qualifyPeer(p);if(artifact&&!artifactImport)return refuse("REMOTE_NATIVE_ARTIFACT_IMPORT_NOT_CONFIGURED");if(artifactRequest?.operation&&!artifactTransfer)return refuse("REMOTE_NATIVE_ARTIFACT_TRANSFER_NOT_CONFIGURED");dispatched=true;
   const r=unwrap(await rpc(p,"tools/call",{name:tool,arguments:args},version,95000)),v=r.structuredContent;
   if(!object(v)||v.node_id!==nodeId||v.hostname!==p.hostname||v.native_console!==true||
      v.automatic_retry_allowed!==false||typeof v.ok!=="boolean"||(r.isError===true&&v.ok===true))
    return refuse("REMOTE_NATIVE_OUTCOME_UNVERIFIED");
-  if(artifact&&v.ok===true&&(v.status!=="WEB_ARTIFACT_IMPORTED"||typeof v.artifactRef!=="string"||
-    !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,180}\.pdf$/i.test(v.artifactRef)||v.sha256!==String(args.expectedSha256).toLowerCase()||
-    !Number.isInteger(v.size)||Number(v.size)<1||Number(v.size)>5*1024*1024||v.mime!=="application/pdf"))
+  if(artifactRequest&&!verifyArtifactTransferResult(artifactRequest,v))
    return refuse("REMOTE_NATIVE_ARTIFACT_OUTCOME_UNVERIFIED");
   return v;
  }catch{return refuse(dispatched?"REMOTE_NATIVE_OUTCOME_UNVERIFIED":"REMOTE_NATIVE_UNAVAILABLE");}
