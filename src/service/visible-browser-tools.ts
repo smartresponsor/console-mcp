@@ -196,8 +196,20 @@ export function enforceVisibleBrowserTools(server: McpServer, probes: {
     get(target, property, receiver) {
       if (property !== "registerTool") return Reflect.get(target, property, receiver);
       return (name: string, config: unknown, handler: (...args: any[]) => Promise<any>) => {
-        const guarded = async (...args: any[]) => {
+        const guarded = async (dispatch: Record<string,unknown>, ...args: any[]) => {
           const input = record(args[0]);
+          const trace=(fields:Record<string,unknown>)=>{
+            if(name==="write.web.browser.bind") Object.assign(dispatch,fields);
+          };
+          trace({revision:"exact-bind-dispatch-v2",phase:"entry",
+            platform_linux:process.platform==="linux",os_leases_required:osLeasesRequired(),
+            legacy_opt_in:process.env.CONSOLE_MCP_EXACT_FOREGROUND_RECOVERY==="true",
+            native_consumer:process.env.CONSOLE_MCP_BROWSER_CONSUMER_MODE==="native-desktop",
+            session:input.browserSession===undefined?"omitted":
+              ["visible","isolated","background","grants"].includes(String(input.browserSession))?input.browserSession:"invalid",
+            exact_target_argument:typeof input.targetId==="string"&&/^[a-f0-9]{32}$/i.test(input.targetId),
+            expected_target_argument:typeof input.expectedTargetId==="string",
+            workflow_control:input.workflowControl!==undefined});
           // A filled page can echo credentials into text, URLs or screenshots.
           // Quarantine survives process recreation and has no remote reset route.
           const secretDenial = () => {
@@ -234,8 +246,13 @@ export function enforceVisibleBrowserTools(server: McpServer, probes: {
             const verify=async(resource:WorkflowResource, expected?:VisibleSessionEvidence, readOnly=false, held?:()=>boolean) => {
               let proof=await probes.inspect({port,targetId:resource.targetId,expected,background:readOnly,
                 capability:readOnly?"cdp":"native-gui",signal:AbortSignal.timeout(20000)});
-              if (!readOnly && !expected && held && resource.level==="browser" && proof.evidence.browserInstance===resource.browserInstance)
+              trace({phase:"workflow_preproof",candidate_reason:resolveWebFailureReason(proof).reasonCode,
+                same_instance:proof.evidence.browserInstance===resource.browserInstance,
+                held:held?.()===true,level:resource.level});
+              if(!readOnly && !expected && held && resource.level==="browser" && proof.evidence.browserInstance===resource.browserInstance){
                 proof=await recoverNativeForeground(proof,resource.targetId,undefined,held,undefined,probes.inspect);
+                trace({phase:"workflow_recovery_returned",recovery_stage:proof.evidence.verificationStage??null,recovery_ok:proof.ok});
+              }
               if(!proof.ok || proof.evidence.endpoint!==endpoint || proof.evidence.browserInstance!==resource.browserInstance ||
                   proof.evidence.targetId!==resource.targetId || (!readOnly && (!proof.visibility_verified || !proof.user_interaction_ready)) ||
                   (expected && (readOnly ? !sameCdpRuntime(expected,proof.evidence) :
@@ -525,6 +542,8 @@ export function enforceVisibleBrowserTools(server: McpServer, probes: {
             visibility_verified:false,user_interaction_ready:false,page_authentication_observation:"NOT_CHECKED"
           });
           const atomicDiscovery = osLeasesRequired() && process.platform === "linux";
+          trace({phase:"discovery",atomic_discovery:atomicDiscovery,exact_bind:exactBind,pinned:!!pin,
+            candidate_ports:candidates.map(p=>p===9224?"visible":p===9223?"isolated":"other")});
           const readInstance = async (port: number) => {
             const version = record(await (probes.readVersion ?? (p => readLocalCdpJson(p,"/json/version")))(port));
             const socket = new URL(String(version.webSocketDebuggerUrl));
@@ -573,6 +592,12 @@ export function enforceVisibleBrowserTools(server: McpServer, probes: {
               candidate.evidence.endpoint === endpoint && candidate.evidence.browserInstance === instance &&
               candidate.evidence.targetId === targetId && !candidate.ok &&
               ["WEB_WINDOW_FOREGROUND_MISMATCH","WEB_PAGE_NOT_FOREGROUND"].includes(resolveWebFailureReason(candidate).reasonCode);
+            trace({phase:"candidate_probed",candidate_port:port===9224?"visible":port===9223?"isolated":"other",
+              candidate_ok:candidate.ok,candidate_reason:resolveWebFailureReason(candidate).reasonCode,
+              candidate_instance_match:candidate.evidence.browserInstance===instance,
+              candidate_endpoint_match:candidate.evidence.endpoint===endpoint,
+              candidate_target_match:candidate.evidence.targetId===targetId,
+              held:held.isHeld(),pending_foreground:pendingForeground,background,cdp_only:cdpOnly});
             if (!held.isHeld()) return blocked(earlyDenial(port,"CROSS_PROCESS_LEASE_UNAVAILABLE",instance));
             if (candidate.ok && (candidate.evidence.endpoint !== endpoint || candidate.evidence.browserInstance !== instance ||
                 (targetId && candidate.evidence.targetId !== targetId)))
@@ -584,6 +609,9 @@ export function enforceVisibleBrowserTools(server: McpServer, probes: {
           // A compatibility connector may omit browserSession while retaining an
           // exact targetId. Only the explicitly enabled legacy profile may recover
           // that case, and only if all other instances positively prove target absence.
+          trace({phase:"post_discovery",inspected_count:inspected.length,
+            exact_eligible:inspected.filter(c=>c.evidence.targetId===targetId && c.evidence.endpoint==="http://127.0.0.1:"+visibleCdpPort && !c.ok &&
+              ["WEB_WINDOW_FOREGROUND_MISMATCH","WEB_PAGE_NOT_FOREGROUND"].includes(resolveWebFailureReason(c).reasonCode)).length});
           if (!pin && atomicDiscovery && name === "write.web.browser.bind" &&
               typeof input.targetId === "string" && targetId === input.targetId &&
               (input.browserSession === "visible" ||
@@ -598,12 +626,14 @@ export function enforceVisibleBrowserTools(server: McpServer, probes: {
               const selectionProved=inspected.length===candidates.length && otherAbsent &&
                 (input.browserSession==="visible" ? inspected.length===1 : candidates.length>1);
               const denial=(stage:string):VisibleSessionResult=>({...c,evidence:{...c.evidence,verificationStage:stage}});
+              trace({phase:"recovery_selection",selection_proved:selectionProved,held:held?.ok===true&&held.isHeld()});
               let recovered:VisibleSessionResult;
               if (!selectionProved) return blocked(denial("EXACT_FOREGROUND_SELECTION_UNVERIFIED"));
               else if (!held?.ok || !held.isHeld()) return blocked(denial("EXACT_FOREGROUND_LEASE_UNVERIFIED"));
               else {
                 recovered=await recoverNativeForeground(c,targetId,undefined,()=>held.isHeld(),undefined,probes.inspect);
                 if (recovered===c) recovered=denial("EXACT_FOREGROUND_RECOVERY_NOT_ADMITTED");
+                trace({phase:"recovery_returned",recovery_ok:recovered.ok,recovery_stage:recovered.evidence.verificationStage??null});
                 if (!held.isHeld()) return blocked(earlyDenial(visibleCdpPort,"CROSS_PROCESS_LEASE_UNAVAILABLE",c.evidence.browserInstance));
               }
               inspected[inspected.indexOf(c)]=recovered;
@@ -615,6 +645,7 @@ export function enforceVisibleBrowserTools(server: McpServer, probes: {
             if (valid.length > 1) return blocked({ ...valid[0], reason: "AMBIGUOUS_VISIBLE_SESSIONS",
               resolution_candidates: valid.map(({ reason, evidence }) => ({ reason, evidence })) });
             const matched = inspected.find(candidate => candidate.reason !== "BROWSER_TARGET_STALE" && candidate.reason !== "SESSION_UNAVAILABLE");
+            trace({phase:"discovery_denied"});
             return blocked(matched ?? inspected[0]);
           }
           const before = exactBind || discoverCapture ? valid[0] ?? inspected[0] : inspected[0];
@@ -801,12 +832,17 @@ export function enforceVisibleBrowserTools(server: McpServer, probes: {
         // postcondition checks. MCP structuredContent and text must report the
         // same final verdict, never the original upstream success or secret data.
         const publish = async (...args: any[]) => {
-          const response = await guarded(...args);
+          const dispatch:Record<string,unknown>={};
+          const response = await guarded(dispatch,...args);
           if (!/^(write|read_)\.web\./.test(name) && name !== "write.browser.tab.close") return response;
           if (!Array.isArray(response?.content) || response.content.length !== 1 || response.content[0].type !== "text") return response;
           let payload: unknown;
           try { payload = JSON.parse(response.content[0].text); } catch { return response; }
           if (!payload || typeof payload !== "object" || Array.isArray(payload)) return response;
+          if(name==="write.web.browser.bind" && record(payload).ok===false){
+            const annotated={...record(payload),foreground_dispatch:dispatch};
+            return {...response,content:[{type:"text",text:JSON.stringify(annotated)}],structuredContent:annotated,isError:true};
+          }
           return { ...response, structuredContent: payload, isError: response.isError === true || record(payload).ok === false };
         };
         return (target.registerTool as any).call(target, name, config, publish);
