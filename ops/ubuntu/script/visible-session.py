@@ -2,6 +2,8 @@
 """Resolve exactly one local X11 login; fresh sd-login + logind D-Bus checks."""
 import ctypes
 import os
+import pwd
+import stat
 from pathlib import Path
 import re
 import time
@@ -37,6 +39,8 @@ class NativeLogin:
         self.lib.sd_session_get_type.restype = ctypes.c_int
         self.lib.sd_session_get_class.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_void_p)]
         self.lib.sd_session_get_class.restype = ctypes.c_int
+        self.lib.sd_session_get_state.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_void_p)]
+        self.lib.sd_session_get_state.restype = ctypes.c_int
         self.lib.sd_session_get_uid.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_uint)]
         self.lib.sd_session_get_uid.restype = ctypes.c_int
         self.lib.sd_session_is_remote.argtypes = [ctypes.c_char_p]
@@ -64,7 +68,10 @@ class NativeLogin:
         remote = self.lib.sd_session_is_remote(raw)
         if remote not in (0, 1):
             raise RuntimeError('Native session remote status unavailable')
-        return kind, cls, bool(remote)
+        state = self.string('sd_session_get_state', sid)
+        if state not in ('opening', 'online', 'active', 'closing'):
+            raise RuntimeError('Native session state unavailable')
+        return kind, cls, bool(remote), state
 
 
 class Logind:
@@ -102,7 +109,7 @@ class Logind:
                     Type=str(p['Type']), Class=str(p['Class']),
                     Remote='yes' if p['Remote'] else 'no',
                     Active='yes' if p['Active'] else 'no',
-                    LockedHint='yes' if p['LockedHint'] else 'no')
+                    LockedHint='yes' if p['LockedHint'] else 'no', State=str(p['State']), Service=str(p['Service']))
 
     def close(self):
         self.bus.close()
@@ -118,22 +125,39 @@ def classify_inventory(native, paths, deadline):
 
 
 def graphical(rows):
-    found = [sid for sid, props in rows.items() if props == ('x11', 'user', False)]
+    # A logged-out session may linger in logind while an ssh-agent exits.
+    # Never select it, and still deny multiple non-closing local X11 sessions.
+    found = [sid for sid, props in rows.items()
+             if props[:3] == ('x11', 'user', False) and props[3] != 'closing']
     if len(found) != 1:
         raise RuntimeError('Exactly one configured owner X11 login required')
     return found[0]
 
 
-def check_selected(p, sid):
+def check_selected(p, sid, state):
     if (p['Id'], p['User'], p['Type'], p['Class'], p['Remote']) != (sid, str(desktop_owner_uid()), 'x11', 'user', 'no'):
         raise RuntimeError('Logind selected identity mismatch')
     if p['Name']!=desktop_site()['desktop']['username']:
         raise RuntimeError('Logind selected username mismatch')
+    if p['State'] != state or state == 'closing':
+        raise RuntimeError('Logind selected state mismatch')
     if p['Active'] not in ('yes','no') or p['LockedHint'] not in ('yes','no'):
         raise RuntimeError('Logind active/locked state unavailable')
 
 
-def verify_environment(sid, deadline):
+def expected_xauthority(service):
+    uid = desktop_owner_uid()
+    if service in ('gdm-password', 'gdm-autologin', 'gdm'):
+        return f'/run/user/{uid}/gdm/Xauthority'
+    if service in ('lightdm', 'lightdm-autologin'):
+        owner = pwd.getpwuid(uid)
+        if owner.pw_name != desktop_site()['desktop']['username']:
+            raise RuntimeError('Desktop account mismatch')
+        return str(Path(owner.pw_dir) / '.Xauthority')
+    raise RuntimeError('Unsupported X11 login service')
+
+
+def verify_environment(sid, deadline, selected):
     displays = set()
     for proc in Path('/proc').glob('[0-9]*'):
         remaining(deadline)
@@ -145,10 +169,17 @@ def verify_environment(sid, deadline):
                 displays.add(env['DISPLAY'])
         except (OSError, ValueError):
             pass
-    if displays != {os.environ.get('DISPLAY')} or os.environ.get('XAUTHORITY') != f'/run/user/{desktop_owner_uid()}/gdm/Xauthority' or os.environ.get('XDG_RUNTIME_DIR') != f'/run/user/{desktop_owner_uid()}':
-        raise RuntimeError('GNOME graphical environment not imported')
-    if os.stat(os.environ['XAUTHORITY']).st_uid != os.getuid():
-        raise RuntimeError('Wrong Xauthority owner')
+    display = os.environ.get('DISPLAY')
+    authority = expected_xauthority(selected['Service'])
+    if (not display or selected['Display'] != display or displays != {display}
+            or os.environ.get('XAUTHORITY') != authority
+            or os.environ.get('XDG_RUNTIME_DIR') != f'/run/user/{desktop_owner_uid()}'):
+        raise RuntimeError('X11 graphical environment not imported')
+    path = Path(authority)
+    s = path.lstat()
+    if (path.resolve() != path or not stat.S_ISREG(s.st_mode)
+            or s.st_uid != os.getuid() or s.st_mode & 0o077):
+        raise RuntimeError('Invalid Xauthority custody')
 
 
 def resolve(native, logind, deadline):
@@ -156,15 +187,15 @@ def resolve(native, logind, deadline):
     rows = classify_inventory(native, paths, deadline)
     sid = graphical(rows)
     before = logind.properties(sid, paths[sid], deadline)
-    check_selected(before, sid)
-    verify_environment(sid, deadline)
+    check_selected(before, sid, rows[sid][3])
+    verify_environment(sid, deadline, before)
     # The passive native files and D-Bus are not one atomic snapshot.
     # Refuse observed disagreement or changes; do not cache eligibility.
     after_paths = logind.inventory(deadline)
     if after_paths != paths or classify_inventory(native, after_paths, deadline) != rows:
         raise RuntimeError('Logind session inventory changed')
     after = logind.properties(sid, paths[sid], deadline)
-    check_selected(after, sid)
+    check_selected(after, sid, rows[sid][3])
     if after != before:
         raise RuntimeError('Logind graphical session changed')
     remaining(deadline)
