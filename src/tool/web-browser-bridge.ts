@@ -605,7 +605,7 @@ function resolveWebCapabilityContractPath(): string {
     return resolve(configured.trim());
   }
 
-  return resolve(resolveMcpSiblingRepository("browsing"), "mcp-server", "src", "capability-contract.js");
+  return resolve(resolveMcpSiblingRepository("browser"), "mcp-server", "src", "capability-contract.js");
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
