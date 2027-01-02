@@ -1,4 +1,4 @@
-import { REMOTE_BROWSER_READ_TOOLS } from "./remote-browser-node.js";
+import { invokeRemoteNativeBrowserNode, REMOTE_BROWSER_READ_TOOLS } from "./remote-browser-node.js";
 import { isWindowsWebAuthTool, withWindowsWebAuthAdmission, windowsWebAuthQuarantined } from "./windows-web-auth.js";
 import { acquireVisibleProcessLease, runWithHeldVisibleProcessLease, runWithDelegatedAdmissionPin, type ProcessLease } from "./visible-browser-process-lock.js";
 import { consoleWebDomainToolNames } from "../tool/web-domain-bridge.js";
@@ -154,8 +154,17 @@ export function enforceVisibleBrowserTools(server: McpServer, probes: {
           // A named remote read belongs to the registered node's local Console
           // authority, not to this host's CDP/lease. Never send mutation or workflow
           // operations to the remote read adapter; quarantine still applies.
+          const nativeRemoteProfile=process.env.CONSOLE_MCP_BROWSER_CONSUMER_MODE==="node-router"&&getMcpRequestContext()?.browserBindingScope?.startsWith("browser-consumer:");
+          if(nativeRemoteProfile&&consoleWebDomainToolNames.some(n=>n===name)&&input.nodeId===undefined)
+            return workflowDenied("REMOTE_NATIVE_NODE_REQUIRED");
           if(input.nodeId!==undefined){
             const denied=secretDenial();if(denied)return denied;
+            if(nativeRemoteProfile&&typeof input.nodeId==="string"&&consoleWebDomainToolNames.some(n=>n===name)){
+              const {nodeId,...nativeArgs}=input;
+              if(nativeArgs.browserSession!==undefined&&nativeArgs.browserSession!=="visible")return workflowDenied("REMOTE_NATIVE_VISIBLE_REQUIRED");
+              const body=await invokeRemoteNativeBrowserNode(nodeId,name,{...nativeArgs,browserSession:"visible"});
+              if(body!==null)return workflowReply(body);
+            }
             if(name==="write.web.node.fixture.action"){
               if(process.env.CONSOLE_MCP_BROWSER_FIXTURE_TEST!=="1"||!getMcpRequestContext()?.browserBindingScope?.startsWith("browser-consumer:")||
                 input.confirmTestAction!==true||input.workflowControl!==undefined||input.workflowFence!==undefined)return workflowDenied("REMOTE_FIXTURE_PROFILE_DENIED");
