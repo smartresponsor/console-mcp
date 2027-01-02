@@ -17,14 +17,37 @@ import { browserWorkflowReservations, type WorkflowFence, type WorkflowResource 
 import { createChatPromptScreenshotBudget, type ScreenshotBudget } from "../engine/chat-prompt-screenshot-target.js";
 import { observeWithinScreenshotBudget } from "../engine/chat-prompt-screenshot-budget.js";
 import { isIsolatedPageScreenshot, hasIsolatedScreenshotProof, isIsolatedDomRead, hasIsolatedCdpProof } from "./isolated-page-screenshot-policy.js";
-import { defaultWebBrowserOpenPorts, inspectVisibleTarget, readLocalCdpJson, selectVisibleTarget, sameVisibleRuntime, sameCdpRuntime, type VisibleSessionEvidence, type VisibleSessionResult } from "./visible-browser-session.js";
+import { defaultWebBrowserOpenPorts, inspectVisibleTarget, readLocalCdpJson, visibleCdpCommand, selectVisibleTarget, sameVisibleRuntime, sameCdpRuntime, type VisibleSessionEvidence, type VisibleSessionResult } from "./visible-browser-session.js";
+
+// With an already proven native Edge window, activate its exact tab at the
+// browser transport (not a renderer that may be suspended). No navigation,
+// page input or change to the admission contract. Revalidate the live browser
+// instance and target-to-CDP-window identity immediately before activation.
+export async function activateExactForegroundTab(e: VisibleSessionEvidence, targetId: string,
+    held: () => boolean, signal: AbortSignal, read: typeof readLocalCdpJson = readLocalCdpJson,
+    command: typeof visibleCdpCommand = visibleCdpCommand): Promise<void> {
+  if (!held() || signal.aborted || e.endpoint !== "http://127.0.0.1:9224" ||
+      e.targetId !== targetId || !/^[a-f0-9]{32}$/i.test(targetId) ||
+      !/^0x[0-9a-f]+$/i.test(e.windowId ?? "") || !Number.isSafeInteger(e.cdpWindowId) ||
+      !/^\/devtools\/browser\/[a-zA-Z0-9-]{1,128}$/.test(e.browserInstance ?? "")) throw Error("TAB_ACTIVATION_IDENTITY_UNVERIFIED");
+  const version = await read(9224,"/json/version") as {webSocketDebuggerUrl?:string};
+  const ws = new URL(version.webSocketDebuggerUrl ?? "");
+  if (ws.protocol!=="ws:" || ws.hostname!=="127.0.0.1" || ws.port!=="9224" ||
+      ws.pathname!==e.browserInstance || ws.username || ws.password || ws.search || ws.hash ||
+      !held() || signal.aborted) throw Error("TAB_ACTIVATION_INSTANCE_CHANGED");
+  const w = await command(ws.href,"Browser.getWindowForTarget",{targetId},false,signal);
+  if (w?.windowId!==e.cdpWindowId || !held() || signal.aborted) throw Error("TAB_ACTIVATION_WINDOW_CHANGED");
+  await command(ws.href,"Target.activateTarget",{targetId},false,signal);
+  if (!held() || signal.aborted) throw Error("TAB_ACTIVATION_LEASE_LOST");
+}
 
 // One bounded focus recovery, before any page operation, under the existing
 // browser-instance lease. The native node profile or an explicit legacy-site opt-in admits it.
 export async function recoverNativeForeground(candidate: VisibleSessionResult, targetId: string,
     expected: VisibleSessionEvidence | undefined, held: () => boolean,
     focus: typeof requestDesktopSessionAgent = requestDesktopSessionAgent,
-    inspect: typeof inspectVisibleTarget = inspectVisibleTarget): Promise<VisibleSessionResult> {
+    inspect: typeof inspectVisibleTarget = inspectVisibleTarget,
+    activate: typeof activateExactForegroundTab = activateExactForegroundTab): Promise<VisibleSessionResult> {
   const e = candidate.evidence;
   if (candidate.ok || !held() || process.platform !== "linux" ||
       (process.env.CONSOLE_MCP_BROWSER_CONSUMER_MODE !== "native-desktop" && process.env.CONSOLE_MCP_EXACT_FOREGROUND_RECOVERY !== "true") ||
@@ -37,7 +60,27 @@ export async function recoverNativeForeground(candidate: VisibleSessionResult, t
       (expected && (!sameVisibleRuntime(expected, e) || expected.cdpWindowId !== e.cdpWindowId || expected.targetId !== targetId)))
     return candidate;
   const signal = AbortSignal.timeout(18000);
+  const denied = (stage: string): VisibleSessionResult => ({...candidate,evidence:{...candidate.evidence,verificationStage:stage}});
   try {
+    // A native window already verified by the local agent does not need a
+    // second OS focus request. The legacy site explicitly opts into this tab
+    // recovery; the native-desktop default is unchanged.
+    if (process.env.CONSOLE_MCP_EXACT_FOREGROUND_RECOVERY === "true" &&
+        resolveWebFailureReason(candidate).reasonCode === "WEB_PAGE_NOT_FOREGROUND" && e.windowId) {
+      const before = await inspect({port:9224,targetId,correlationId:candidate.correlationId,capability:"native-gui",signal});
+      if (!held() || signal.aborted || !sameVisibleRuntime(e,before.evidence) ||
+          before.evidence.targetId!==targetId || before.evidence.windowId!==e.windowId ||
+          before.evidence.cdpWindowId!==e.cdpWindowId ||
+          (!before.ok && resolveWebFailureReason(before).reasonCode!=="WEB_PAGE_NOT_FOREGROUND"))
+        return denied("EXACT_TAB_PRECONDITION_UNVERIFIED");
+      if (!before.ok) await activate(before.evidence,targetId,held,signal);
+      const after=await inspect({port:9224,targetId,expected:before.evidence,correlationId:candidate.correlationId,capability:"native-gui",signal});
+      if (!held() || signal.aborted || !after.ok || !after.visibility_verified || !after.user_interaction_ready ||
+          !sameVisibleRuntime(before.evidence,after.evidence) || after.evidence.targetId!==targetId ||
+          after.evidence.windowId!==e.windowId || after.evidence.cdpWindowId!==e.cdpWindowId)
+        return denied("EXACT_TAB_ACTIVATION_UNVERIFIED");
+      return after;
+    }
     const reply = await focus("focus", 15000, targetId, candidate.correlationId, signal) as unknown as VisibleSessionResult;
     if (!held() || signal.aborted || !reply.ok || !reply.visibility_verified || !reply.user_interaction_ready ||
         !reply.evidence?.windowId || !sameVisibleRuntime(e, reply.evidence) ||
@@ -49,7 +92,7 @@ export async function recoverNativeForeground(candidate: VisibleSessionResult, t
         !sameVisibleRuntime(reply.evidence,fresh.evidence) || fresh.evidence.targetId !== targetId ||
         fresh.evidence.windowId !== reply.evidence.windowId || fresh.evidence.cdpWindowId !== reply.evidence.cdpWindowId) return candidate;
     return fresh;
-  } catch { return candidate; }
+  } catch { return denied("FOREGROUND_RECOVERY_FAILED"); }
 }
 
 const backgroundWebTools = new Set(["read_.web.page.capture", "read_.web.page.capture.dom", "read_.web.page.capture.form", "read_.web.form.inspect", "read_.web.form.extract", "read_.web.page.wait", "read_.web.chatgpt.snapshot"]);
