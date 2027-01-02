@@ -157,6 +157,13 @@ def expected_xauthority(service):
     raise RuntimeError('Unsupported X11 login service')
 
 
+def normalize_x11_display(value):
+    # Xlib accepts :N and :N.0 for the same local default screen. Do not
+    # conflate other screens, TCP/remote displays, or malformed identities.
+    match = re.fullmatch(r':(0|[1-9][0-9]{0,4})(?:\.0)?', value or '')
+    return ':' + match.group(1) if match else None
+
+
 def verify_environment(sid, deadline, selected):
     displays = set()
     for proc in Path('/proc').glob('[0-9]*'):
@@ -166,12 +173,12 @@ def verify_environment(sid, deadline, selected):
                 continue
             env = dict(v.split('=', 1) for v in (proc / 'environ').read_text().split('\0') if '=' in v)
             if env.get('DISPLAY') and env.get('XAUTHORITY') == os.environ.get('XAUTHORITY'):
-                displays.add(env['DISPLAY'])
+                displays.add(normalize_x11_display(env['DISPLAY']))
         except (OSError, ValueError):
             pass
-    display = os.environ.get('DISPLAY')
+    display = normalize_x11_display(os.environ.get('DISPLAY'))
     authority = expected_xauthority(selected['Service'])
-    if (not display or selected['Display'] != display or displays != {display}
+    if (not display or normalize_x11_display(selected['Display']) != display or displays != {display}
             or os.environ.get('XAUTHORITY') != authority
             or os.environ.get('XDG_RUNTIME_DIR') != f'/run/user/{desktop_owner_uid()}'):
         raise RuntimeError('X11 graphical environment not imported')
