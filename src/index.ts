@@ -115,7 +115,7 @@ if (releaseProbeRequested && !isolatedReleaseProbe) {
 const privateTunnel = privateTunnelRequested(process.env) ? loadPrivateTunnel(process.env, policy.host, policy.port, isolatedReleaseProbe) : null;
 if (privateTunnel && !isolatedReleaseProbe && linuxSiteConfig()?.profile !== "headless") throw new Error("PRIVATE_TUNNEL_HEADLESS_SITE_REQUIRED");
 const loopConsumer=loadLoopConsumer(process.env,privateTunnel,policy.port,isolatedReleaseProbe);
-const browserConsumer=loadBrowserConsumer(process.env,privateTunnel,policy.port,isolatedReleaseProbe,loopConsumer);
+const browserConsumer=loadBrowserConsumer(process.env,privateTunnel,policy.port,isolatedReleaseProbe,loopConsumer,linuxSiteConfig()?.profile);
 const privateNetworkConsumer=loadPrivateNetworkConsumer(process.env,privateTunnel,policy.port,isolatedReleaseProbe,loopConsumer,browserConsumer);
 const privateLoopFacade=loadPrivateLoopFacade(process.env,privateTunnel,policy.port,isolatedReleaseProbe,[loopConsumer,browserConsumer,privateNetworkConsumer]);
 const externalWatchdogHost = isolatedReleaseProbe || linuxSiteConfig()?.profile==="headless"
@@ -394,7 +394,7 @@ if (loopConsumer) {
 }
 
 if(browserConsumer){
-  const projection=canonicalRegistry.forConsumerIncluding("runner",browserConsumerToolNames(browserConsumer.fixtureTest));
+  const projection=canonicalRegistry.forConsumerIncluding("runner",browserConsumerToolNames(browserConsumer.fixtureTest,browserConsumer.mode));
   profiles.push({name:"browser-consumer",consumer:"runner",host:"127.0.0.1",port:browserConsumer.port,
     authConfig:browserConsumer.authConfig,projectionOverride:projection});
 }
@@ -631,7 +631,7 @@ function createProfileServer(profile: RuntimeProfile) {
       mcpTrace.timings.body_read_ms = Date.now() - bodyStarted;
       const selectedProjection=profile.projectionOverride ?? facadeProjection ?? (transportFacadeRequest ? transportFacadeProjection :
           releaseFacadeRequest ? releaseFacadeProjection : repoFacadeRequest ? repoFacadeProjection : consumerProjections[consumer]);
-      const routeScopes=(internalLoop||loopFacade)?[PRIVATE_SCOPE.readScope,PRIVATE_SCOPE.writeScope]:internalBrowser?[PRIVATE_SCOPE.readScope,...(browserConsumer?.fixtureTest?[PRIVATE_SCOPE.writeScope]:[])]:internalPrivateNetwork?[PRIVATE_SCOPE.readScope]:privateScope;
+      const routeScopes=(internalLoop||loopFacade)?[PRIVATE_SCOPE.readScope,PRIVATE_SCOPE.writeScope]:internalBrowser?[PRIVATE_SCOPE.readScope,...((browserConsumer?.fixtureTest||browserConsumer?.mode!=="read")?[PRIVATE_SCOPE.writeScope]:[])]:internalPrivateNetwork?[PRIVATE_SCOPE.readScope]:privateScope;
       if (routeScopes && !oauthToolCallsAllowed(body, routeScopes, PRIVATE_SCOPE, consumer, selectedProjection.toolNames)) {
         mcpTrace.auth_failure_class = loopFacade?"loop_facade_tool_admission":internalLoop?"loop_consumer_tool_admission":internalBrowser?"browser_consumer_tool_admission":internalPrivateNetwork?"private_network_consumer_tool_admission":"private_tunnel_tool_scope_validation";
         res.writeHead(403, {"Content-Type":"application/json; charset=utf-8"});
