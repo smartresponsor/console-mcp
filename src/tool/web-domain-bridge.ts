@@ -319,7 +319,7 @@ function resolveWebDomainDefinitionsPath(): string {
     return resolve(configured.trim());
   }
 
-  return resolve(resolveMcpSiblingRepository("browsing"), "mcp-server", "src", "web-domain-tool-definitions.cjs");
+  return resolve(resolveMcpSiblingRepository("browser"), "mcp-server", "src", "web-domain-tool-definitions.cjs");
 }
 
 function attachConsoleExecutionCorrelation(capabilityName: string, rawPayload: unknown): unknown {
