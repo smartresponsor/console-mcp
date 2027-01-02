@@ -222,7 +222,13 @@ const canonicalWebTools=Object.freeze([
   "write.web.form.submit",
 ]);
 const ARTIFACT_IMPORT='write.web.artifact.import';
-const artifactInput=z.object({approved:z.literal(true),approvalText:z.literal('IMPORT'),filename:z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.pdf$/i),encoded:z.string().min(1).max(8*1024*1024),expectedSha256:z.string().regex(/^[a-f0-9]{64}$/i)}).strict();
+const artifactInput=z.object({approved:z.literal(true),approvalText:z.literal('IMPORT'),operation:z.enum(['single','begin','append','status','commit','abort']).optional(),filename:z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.pdf$/i).optional(),encoded:z.string().min(1).max(8*1024*1024).optional(),expectedSha256:z.string().regex(/^[a-f0-9]{64}$/i),transferId:z.string().regex(/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i).optional(),size:z.number().int().min(1).max(100*1024*1024).optional(),offset:z.number().int().min(0).max(100*1024*1024).optional(),chunkSha256:z.string().regex(/^[a-f0-9]{64}$/i).optional()}).strict();
+const validArtifactInput=input=>{
+ const result=artifactInput.safeParse(input);if(!result.success)return false;
+ const x=result.data,op=x.operation??'single',required={single:['filename','encoded'],begin:['filename','transferId','size'],append:['transferId','offset','encoded','chunkSha256'],status:['transferId'],commit:['transferId'],abort:['transferId']}[op];
+ const keys=['approved','approvalText','expectedSha256',...required,...(x.operation===undefined?[]:['operation'])];
+ return Object.keys(x).length===keys.length&&keys.every(k=>Object.hasOwn(x,k))&&(op!=='append'||x.encoded.length<=Math.ceil(256*1024/3)*4);
+};
 const localExpected=Object.freeze([...new Set(['read_.system.console.health','read_.web.browser.status','read_.web.browser.inventory',...canonicalWebTools])]);
 export async function invokeNativeConsole(s,name,args,connector=async(endpoint,token)=>{
  const c=new Client({name:'console-browser-node-native-relay',version:'1'});
@@ -231,7 +237,7 @@ export async function invokeNativeConsole(s,name,args,connector=async(endpoint,t
 }){
  const mutation=name.startsWith('write.');let dispatched=false,c;
  const deny=status=>({ok:false,status,node_id:s.nodeId,hostname:s.hostname,native_console:true,mutation_attempted:dispatched&&mutation,outcome_unknown:dispatched&&mutation,automatic_retry_allowed:false});
- if(!s.native||!s.nativeToken||(!localExpected.includes(name)&&name!==ARTIFACT_IMPORT)||Object.hasOwn(args,'nodeId')||(name===ARTIFACT_IMPORT&&!artifactInput.safeParse(args).success)||(canonicalWebTools.includes(name)&&args.browserSession!=='visible'))return deny('NODE_NATIVE_TOOL_DENIED');
+ if(!s.native||!s.nativeToken||(!localExpected.includes(name)&&name!==ARTIFACT_IMPORT)||Object.hasOwn(args,'nodeId')||(name===ARTIFACT_IMPORT&&!validArtifactInput(args))||(canonicalWebTools.includes(name)&&args.browserSession!=='visible'))return deny('NODE_NATIVE_TOOL_DENIED');
  try{
   c=await connector(s.native.endpoint,s.nativeToken);
   if(c.getServerVersion()?.name!=='console-browser-consumer')fail('NODE_NATIVE_CONSOLE_IDENTITY');
@@ -239,6 +245,7 @@ export async function invokeNativeConsole(s,name,args,connector=async(endpoint,t
   const artifact=tools.some(t=>t.name===ARTIFACT_IMPORT),expected=artifact?[...localExpected,ARTIFACT_IMPORT]:localExpected;
   if(tools.length!==expected.length||new Set(tools.map(t=>t.name)).size!==tools.length||tools.some(t=>!expected.includes(t.name)||t.annotations?.readOnlyHint!==t.name.startsWith('read_.')||/definitions could not be loaded/i.test(t.description||'')))fail('NODE_NATIVE_CONSOLE_CATALOG');
   if(name===ARTIFACT_IMPORT&&!artifact)return deny('NODE_NATIVE_ARTIFACT_IMPORT_NOT_CONFIGURED');
+  if(name===ARTIFACT_IMPORT&&args.operation&&!tools.some(t=>t.name===ARTIFACT_IMPORT&&Object.hasOwn(t.inputSchema?.properties??{},'operation')))return deny('NODE_NATIVE_ARTIFACT_TRANSFER_NOT_CONFIGURED');
   dispatched=true;
   const r=await c.callTool({name,arguments:args},undefined,{timeout:85000});
   // The canonical Console guard updates its final text after local postcondition
@@ -260,7 +267,7 @@ function nodeServer(s){
  for(const name of ['read_.web.browser.inventory',...(!s.native?['read_.web.browser.targets']:[])])read(name,z.object({}).strict(),async()=>{const b=await browserState(s);return {ok:true,status:'NODE_BROWSER_INVENTORY_READY',...base(s),targets:b.targets.slice(0,100).map(t=>({targetId:t.id,title:t.title,url:t.url})),visibility_verified:false,user_interaction_ready:false};});
  for(const view of s.native?[]:['dom','form'])read('read_.web.page.capture.'+view,z.object({targetId,browserSession:z.literal('visible')}).strict(),input=>capture(s,input.targetId,view));
  if(s.native)for(const name of canonicalWebTools)mcp.registerTool(name,{description:'Existing native Console Web operation; local canonical schema, approval and revision checks enforce admission.',inputSchema:z.object({browserSession:z.literal('visible')}).passthrough(),annotations:{readOnlyHint:name.startsWith('read_.'),idempotentHint:false}},async input=>result(await invokeNativeConsole(s,name,input)));
- if(s.native)mcp.registerTool(ARTIFACT_IMPORT,{description:'Explicitly approved PDF import into this node’s dedicated upload root; no browser or form action.',inputSchema:artifactInput,annotations:{readOnlyHint:false,idempotentHint:false}},async input=>result(await invokeNativeConsole(s,ARTIFACT_IMPORT,input)));
+ if(s.native)mcp.registerTool(ARTIFACT_IMPORT,{description:'Explicitly approved PDF import, including begin/append/status/commit/abort for a bounded resumable transfer into this node’s upload root; no browser or form action.',inputSchema:artifactInput,annotations:{readOnlyHint:false,idempotentHint:false}},async input=>result(await invokeNativeConsole(s,ARTIFACT_IMPORT,input)));
  if(s.fixture)mcp.registerTool('write.web.node.fixture.action',{description:'Perform one exact confirmed action on the pinned local qualification fixture; never submits externally.',inputSchema:fixtureArgs,annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false}},async input=>result(await fixtureAction(s,input)));
  return mcp;
 }
@@ -272,7 +279,7 @@ export function createNodeServer(s){
   const peer=req.socket.getPeerCertificate(),fp=peer?.fingerprint256?.replaceAll(':','').toLowerCase();
   const a=req.headers.authorization;
   if(!req.socket.authorized||fp!==s.clientFingerprint||typeof a!=='string'||!/^Bearer [a-f0-9]{64}$/.test(a)||!timingSafeEqual(Buffer.from(a.slice(7)),Buffer.from(s.token)))return send(401,{error:'NODE_AUTH_REQUIRED'});
-  let body;try{const chunks=[];let n=0;for await(const c of req){n+=c.length;if(n>8*1024*1024+4096)return send(413,{error:'BODY_LIMIT'});chunks.push(c);}body=JSON.parse(Buffer.concat(chunks));if(!obj(body))return send(400,{error:'BAD_REQUEST'});if(n>65536&&!(s.native&&body.method==='tools/call'&&body.params?.name===ARTIFACT_IMPORT&&artifactInput.safeParse(body.params.arguments).success))return send(413,{error:'BODY_LIMIT'});}catch{return send(400,{error:'BAD_REQUEST'});}
+  let body;try{const chunks=[];let n=0;for await(const c of req){n+=c.length;if(n>8*1024*1024+4096)return send(413,{error:'BODY_LIMIT'});chunks.push(c);}body=JSON.parse(Buffer.concat(chunks));if(!obj(body))return send(400,{error:'BAD_REQUEST'});if(n>65536&&!(s.native&&body.method==='tools/call'&&body.params?.name===ARTIFACT_IMPORT&&validArtifactInput(body.params.arguments)))return send(413,{error:'BODY_LIMIT'});}catch{return send(400,{error:'BAD_REQUEST'});}
   const m=nodeServer(s),t=new StreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true});
   res.once('close',()=>{void t.close().catch(()=>{});void m.close().catch(()=>{});});
   try{await m.connect(t);await t.handleRequest(req,res,body);}catch{if(!res.headersSent)send(500,{error:'NODE_PROTOCOL_FAILURE'});else res.destroy();}
