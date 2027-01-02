@@ -9,6 +9,8 @@ import { promisify } from 'node:util';
 import path from 'node:path';
 import os from 'node:os';
 import { pathToFileURL } from 'node:url';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
@@ -33,7 +35,7 @@ export async function loadNodeSite(filename){
  if(process.platform!=='linux'||process.getuid()===0)fail('NODE_SERVICE_NONROOT');
  const site=JSON.parse(await protectedFile(filename));
  const keys=['nodeId','hostname','owner','bindHost','listenPort','cdpPort','profileRoot','browserExecutable','display','xauthority','caFile','certFile','keyFile','clientFingerprint','tokenFile'];
- if(!(only(site,keys)||only(site,[...keys,'fixture']))||!id(site.nodeId)||site.hostname!==os.hostname()||site.owner!==os.userInfo().username||!ipv4Private(site.bindHost)||
+ if(!(only(site,keys)||only(site,[...keys,'fixture'])||only(site,[...keys,'native']))||!id(site.nodeId)||site.hostname!==os.hostname()||site.owner!==os.userInfo().username||!ipv4Private(site.bindHost)||
     ![site.listenPort,site.cdpPort].every(p=>Number.isInteger(p)&&p>=1024&&p<=65535)||site.listenPort===site.cdpPort||
     ![site.profileRoot,site.browserExecutable,site.xauthority].every(canon)||!/^:\d{1,3}$/.test(site.display)||!hex(site.clientFingerprint))fail('NODE_SITE_INVALID');
  const home=os.homedir();
@@ -47,7 +49,12 @@ export async function loadNodeSite(filename){
   if(!only(site.fixture,['path','sha256'])||!canon(site.fixture.path)||!site.fixture.path.startsWith('/opt/')||!hex(site.fixture.sha256)||
      createHash('sha256').update(await protectedFile(site.fixture.path)).digest('hex')!==site.fixture.sha256)fail('NODE_FIXTURE_POLICY_INVALID');
  }
- return {...site,ca,cert,key,token};
+ let nativeToken;
+ if(site.native!==undefined){
+  if(!only(site.native,['endpoint','tokenFile'])||!/^http:\/\/127\.0\.0\.1:(\d{4,5})\/mcp$/.test(site.native.endpoint)||[site.cdpPort,site.listenPort,3333,3334,3335,3336,3337,8793].includes(Number(new URL(site.native.endpoint).port))||Number(new URL(site.native.endpoint).port)>65535||site.native.tokenFile===site.tokenFile)fail('NODE_NATIVE_CONSOLE_CONFIGURATION');
+  nativeToken=(await protectedFile(site.native.tokenFile,true)).toString().trim();if(!hex(nativeToken)||nativeToken===token)fail('NODE_NATIVE_CONSOLE_CREDENTIAL');
+ }
+ return {...site,ca,cert,key,token,nativeToken};
 }
 const result=v=>({structuredContent:v,content:[{type:'text',text:JSON.stringify(v)}]});
 const base=s=>({node_id:s.nodeId,hostname:s.hostname,execution_authorized:false,mutation_attempted:false});
@@ -192,15 +199,60 @@ async function fixtureAction(s,input){
  finally{page?.close();fixtureBusy=false;}
 }
 export const NODE_TOOLS=Object.freeze(['read_.system.console.node.status','read_.web.browser.status','read_.web.browser.inventory','read_.web.browser.targets','read_.web.page.capture.dom','read_.web.page.capture.form']);
+const canonicalWebTools=Object.freeze([
+  "read_.web.browser.targets",
+  "write.web.browser.bind",
+  "write.web.target.open",
+  "write.web.job.open",
+  "read_.web.chatgpt.snapshot",
+  "read_.web.page.capture",
+  "read_.web.page.capture.dom",
+  "read_.web.page.capture.form",
+  "read_.web.page.wait",
+  "read_.web.form.inspect",
+  "write.web.page.click",
+  "read_.web.form.extract",
+  "write.web.form.proposal.preview",
+  "write.web.form.fill",
+  "write.web.form.upload",
+  "write.web.form.review.snapshot",
+  "write.web.form.submit",
+]);
+const localExpected=Object.freeze([...new Set(['read_.system.console.health','read_.web.browser.status','read_.web.browser.inventory',...canonicalWebTools])]);
+export async function invokeNativeConsole(s,name,args,connector=async(endpoint,token)=>{
+ const c=new Client({name:'console-browser-node-native-relay',version:'1'});
+ try{await c.connect(new StreamableHTTPClientTransport(new URL(endpoint),{requestInit:{headers:{authorization:'Bearer '+token},redirect:'error'}}),{timeout:10000});return c;}
+ catch(e){await c.close().catch(()=>{});throw e;}
+}){
+ const mutation=name.startsWith('write.');let dispatched=false,c;
+ const deny=status=>({ok:false,status,node_id:s.nodeId,hostname:s.hostname,native_console:true,mutation_attempted:dispatched&&mutation,outcome_unknown:dispatched&&mutation,automatic_retry_allowed:false});
+ if(!s.native||!s.nativeToken||!localExpected.includes(name)||Object.hasOwn(args,'nodeId')||(canonicalWebTools.includes(name)&&args.browserSession!=='visible'))return deny('NODE_NATIVE_TOOL_DENIED');
+ try{
+  c=await connector(s.native.endpoint,s.nativeToken);
+  if(c.getServerVersion()?.name!=='console-browser-consumer')fail('NODE_NATIVE_CONSOLE_IDENTITY');
+  const tools=(await c.listTools({}, {timeout:10000})).tools;
+  if(tools.length!==localExpected.length||new Set(tools.map(t=>t.name)).size!==tools.length||tools.some(t=>!localExpected.includes(t.name)||t.annotations?.readOnlyHint!==t.name.startsWith('read_.')||/definitions could not be loaded/i.test(t.description||'')))fail('NODE_NATIVE_CONSOLE_CATALOG');
+  dispatched=true;
+  const r=await c.callTool({name,arguments:args},undefined,{timeout:85000});
+  // The canonical Console guard updates its final text after local postcondition
+  // proof. Never use an earlier worker structuredContent as a success oracle.
+  if(!Array.isArray(r.content)||r.content.length!==1||r.content[0].type!=='text'||r.content[0].text.length>512*1024)fail('NODE_NATIVE_CONSOLE_RESULT');
+  const v=JSON.parse(r.content[0].text);
+  if(!obj(v)||typeof v.ok!=='boolean'||(r.isError===true&&v.ok===true))fail('NODE_NATIVE_CONSOLE_RESULT');
+  return {...v,node_id:s.nodeId,hostname:s.hostname,native_console:true,automatic_retry_allowed:false};
+ }catch{return deny(dispatched?'NODE_NATIVE_OUTCOME_UNVERIFIED':'NODE_NATIVE_CONSOLE_UNAVAILABLE');}
+ finally{await c?.close().catch(()=>{});}
+}
 function nodeServer(s){
  const mcp=new McpServer({name:'console-browser-node',version:'1'});
  const read=(name,schema,fn)=>mcp.registerTool(name,{description:'Node-local read-only atomic browser operation; no mutation authority.',inputSchema:schema,annotations:{readOnlyHint:true}},async input=>{
   try{return result(await fn(input));}catch(e){return result({ok:false,status:/^[A-Z0-9_]{1,100}$/.test(e.message)?e.message:'NODE_ATOMIC_UNAVAILABLE',...base(s)});}
  });
- read('read_.system.console.node.status',z.object({}).strict(),async()=>({ok:true,status:'CONSOLE_BROWSER_NODE_READY',...base(s),pid:process.pid,scope:s.fixture?'read-plus-fixture':'read-only',fixture_test_authorized:Boolean(s.fixture)}));
+ read('read_.system.console.node.status',z.object({}).strict(),async()=>{const ready=s.native?(await invokeNativeConsole(s,'read_.system.console.health',{})).ok===true:false;return {ok:!s.native||ready,status:'CONSOLE_BROWSER_NODE_READY',...base(s),pid:process.pid,scope:s.native?'native-console':s.fixture?'read-plus-fixture':'read-only',fixture_test_authorized:Boolean(s.fixture),native_console_ready:ready};});
  read('read_.web.browser.status',z.object({}).strict(),async()=>{const b=await browserState(s);return {ok:true,status:'NODE_CDP_CONNECTED',...base(s),browser_pid:b.pid,page_target_count:b.targets.length,visibility_verified:false,user_interaction_ready:false};});
- for(const name of ['read_.web.browser.inventory','read_.web.browser.targets'])read(name,z.object({}).strict(),async()=>{const b=await browserState(s);return {ok:true,status:'NODE_BROWSER_INVENTORY_READY',...base(s),targets:b.targets.slice(0,100).map(t=>({targetId:t.id,title:t.title,url:t.url})),visibility_verified:false,user_interaction_ready:false};});
- for(const view of ['dom','form'])read('read_.web.page.capture.'+view,z.object({targetId,browserSession:z.literal('visible')}).strict(),input=>capture(s,input.targetId,view));
+ for(const name of ['read_.web.browser.inventory',...(!s.native?['read_.web.browser.targets']:[])])read(name,z.object({}).strict(),async()=>{const b=await browserState(s);return {ok:true,status:'NODE_BROWSER_INVENTORY_READY',...base(s),targets:b.targets.slice(0,100).map(t=>({targetId:t.id,title:t.title,url:t.url})),visibility_verified:false,user_interaction_ready:false};});
+ for(const view of s.native?[]:['dom','form'])read('read_.web.page.capture.'+view,z.object({targetId,browserSession:z.literal('visible')}).strict(),input=>capture(s,input.targetId,view));
+ if(s.native)for(const name of canonicalWebTools)mcp.registerTool(name,{description:'Existing native Console Web operation; local canonical schema, approval and revision checks enforce admission.',inputSchema:z.object({browserSession:z.literal('visible')}).passthrough(),annotations:{readOnlyHint:name.startsWith('read_.'),idempotentHint:false}},async input=>result(await invokeNativeConsole(s,name,input)));
  if(s.fixture)mcp.registerTool('write.web.node.fixture.action',{description:'Perform one exact confirmed action on the pinned local qualification fixture; never submits externally.',inputSchema:fixtureArgs,annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false}},async input=>result(await fixtureAction(s,input)));
  return mcp;
 }
@@ -223,6 +275,6 @@ if(process.argv[1]&&path.resolve(process.argv[1])===new URL(import.meta.url).pat
   const s=await loadNodeSite(process.argv[2]),server=createNodeServer(s);
   await new Promise((ok,no)=>{server.once('error',no);server.listen(s.listenPort,s.bindHost,ok);});
   for(const sig of ['SIGINT','SIGTERM'])process.once(sig,()=>server.close(()=>process.exit(0)));
-  console.log(JSON.stringify({status:'CONSOLE_BROWSER_NODE_LISTENING',node_id:s.nodeId,mutation_authorized:false}));
+  console.log(JSON.stringify({status:'CONSOLE_BROWSER_NODE_LISTENING',node_id:s.nodeId,mutation_authorized:Boolean(s.native)}));
  }catch(e){console.error('CONSOLE_BROWSER_NODE_START_DENIED:'+(/^[A-Z0-9_]+$/.test(e.message)?e.message:'ENVIRONMENT'));process.exitCode=1;}
 }
