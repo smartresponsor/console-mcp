@@ -28,6 +28,9 @@ export async function scanConsoleRegistrations(root) {
   for (const [file, source] of sources) {
     const functionCalls = collectFunctionCalls(source);
     const variableInitializers = collectVariableInitializers(source);
+    for (const [name, initializer] of await importedLiteralArrays(source, path.join(toolDir,file), runtimeModules)) {
+      if (!variableInitializers.has(name)) variableInitializers.set(name, initializer);
+    }
 
     const visit = (node) => {
       if (!ts.isCallExpression(node)) {
@@ -97,6 +100,40 @@ function collectFunctionCalls(source) {
   };
   visit(source);
   return calls;
+}
+
+// Resolve only directly imported, exported const literal string arrays from
+// the already-reachable TypeScript runtime closure. Never execute modules or
+// infer an arbitrary dynamic declaration from quoted source text.
+async function importedLiteralArrays(source, file, runtimeModules) {
+  const result = new Map();
+  for (const statement of source.statements) {
+    if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier) ||
+        !statement.moduleSpecifier.text.startsWith(".") || statement.importClause?.isTypeOnly ||
+        !statement.importClause?.namedBindings || !ts.isNamedImports(statement.importClause.namedBindings)) continue;
+    const resolved = ts.resolveModuleName(statement.moduleSpecifier.text, file, {
+      module:ts.ModuleKind.NodeNext,moduleResolution:ts.ModuleResolutionKind.NodeNext,
+    },ts.sys).resolvedModule;
+    const imported=resolved && path.resolve(resolved.resolvedFileName);
+    if (!imported || !runtimeModules.has(imported) || !imported.endsWith(".ts")) continue;
+    const moduleSource=ts.createSourceFile(imported,await readFile(imported,"utf8"),ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
+    for (const binding of statement.importClause.namedBindings.elements) {
+      if (binding.isTypeOnly) continue;
+      const name=(binding.propertyName??binding.name).text;
+      for (const declaration of moduleSource.statements) {
+        if (!ts.isVariableStatement(declaration) || !(declaration.declarationList.flags&ts.NodeFlags.Const) ||
+            !declaration.modifiers?.some(m=>m.kind===ts.SyntaxKind.ExportKeyword)) continue;
+        for (const item of declaration.declarationList.declarations) {
+          if (!ts.isIdentifier(item.name) || item.name.text!==name || !item.initializer) continue;
+          let initializer=item.initializer;
+          while(ts.isAsExpression(initializer)||ts.isTypeAssertionExpression(initializer)||ts.isParenthesizedExpression(initializer))initializer=initializer.expression;
+          if(ts.isArrayLiteralExpression(initializer)&&initializer.elements.length>0&&
+             initializer.elements.every(e=>ts.isStringLiteral(e)||ts.isNoSubstitutionTemplateLiteral(e)))result.set(binding.name.text,initializer);
+        }
+      }
+    }
+  }
+  return result;
 }
 
 function collectVariableInitializers(source) {

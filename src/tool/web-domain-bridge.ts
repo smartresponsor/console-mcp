@@ -278,7 +278,7 @@ function loadWebDomainDefinitions(): LoadedWebDefinitions {
         || consoleWebDomainToolNames.some((name) => !names.has(name))
         || definitions.some((definition) => !definition.canonicalName?.startsWith("web.")
           || !definition.capabilityName?.startsWith("web."))) {
-      return { path, definitions: [], error: "Canonical Web definitions must contain all 17 unique Web tools." };
+      return { path, definitions: [], error: "Canonical Web definitions must match the complete exact Console Web contract." };
     }
 
     return {
@@ -327,7 +327,7 @@ function attachConsoleExecutionCorrelation(capabilityName: string, rawPayload: u
   };
 }
 
-const pairedGuardedRoutes = new Set(["/connector-sync-execute", "/browser-bind", "/open", "/open-job", "/chatgpt-snapshot", "/page-capture", "/page-capture-dom", "/page-capture-form", "/wait-for-ready", "/inspect", "/extract-form", "/propose", "/fill-after-approval", "/upload-artifact", "/click", "/cookie-reject-optional", "/review-before-submit", "/submit-after-approval"]);
+const pairedGuardedRoutes = new Set(["/connector-sync-execute", "/browser-bind", "/open", "/open-job", "/chatgpt-snapshot", "/page-capture", "/page-capture-dom", "/page-capture-form", "/wait-for-ready", "/page-viewport", "/page-element-inspect", "/page-scroll", "/inspect", "/extract-form", "/propose", "/fill-after-approval", "/upload-artifact", "/click", "/cookie-reject-optional", "/review-before-submit", "/submit-after-approval"]);
 const pairedDiagnosticRoutes = new Set(["/browser-status", "/health-full", "/shared-browser-status", "/connector-sync-plan", "/browser-cdp-targets", "/browser-targets", "/browser-cdp-verify-chatgpt-home", "/browser-cdp-cleanup-plan-chatgpt-home", "/action-evidence-status"]);
 
 export function resolvePairedWebDispatch(route: string, access: "read" | "write", url: URL, token: string, leaseRoot: {identity: string} | null):
