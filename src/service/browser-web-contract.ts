@@ -21,3 +21,6 @@ export const consoleWebDomainToolNames = [
   "write.web.form.review.snapshot",
   "write.web.form.submit",
 ] as const;
+
+// Console-owned filesystem atomic; not a Browser renderer definition.
+export const consoleWebArtifactImportToolName="write.web.artifact.import" as const;

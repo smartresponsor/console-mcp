@@ -86,3 +86,25 @@ multi-node scheduling and active Loop dispatch are deliberately not enabled.
 
 No public node connector or facade is required. Control's independent Browser
 connector can expose the domain service, not the node's raw CDP transport.
+
+## Native desktop artifact import
+
+Native execution nodes may advertise the additional Console-owned atomic
+`write.web.artifact.import` alongside the canonical Web renderer projection.
+It is intentionally not a renderer command: import requires an explicit node ID
+at the Control Browser consumer, `approved: true`, `approvalText: "IMPORT"`,
+a basename PDF filename, complete base64 bytes and exact SHA-256. The target node
+checks its root-owned site manifest and the configured dedicated upload root;
+neither paths nor external URLs are accepted. The response contains only a
+relative `artifactRef`, checksum, size and MIME type. No page is bound or changed.
+The later `web.form.upload` remains a separate guarded action with current
+target/revisions and the returned checksum.
+
+Control and the node relay negotiate exactly the previous native tool catalog
+or that catalog plus this one reviewed atomic. Mixed-version nodes continue
+normal browser operations; import fails closed on an old node. The authenticated
+relay admits an expanded bounded request only for this explicitly validated
+import method; other operations retain the previous request-size bound.
+Never print the encoded PDF or copy it to other nodes. Provision the upload
+directory once with the dedicated shared upload group; the browser worker
+consumes only files admitted in that directory.

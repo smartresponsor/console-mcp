@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import {browserConsumerToolNames,loadBrowserConsumer,BROWSER_ATOMIC_READ_TOOLS} from '../dist/Security/Auth/BrowserConsumer.js';
-import {consoleWebDomainToolNames} from '../dist/service/browser-web-contract.js';
+import {consoleWebDomainToolNames,consoleWebArtifactImportToolName} from '../dist/service/browser-web-contract.js';
 import {validateNodeRegistry} from '../dist/service/remote-browser-node.js';
 import {invokeNativeConsole} from '../ops/browser-node/node-agent.mjs';
 import {enforceVisibleBrowserTools} from '../dist/service/visible-browser-tools.js';
 import {runWithMcpRequestContext} from '../dist/Infrastructure/Diagnostics/RequestContext.js';
-const all=[...new Set([...BROWSER_ATOMIC_READ_TOOLS,...consoleWebDomainToolNames])];
-assert.equal(all.length,23);
+const all=[...new Set([...BROWSER_ATOMIC_READ_TOOLS,...consoleWebDomainToolNames,consoleWebArtifactImportToolName])];
+assert.equal(all.length,24);
 assert.deepEqual([...browserConsumerToolNames(false,'native-desktop')].sort(),all.sort());
 assert.deepEqual([...browserConsumerToolNames(false,'node-router')].sort(),all.sort());
 const token='a'.repeat(64),main='b'.repeat(64),base={CONSOLE_MCP_AUTH_MODE:'bearer',CONSOLE_MCP_BROWSER_CONSUMER:'1',CONSOLE_MCP_BROWSER_CONSUMER_PORT:'50002',CONSOLE_MCP_BROWSER_CONSUMER_TEST_TOKEN:token};
@@ -26,6 +26,15 @@ let r=await invokeNativeConsole(site,'write.web.form.fill',{browserSession:'visi
 assert.equal(r.ok,false);assert.equal(r.status,'WEB_APPROVAL_REQUIRED');assert.equal(r.node_id,'career');assert.deepEqual(received.arguments,{browserSession:'visible',approved:false});
 for(const [name,args] of [['write.dev.console.command.run',{}],['write.web.form.fill',{browserSession:'isolated'}],['write.web.form.fill',{browserSession:'visible',nodeId:'other'}]])assert.equal((await invokeNativeConsole(site,name,args,connector)).status,'NODE_NATIVE_TOOL_DENIED');
 assert.equal(calls,1);
+const pdf={approved:true,approvalText:'IMPORT',filename:'fixture.pdf',encoded:Buffer.from('%PDF-1.4\nfixture').toString('base64'),expectedSha256:'a'.repeat(64)};
+r=await invokeNativeConsole(site,consoleWebArtifactImportToolName,pdf,connector);
+assert.equal(r.node_id,'career');assert.equal(received.name,consoleWebArtifactImportToolName);assert.deepEqual(received.arguments,pdf);
+const oldConnector=async()=>({...await connector(),listTools:async()=>({tools:all.filter(name=>name!==consoleWebArtifactImportToolName).map(name=>({name,annotations:{readOnlyHint:name.startsWith('read_.')}}))})});
+r=await invokeNativeConsole(site,consoleWebArtifactImportToolName,pdf,oldConnector);
+assert.equal(r.status,'NODE_NATIVE_ARTIFACT_IMPORT_NOT_CONFIGURED');assert.equal(r.mutation_attempted,false);
+assert.equal((await invokeNativeConsole(site,consoleWebArtifactImportToolName,{...pdf,approved:false},connector)).status,'NODE_NATIVE_TOOL_DENIED');
+assert.equal((await invokeNativeConsole(site,consoleWebArtifactImportToolName,{...pdf,nodeId:'other'},connector)).status,'NODE_NATIVE_TOOL_DENIED');
+
 r=await invokeNativeConsole(site,'write.web.form.fill',{browserSession:'visible'},async()=>({...await connector(),callTool:async()=>{throw Error('timeout')}}));
 assert.equal(r.outcome_unknown,true);assert.equal(r.automatic_retry_allowed,false);
 r=await invokeNativeConsole(site,'write.web.form.fill',{browserSession:'visible'},async()=>({...await connector(),listTools:async()=>({tools:[]})}));
