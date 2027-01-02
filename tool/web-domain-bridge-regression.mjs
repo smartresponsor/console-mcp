@@ -89,6 +89,9 @@ try {
   assert.deepEqual(parsed.expectedOutcome,expectedOutcome);
   assert.equal(submitSchema.safeParse({approved:true,approvalText:'SUBMIT',expectedOutcome:{url:expectedOutcome.url}}).success,false);
   const inputs = {
+    'read_.web.page.viewport': { targetId:'a'.repeat(32) },
+    'read_.web.page.element.inspect': { targetId:'a'.repeat(32),selector:'#fixture' },
+    'write.web.page.scroll': {expectedTargetId:'a'.repeat(32),expectedPageRevision:'b'.repeat(64),expectedFormRevision:'c'.repeat(64),direction:'down',amount:300},
     'write.web.target.open': { url: 'https://example.invalid/fixture' },
     'write.web.job.open': { url: 'https://example.invalid/fixture' },
     'write.web.form.proposal.preview': { fields: [] },
@@ -215,7 +218,7 @@ try {
     assert.equal(outcome.disposition, disposition);
     assert.equal(outcome.automaticRetryAllowed, false);
   }
-  console.log('Web domain bridge: PASS (17 schemas/routes, worker authentication, correlation, approval preservation, loopback guard, outcomes)');
+  console.log('Web domain bridge: PASS (20 schemas/routes, worker authentication, correlation, approval preservation, loopback guard, outcomes)');
 } finally {
   if (oldUrl === undefined) delete process.env.BROWSER_MCP_BROWSER_WORKER_URL; else process.env.BROWSER_MCP_BROWSER_WORKER_URL = oldUrl;
   if (oldVisibleUrl === undefined) delete process.env.BROWSER_MCP_VISIBLE_WORKER_URL; else process.env.BROWSER_MCP_VISIBLE_WORKER_URL = oldVisibleUrl;

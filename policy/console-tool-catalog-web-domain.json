@@ -76,6 +76,24 @@
       "allowMutationRegistration": false
     },
     {
+      "canonicalName": "read_.web.page.viewport",
+      "risk": "read_",
+      "domain": "web",
+      "technology": "domain",
+      "mixedRisk": false,
+      "mutatesBrowser": false,
+      "allowMutationRegistration": false
+    },
+    {
+      "canonicalName": "read_.web.page.element.inspect",
+      "risk": "read_",
+      "domain": "web",
+      "technology": "domain",
+      "mixedRisk": false,
+      "mutatesBrowser": false,
+      "allowMutationRegistration": false
+    },
+    {
       "canonicalName": "read_.web.page.wait",
       "risk": "read_",
       "domain": "web",
@@ -92,6 +110,15 @@
       "mixedRisk": false,
       "mutatesBrowser": false,
       "allowMutationRegistration": false
+    },
+    {
+      "canonicalName": "write.web.page.scroll",
+      "risk": "write",
+      "domain": "web",
+      "technology": "domain",
+      "mixedRisk": false,
+      "mutatesBrowser": true,
+      "allowMutationRegistration": true
     },
     {
       "canonicalName": "write.web.page.click",

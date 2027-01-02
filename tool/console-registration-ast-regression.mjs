@@ -95,6 +95,16 @@ function registerParameterized(server: any, name: string): void {
   assert.equal(shorthandInventory.unresolved.length, 1, "Unknown shorthand value must remain unresolved");
   assert.match(shorthandInventory.unresolved[0].reason, /dynamicName/);
 
+  // A shared literal contract can be moved outside src/tool without weakening validation.
+  await writeFile(path.join(tempRoot,"src","shared.ts"),
+    'export const names=["read_.shared.viewport","write.shared.scroll"] as const; export const dynamic=[unknown];');
+  await writeFile(path.join(toolDir,"imported.ts"),
+    'import {names as tools,dynamic} from "../shared.js"; for(const n of tools){server.registerTool(n,{},handler);} for(const n of dynamic){server.registerTool(n,{},handler);}');
+  await writeFile(path.join(tempRoot,"src","index.ts"),'import "./tool/imported.js";');
+  const imported=await scanConsoleRegistrations(tempRoot);
+  assert.deepEqual(imported.registeredNames,["read_.shared.viewport","write.shared.scroll"]);
+  assert.equal(imported.unresolved.length,1);
+
   await writeFile(path.join(tempRoot, "src", "index.ts"), 'import "./tool/missing.js";');
   await assert.rejects(scanConsoleRegistrations(tempRoot), /Unresolved runtime import/);
 

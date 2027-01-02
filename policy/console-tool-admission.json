@@ -2024,6 +2024,30 @@
       "source": "policy/console-tool-catalog-web-domain.json"
     },
     {
+      "name": "read_.web.page.element.inspect",
+      "kind": "atomic",
+      "risk": "read_",
+      "consumers": [
+        "chatgpt",
+        "codex",
+        "runner"
+      ],
+      "lifecycle": "admitted",
+      "source": "policy/console-tool-catalog-web-domain.json"
+    },
+    {
+      "name": "read_.web.page.viewport",
+      "kind": "atomic",
+      "risk": "read_",
+      "consumers": [
+        "chatgpt",
+        "codex",
+        "runner"
+      ],
+      "lifecycle": "admitted",
+      "source": "policy/console-tool-catalog-web-domain.json"
+    },
+    {
       "name": "read_.web.page.wait",
       "kind": "atomic",
       "risk": "read_",
@@ -3820,6 +3844,18 @@
     },
     {
       "name": "write.web.page.click",
+      "kind": "atomic",
+      "risk": "write",
+      "consumers": [
+        "chatgpt",
+        "codex",
+        "runner"
+      ],
+      "lifecycle": "admitted",
+      "source": "policy/console-tool-catalog-web-domain.json"
+    },
+    {
+      "name": "write.web.page.scroll",
       "kind": "atomic",
       "risk": "write",
       "consumers": [

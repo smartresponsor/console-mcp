@@ -6,7 +6,7 @@ import {invokeNativeConsole} from '../ops/browser-node/node-agent.mjs';
 import {enforceVisibleBrowserTools} from '../dist/service/visible-browser-tools.js';
 import {runWithMcpRequestContext} from '../dist/Infrastructure/Diagnostics/RequestContext.js';
 const all=[...new Set([...BROWSER_ATOMIC_READ_TOOLS,...consoleWebDomainToolNames])];
-assert.equal(all.length,20);
+assert.equal(all.length,23);
 assert.deepEqual([...browserConsumerToolNames(false,'native-desktop')].sort(),all.sort());
 assert.deepEqual([...browserConsumerToolNames(false,'node-router')].sort(),all.sort());
 const token='a'.repeat(64),main='b'.repeat(64),base={CONSOLE_MCP_AUTH_MODE:'bearer',CONSOLE_MCP_BROWSER_CONSUMER:'1',CONSOLE_MCP_BROWSER_CONSUMER_PORT:'50002',CONSOLE_MCP_BROWSER_CONSUMER_TEST_TOKEN:token};
