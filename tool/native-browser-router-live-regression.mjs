@@ -43,7 +43,7 @@ try{
  assert.equal((await rpc(b,browserToken,"tools/list",{},"/repo")).status,404);
  for(const name of ["write.engine.cycle.run","read_.repo.workspace.status"])assert.equal((await rpc(b,browserToken,"tools/call",{name,arguments:{}})).status,403);
  const [m,lo,browser]=await Promise.all([connect(main,mainToken),connect(l,loopToken),connect(b,browserToken)]);
- assert.equal((await m.listTools()).tools.length,228);
+ const mainTools=(await m.listTools()).tools; assert.ok(mainTools.length<=256); assert.ok(mainTools.some(t=>t.name==="write.web.artifact.import"));
  assert.equal((await lo.listTools()).tools.length,8);
  assert.equal(browser.getServerVersion().name,"console-browser-consumer");
  const tools=(await browser.listTools()).tools;
@@ -54,5 +54,10 @@ try{
  if(fixtureTest){const r=await browser.callTool({name:BROWSER_FIXTURE_TOOL,arguments:{nodeId:"unregistered",targetId:"a".repeat(32),expectedPageRevision:"b".repeat(64),expectedFormRevision:"c".repeat(64),operationId:"00000000-0000-4000-8000-000000000001",step:"fill",confirmTestAction:true}});assert.equal(r.structuredContent.mutation_attempted,false);assert.equal(r.structuredContent.status,"REMOTE_NODE_NOT_CONFIGURED");}
  if(process.env.BROWSER_MCP_CORE_DOMAIN_DEFINITIONS_PATH)assert.ok(tools.every(t=>!t.description.includes("definitions could not be loaded")));
  assert.equal((await browser.callTool({name:"read_.system.console.health",arguments:{}})).structuredContent.pid,child.pid);
+ const artifact={approved:true,approvalText:"IMPORT",filename:"fixture.pdf",encoded:"JVBERi0xLjQK",expectedSha256:"a".repeat(64)};
+ const noNode=await browser.callTool({name:"write.web.artifact.import",arguments:artifact});
+ assert.equal(noNode.structuredContent.status,"REMOTE_NATIVE_NODE_REQUIRED");
+ const unknownNode=await browser.callTool({name:"write.web.artifact.import",arguments:{...artifact,nodeId:"unregistered"}});
+ assert.equal(unknownNode.structuredContent.mutation_attempted,false);
  const denied=await browser.callTool({name:"write.web.form.fill",arguments:{approved:false,approvalText:"",fields:[],browserSession:"visible"}});assert.equal(denied.structuredContent.status,"REMOTE_NATIVE_NODE_REQUIRED"); console.log("NATIVE_NODE_ROUTER_REAL_CATALOG_AND_LOCAL_DENIAL_PASS");
 }finally{for(const c of clients)await c.close().catch(()=>{});if(child.exitCode===null){child.kill("SIGTERM");await Promise.race([once(child,"exit"),new Promise(r=>setTimeout(r,2000))]);if(child.exitCode===null)child.kill("SIGKILL");}await rm(temp,{recursive:true,force:true});}

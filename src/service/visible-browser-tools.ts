@@ -3,6 +3,7 @@ import { invokeRemoteNativeBrowserNode, REMOTE_BROWSER_READ_TOOLS } from "./remo
 import { isWindowsWebAuthTool, withWindowsWebAuthAdmission, windowsWebAuthQuarantined } from "./windows-web-auth.js";
 import { acquireVisibleProcessLease, runWithHeldVisibleProcessLease, runWithDelegatedAdmissionPin, type ProcessLease } from "./visible-browser-process-lock.js";
 import { consoleWebDomainToolNames } from "../tool/web-domain-bridge.js";
+import { consoleWebArtifactImportToolName } from "./browser-web-contract.js";
 import { resolveWebFailureReason } from "../Consumer/Web/WebFailureReason.js";
 import { classifyWebConsumerOutcome } from "../Consumer/Web/WebOutcomePolicy.js";
 import { assessBrowserAuthContinuity } from "./browser-auth-continuity.js";
@@ -244,14 +245,15 @@ export function enforceVisibleBrowserTools(server: McpServer, probes: {
           // authority, not to this host's CDP/lease. Never send mutation or workflow
           // operations to the remote read adapter; quarantine still applies.
           const nativeRemoteProfile=process.env.CONSOLE_MCP_BROWSER_CONSUMER_MODE==="node-router"&&getMcpRequestContext()?.browserBindingScope?.startsWith("browser-consumer:");
-          if(nativeRemoteProfile&&consoleWebDomainToolNames.some(n=>n===name)&&input.nodeId===undefined)
+          const nativeAtomic=name===consoleWebArtifactImportToolName||consoleWebDomainToolNames.some(n=>n===name);
+          if(nativeRemoteProfile&&nativeAtomic&&input.nodeId===undefined)
             return workflowDenied("REMOTE_NATIVE_NODE_REQUIRED");
           if(input.nodeId!==undefined){
             const denied=secretDenial();if(denied)return denied;
-            if(nativeRemoteProfile&&typeof input.nodeId==="string"&&consoleWebDomainToolNames.some(n=>n===name)){
+            if(nativeRemoteProfile&&typeof input.nodeId==="string"&&nativeAtomic){
               const {nodeId,...nativeArgs}=input;
               if(nativeArgs.browserSession!==undefined&&nativeArgs.browserSession!=="visible")return workflowDenied("REMOTE_NATIVE_VISIBLE_REQUIRED");
-              const body=await invokeRemoteNativeBrowserNode(nodeId,name,{...nativeArgs,browserSession:"visible"});
+              const body=await invokeRemoteNativeBrowserNode(nodeId,name,name===consoleWebArtifactImportToolName?nativeArgs:{...nativeArgs,browserSession:"visible"});
               if(body!==null)return workflowReply(body);
             }
             if(name==="write.web.node.fixture.action"){

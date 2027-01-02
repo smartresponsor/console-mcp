@@ -5,7 +5,7 @@ import type { BearerAuthConfig } from "./ConsoleAuth.js";
 import type { PrivateTunnel } from "./PrivateTunnel.js";
 import { PRIVATE_SCOPE } from "./PrivateTunnel.js";
 import { readConsoleSystemdCredential } from "./LocalSystemdCredential.js";
-import { consoleWebDomainToolNames } from "../../service/browser-web-contract.js";
+import { consoleWebDomainToolNames, consoleWebArtifactImportToolName } from "../../service/browser-web-contract.js";
 import { getToolAdmissionDeclaration } from "../../engine/tool-admission.js";
 
 // Browser domain consumer is a separate principal, not a public facade or Loop.
@@ -74,7 +74,7 @@ export function browserAtomicReadToolNames():Set<string>{
 
 export function browserConsumerToolNames(fixtureTest:boolean,mode:"read"|"node-router"|"native-desktop"="read"):Set<string>{
  const names=browserAtomicReadToolNames();
- if(mode!=="read")for(const name of consoleWebDomainToolNames){const d=getToolAdmissionDeclaration(name);if(!["atomic","domainCapability"].includes(d.kind)||d.lifecycle!=="admitted"||!d.consumers.includes("runner"))throw Error("BROWSER_NATIVE_ADMISSION_INVALID");names.add(name);}
+ if(mode!=="read")for(const name of [...consoleWebDomainToolNames,consoleWebArtifactImportToolName]){const d=getToolAdmissionDeclaration(name);if(!["atomic","domainCapability"].includes(d.kind)||d.lifecycle!=="admitted"||!d.consumers.includes("runner"))throw Error("BROWSER_NATIVE_ADMISSION_INVALID");names.add(name);}
  if(fixtureTest){const d=getToolAdmissionDeclaration(BROWSER_FIXTURE_TOOL);if(d.kind!=="atomic"||d.lifecycle!=="experimental")throw Error("BROWSER_FIXTURE_ADMISSION_INVALID");names.add(BROWSER_FIXTURE_TOOL);}
  return names;
 }

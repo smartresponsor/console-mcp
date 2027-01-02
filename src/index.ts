@@ -627,7 +627,7 @@ function createProfileServer(profile: RuntimeProfile) {
     const methodObservations: McpMethodObservation[] = [];
     try {
       const bodyStarted = Date.now();
-      const body = await readJsonBody(req);
+      const body = await readJsonBody(req, internalBrowser ? 8*1024*1024+4096 : undefined);
       mcpTrace.timings.body_read_ms = Date.now() - bodyStarted;
       const selectedProjection=profile.projectionOverride ?? facadeProjection ?? (transportFacadeRequest ? transportFacadeProjection :
           releaseFacadeRequest ? releaseFacadeProjection : repoFacadeRequest ? repoFacadeProjection : consumerProjections[consumer]);
@@ -1165,10 +1165,12 @@ function recordToolsListAudit(body: unknown, consumer: ConsumerName, req: Incomi
   }
 }
 
-async function readJsonBody(req: IncomingMessage): Promise<unknown> {
-  const chunks: Buffer[] = [];
+async function readJsonBody(req: IncomingMessage, limit?:number): Promise<unknown> {
+  const chunks: Buffer[] = [];let size=0;
   for await (const chunk of req) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    const b=Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);size+=b.length;
+    if(limit!==undefined&&size>limit)throw Error("BROWSER_CONSUMER_BODY_LIMIT");
+    chunks.push(b);
   }
 
   const raw = Buffer.concat(chunks).toString("utf8").trim();
