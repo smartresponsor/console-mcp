@@ -34,6 +34,12 @@ try {
     const r=await client.callTool({name:'write.web.browser.bind',arguments:{targetId:t,...(session?{browserSession:session}:{})}});
     const d=JSON.parse(r.content[0].text);
     if(expected)assert.equal(d.evidence?.verificationStage,expected,label);else assert.notEqual(d.evidence?.verificationStage,'EXACT_TAB_PRECONDITION_UNVERIFIED',label);
+    const tr=d.foreground_dispatch;
+    assert.equal(tr.revision,'exact-bind-dispatch-v2',label);
+    assert.equal(tr.session,session??'omitted',label);assert.equal(tr.legacy_opt_in,enabled,label);
+    assert.equal(tr.exact_target_argument,true,label);assert.equal(tr.atomic_discovery,true,label);
+    assert.equal(tr.phase,count===1?'recovery_returned':label==='ambiguous'||label==='unknown'?'recovery_selection':'discovery_denied',label);
+    if(count===1)assert.equal(tr.recovery_stage,expected,label);
     assert.equal(inspect,count,label);assert.equal(dispatched,0,label);assert.equal(d.ok,false,label);
     console.log(label,'PASS');
    }finally{await client.close();await srv.close();}
