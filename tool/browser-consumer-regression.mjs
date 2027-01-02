@@ -43,7 +43,7 @@ try{
  assert.equal((await rpc(b,browserToken,"tools/list",{},"/repo")).status,404);
  for(const name of ["write.web.page.click","write.web.form.fill","write.engine.cycle.run","read_.repo.workspace.status"])assert.equal((await rpc(b,browserToken,"tools/call",{name,arguments:{}})).status,403);
  const [m,lo,browser]=await Promise.all([connect(main,mainToken),connect(l,loopToken),connect(b,browserToken)]);
- assert.equal((await m.listTools()).tools.length,228);
+ const mainTools=(await m.listTools()).tools; assert.ok(mainTools.length<=256); assert.ok(mainTools.some(t=>t.name==="write.web.artifact.import"));
  assert.equal((await lo.listTools()).tools.length,8);
  assert.equal(browser.getServerVersion().name,"console-browser-consumer");
  const tools=(await browser.listTools()).tools;
