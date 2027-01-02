@@ -15,7 +15,7 @@ spec.loader.exec_module(m)
 
 def props(**changes):
     p=dict(Id="2",User="1000",Name="alex",Display=":0",Type="x11",Remote="no",
-           Class="user",Active="yes",LockedHint="no")
+           Class="user",Active="yes",LockedHint="no",State="active",Service="gdm-password")
     p.update(changes)
     return p
 
@@ -32,7 +32,7 @@ class Discovery(unittest.TestCase):
         paths={"2":"/org/freedesktop/login1/session/_32"}
         paths.update({"c"+str(i):"/org/freedesktop/login1/session/c"+str(i) for i in range(count-1)})
         native=Mock()
-        native.classify.side_effect=lambda sid: ("x11","user",False) if sid=="2" else ("tty","user",True)
+        native.classify.side_effect=lambda sid: ("x11","user",False,"active") if sid=="2" else ("tty","user",True,"active")
         logind=Mock()
         logind.inventory.return_value=paths
         logind.properties.return_value=props()
@@ -60,10 +60,40 @@ class Discovery(unittest.TestCase):
     def test_ambiguous_graphical_sessions(self):
         n,l,p=self.fixture(2)
         n.classify.side_effect=None
-        n.classify.return_value=("x11","user",False)
+        n.classify.return_value=("x11","user",False,"active")
         with self.assertRaisesRegex(RuntimeError,"Exactly one"):
             self.run_fixture(n,l)
         l.properties.assert_not_called()
+
+    def test_closing_lightdm_sessions_do_not_mask_unique_login(self):
+        n,l,p=self.fixture(3)
+        n.classify.side_effect=lambda sid: ("x11","user",False,"active" if sid=="2" else "closing")
+        l.properties.return_value=props(Service="lightdm")
+        self.assertEqual(self.run_fixture(n,l)["Id"],"2")
+
+    def test_closing_state_drift_denied(self):
+        n,l,p=self.fixture(2)
+        n.classify.side_effect=[("x11","user",False,"active"),("x11","user",False,"closing"),
+                                ("x11","user",False,"active"),("x11","user",False,"online")]
+        with self.assertRaisesRegex(RuntimeError,"inventory changed"):
+            self.run_fixture(n,l)
+    
+    def test_selected_state_mismatch_denied(self):
+        n,l,p=self.fixture(2)
+        l.properties.return_value=props(State="closing")
+        with self.assertRaisesRegex(RuntimeError,"state mismatch"):
+            self.run_fixture(n,l)
+
+    def test_supported_display_manager_authority(self):
+        self.assertEqual(m.expected_xauthority("gdm-password"),"/run/user/1000/gdm/Xauthority")
+        owner=Mock(pw_name="alex",pw_dir="/home/alex")
+        with patch.object(m.pwd,"getpwuid",return_value=owner):
+            self.assertEqual(m.expected_xauthority("lightdm"),"/home/alex/.Xauthority")
+            owner.pw_name="other"
+            with self.assertRaisesRegex(RuntimeError,"account mismatch"):
+                m.expected_xauthority("lightdm")
+        with self.assertRaisesRegex(RuntimeError,"Unsupported"):
+            m.expected_xauthority("unknown")
 
     def test_native_error_never_skipped(self):
         n,l,p=self.fixture()
@@ -80,7 +110,7 @@ class Discovery(unittest.TestCase):
 
     def test_native_classification_changed(self):
         n,l,p=self.fixture(2)
-        n.classify.side_effect=[("x11","user",False),("tty","user",True),("x11","user",False),("x11","user",False)]
+        n.classify.side_effect=[("x11","user",False,"active"),("tty","user",True,"active"),("x11","user",False,"active"),("x11","user",False,"active")]
         with self.assertRaisesRegex(RuntimeError,"inventory changed"):
             self.run_fixture(n,l)
 
