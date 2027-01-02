@@ -5,6 +5,7 @@ import type { BearerAuthConfig } from "./ConsoleAuth.js";
 import type { PrivateTunnel } from "./PrivateTunnel.js";
 import { PRIVATE_SCOPE } from "./PrivateTunnel.js";
 import { readConsoleSystemdCredential } from "./LocalSystemdCredential.js";
+import { consoleWebDomainToolNames } from "../../service/browser-web-contract.js";
 import { getToolAdmissionDeclaration } from "../../engine/tool-admission.js";
 
 // Browser domain consumer is a separate principal, not a public facade or Loop.
@@ -38,14 +39,17 @@ export function requireProtectedBrowserContract(env:NodeJS.ProcessEnv):void{
 
 export const BROWSER_FIXTURE_TOOL="write.web.node.fixture.action";
 export function loadBrowserConsumer(env:NodeJS.ProcessEnv,privateTunnel:PrivateTunnel|null,
-    mainPort:number,isolatedProbe:boolean,loop:{port:number;authConfig:BearerAuthConfig}|null):
-    {port:number;authConfig:BearerAuthConfig;fixtureTest:boolean}|null {
+    mainPort:number,isolatedProbe:boolean,loop:{port:number;authConfig:BearerAuthConfig}|null,siteProfile?:string):
+    {port:number;authConfig:BearerAuthConfig;fixtureTest:boolean;mode:"read"|"node-router"|"native-desktop"}|null {
   const selected=env.CONSOLE_MCP_BROWSER_CONSUMER;
+  const mode=env.CONSOLE_MCP_BROWSER_CONSUMER_MODE??"read";
+  if(!["read","node-router","native-desktop"].includes(mode))throw Error("BROWSER_CONSUMER_MODE_INVALID");
   const suppliedPort=env.CONSOLE_MCP_BROWSER_CONSUMER_PORT;
   const fixtureToken=env.CONSOLE_MCP_BROWSER_CONSUMER_TEST_TOKEN;
   const fixtureTest=env.CONSOLE_MCP_BROWSER_FIXTURE_TEST==="1";
-  if((selected===undefined||selected===""||selected==="0")&&!suppliedPort&&!fixtureToken&&!fixtureTest)return null;
-  if(selected!=="1"||!privateTunnel||!privateTunnel.scopes.includes(PRIVATE_SCOPE.readScope)||(fixtureTest&&!privateTunnel.scopes.includes(PRIVATE_SCOPE.writeScope))||
+  if((selected===undefined||selected===""||selected==="0")&&!suppliedPort&&!fixtureToken&&!fixtureTest&&mode==="read")return null;
+  if(selected!=="1"||(mode==="native-desktop"?(Boolean(privateTunnel)||fixtureTest||(!isolatedProbe&&siteProfile!=="desktop")||env.CONSOLE_MCP_AUTH_MODE!=="bearer"):
+     (!privateTunnel||!privateTunnel.scopes.includes(PRIVATE_SCOPE.readScope)||((fixtureTest||mode==="node-router")&&!privateTunnel.scopes.includes(PRIVATE_SCOPE.writeScope))))||
      process.platform!=="linux"||!suppliedPort||!/^\d{4,5}$/.test(suppliedPort))throw Error("BROWSER_CONSUMER_PROFILE_INVALID");
   const port=Number(suppliedPort);
   if(port<1024||port>65535||[3333,3334,3335,3336,mainPort,loop?.port].includes(port)||
@@ -53,9 +57,9 @@ export function loadBrowserConsumer(env:NodeJS.ProcessEnv,privateTunnel:PrivateT
   if(!isolatedProbe&&fixtureToken)throw Error("BROWSER_CONSUMER_CREDENTIAL_CUSTODY");
   const token=isolatedProbe?fixtureToken:readConsoleSystemdCredential(env,"console-browser-token","BROWSER_CONSUMER_CREDENTIAL_CUSTODY");
   if(!token||!/^[0-9a-f]{64}$/.test(token))throw Error("BROWSER_CONSUMER_CREDENTIAL_INVALID");
-  if(privateTunnel.authConfig.bearerTokens.includes(token)||loop?.authConfig.bearerTokens.includes(token))throw Error("BROWSER_CONSUMER_CREDENTIAL_REUSE_DENIED");
+  if(privateTunnel?.authConfig.bearerTokens.includes(token)||loop?.authConfig.bearerTokens.includes(token)||env.CONSOLE_MCP_BEARER_TOKEN===token||env.CONSOLE_MCP_BEARER_TOKEN_PREVIOUS===token)throw Error("BROWSER_CONSUMER_CREDENTIAL_REUSE_DENIED");
   if(!isolatedProbe)requireProtectedBrowserContract(env);
-  return {port,authConfig:{mode:"bearer",bearerTokens:[token]},fixtureTest};
+  return {port,authConfig:{mode:"bearer",bearerTokens:[token]},fixtureTest,mode:mode as "read"|"node-router"|"native-desktop"};
 }
 
 export function browserAtomicReadToolNames():Set<string>{
@@ -68,8 +72,9 @@ export function browserAtomicReadToolNames():Set<string>{
   return names;
 }
 
-export function browserConsumerToolNames(fixtureTest:boolean):Set<string>{
+export function browserConsumerToolNames(fixtureTest:boolean,mode:"read"|"node-router"|"native-desktop"="read"):Set<string>{
  const names=browserAtomicReadToolNames();
+ if(mode!=="read")for(const name of consoleWebDomainToolNames){const d=getToolAdmissionDeclaration(name);if(!["atomic","domainCapability"].includes(d.kind)||d.lifecycle!=="admitted"||!d.consumers.includes("runner"))throw Error("BROWSER_NATIVE_ADMISSION_INVALID");names.add(name);}
  if(fixtureTest){const d=getToolAdmissionDeclaration(BROWSER_FIXTURE_TOOL);if(d.kind!=="atomic"||d.lifecycle!=="experimental")throw Error("BROWSER_FIXTURE_ADMISSION_INVALID");names.add(BROWSER_FIXTURE_TOOL);}
  return names;
 }

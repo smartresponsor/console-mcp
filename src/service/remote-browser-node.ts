@@ -1,9 +1,10 @@
+import { consoleWebDomainToolNames } from "./browser-web-contract.js";
 import { readFileSync,lstatSync,realpathSync } from "node:fs";
 import { request } from "node:https";
 import { checkServerIdentity } from "node:tls";
 import { dirname,isAbsolute,resolve,join } from "node:path";
 type R=Record<string,unknown>;
-type Site={nodeId:string;hostname:string;endpoint:string;serverFingerprint:string;credentialPrefix:string;fixtureTest?:true};
+type Site={nodeId:string;hostname:string;endpoint:string;serverFingerprint:string;credentialPrefix:string;fixtureTest?:true;native?:true};
 type Peer=Site&{ca:Buffer;cert:Buffer;key:Buffer;token:string};
 const object=(x:unknown):x is R=>!!x&&typeof x==="object"&&!Array.isArray(x);
 const id=(x:unknown):x is string=>typeof x==="string"&&/^[a-zA-Z0-9._-]{1,80}$/.test(x);
@@ -20,12 +21,12 @@ export function validateNodeRegistry(value:unknown):Site[]{
  if(!object(value)||!only(value,["schemaVersion","nodes"])||value.schemaVersion!==1||!Array.isArray(value.nodes)||value.nodes.length>32)throw Error("REMOTE_NODE_REGISTRY_INVALID");
  const names=new Set<string>(),addresses=new Set<string>(),prefixes=new Set<string>(),out:Site[]=[];
  for(const n of value.nodes){
-  if(!object(n)||!(only(n,["nodeId","hostname","endpoint","serverFingerprint","credentialPrefix"])||(only(n,["nodeId","hostname","endpoint","serverFingerprint","credentialPrefix","fixtureTest"])&&n.fixtureTest===true))||!id(n.nodeId)||!id(n.hostname)||typeof n.endpoint!=="string"||!hash(n.serverFingerprint)||typeof n.credentialPrefix!=="string"||!/^browser-node-[a-z0-9-]{1,40}$/.test(n.credentialPrefix))throw Error("REMOTE_NODE_REGISTRY_INVALID");
+  if(!object(n)||!(only(n,["nodeId","hostname","endpoint","serverFingerprint","credentialPrefix"])||(only(n,["nodeId","hostname","endpoint","serverFingerprint","credentialPrefix","fixtureTest"])&&n.fixtureTest===true)||(only(n,["nodeId","hostname","endpoint","serverFingerprint","credentialPrefix","native"])&&n.native===true))||!id(n.nodeId)||!id(n.hostname)||typeof n.endpoint!=="string"||!hash(n.serverFingerprint)||typeof n.credentialPrefix!=="string"||!/^browser-node-[a-z0-9-]{1,40}$/.test(n.credentialPrefix))throw Error("REMOTE_NODE_REGISTRY_INVALID");
   const u=new URL(n.endpoint);
   if(u.protocol!=="https:"||!privateIp(u.hostname)||!u.port||Number(u.port)<1024||u.pathname!=="/mcp"||u.username||u.password||u.search||u.hash||u.href!==n.endpoint)throw Error("REMOTE_NODE_ENDPOINT_INVALID");
   if(names.has(n.nodeId)||addresses.has(n.endpoint)||prefixes.has(n.credentialPrefix))throw Error("REMOTE_NODE_REGISTRY_DUPLICATE");
   names.add(n.nodeId);addresses.add(n.endpoint);prefixes.add(n.credentialPrefix);
-  out.push({nodeId:n.nodeId,hostname:n.hostname,endpoint:n.endpoint,serverFingerprint:n.serverFingerprint,credentialPrefix:n.credentialPrefix,...(n.fixtureTest===true?{fixtureTest:true as const}:{})});
+  out.push({nodeId:n.nodeId,hostname:n.hostname,endpoint:n.endpoint,serverFingerprint:n.serverFingerprint,credentialPrefix:n.credentialPrefix,...(n.fixtureTest===true?{fixtureTest:true as const}:{}),...(n.native===true?{native:true as const}:{})});
  }
  return out;
 }
@@ -50,7 +51,7 @@ function peerFor(nodeId:string,env:NodeJS.ProcessEnv=process.env):Peer{
  return {...n,ca:credential("ca"),cert:credential("cert"),key:credential("key"),token};
 }
 type Out={status:number;value:R|null};
-function rpc(p:Peer,method:string,params:R={},version="2024-11-05"):Promise<Out>{
+function rpc(p:Peer,method:string,params:R={},version="2024-11-05",timeout=10000):Promise<Out>{
  const u=new URL(p.endpoint),body=JSON.stringify({jsonrpc:"2.0",...(method==="notifications/initialized"?{}:{id:1}),method,params});
  return new Promise((resolve,reject)=>{
   const req=request({protocol:"https:",hostname:u.hostname,port:Number(u.port),path:"/mcp",method:"POST",agent:false,
@@ -62,7 +63,7 @@ function rpc(p:Peer,method:string,params:R={},version="2024-11-05"):Promise<Out>
       const data=!raw?null:res.headers["content-type"]?.includes("text/event-stream")?JSON.parse(raw.split("\n").filter(l=>l.startsWith("data: ")).at(-1)!.slice(6)):JSON.parse(raw);
       resolve({status,value:object(data)?data:null});
     }catch(e){reject(e);}});res.on("error",reject);});
-  const timer=setTimeout(()=>req.destroy(Error("REMOTE_NODE_TIMEOUT")),10000);timer.unref();
+  const timer=setTimeout(()=>req.destroy(Error("REMOTE_NODE_TIMEOUT")),timeout);timer.unref();
   req.on("close",()=>clearTimeout(timer));req.on("error",reject);req.end(body);
  });
 }
@@ -82,11 +83,11 @@ async function qualifyPeer(p:Peer):Promise<string>{
  const version=initial.protocolVersion;
  if((await rpc(p,"notifications/initialized",{},version)).status!==202)throw Error("REMOTE_NODE_PROTOCOL_DENIED");
  const list=unwrap(await rpc(p,"tools/list",{},version));
- const expected:string[]=[...NODE_TOOLS,...(p.fixtureTest?[REMOTE_FIXTURE_TOOL]:[])];
+ const expected:string[]=[...new Set([...NODE_TOOLS,...(p.fixtureTest?[REMOTE_FIXTURE_TOOL]:[]),...(p.native?consoleWebDomainToolNames:[])])];
  if(!Array.isArray(list.tools)||list.tools.length!==expected.length||new Set(list.tools.map(x=>x.name)).size!==expected.length||
-    list.tools.some(x=>!expected.includes(x.name)||(x.name===REMOTE_FIXTURE_TOOL?x.annotations?.readOnlyHint!==false:x.annotations?.readOnlyHint!==true)))throw Error("REMOTE_NODE_CATALOG_MISMATCH");
+    list.tools.some(x=>!expected.includes(x.name)||x.annotations?.readOnlyHint!==x.name.startsWith("read_.")))throw Error("REMOTE_NODE_CATALOG_MISMATCH");
  const h=typedResult(await rpc(p,"tools/call",{name:"read_.system.console.node.status",arguments:{}},version),p);
- if(h.ok!==true||h.scope!==(p.fixtureTest?"read-plus-fixture":"read-only")||(h.fixture_test_authorized===true)!==Boolean(p.fixtureTest))throw Error("REMOTE_NODE_HEALTH_UNVERIFIED");
+ if(h.ok!==true||h.scope!==(p.native?"native-console":p.fixtureTest?"read-plus-fixture":"read-only")||(h.fixture_test_authorized===true)!==Boolean(p.fixtureTest)||(p.native&&h.native_console_ready!==true))throw Error("REMOTE_NODE_HEALTH_UNVERIFIED");
  return version;
 }
 export async function invokeRemoteBrowserNode(nodeId:string,tool:string,args:R={}):Promise<R>{
@@ -96,7 +97,8 @@ export async function invokeRemoteBrowserNode(nodeId:string,tool:string,args:R={
   return denied("REMOTE_NODE_ARGUMENTS_DENIED",nodeId);
  try{
   const p=peerFor(nodeId),version=await qualifyPeer(p);
-  return typedResult(await rpc(p,"tools/call",{name:tool,arguments:args},version),p);
+  const v=typedResult(await rpc(p,"tools/call",{name:tool,arguments:args},version),p);
+  return p.native&&v.ok===true&&tool==="read_.web.browser.status"?{...v,native_console_ready:true}:v;
  }catch(e){const msg=e instanceof Error?e.message:"";return denied(/^REMOTE_NODE_[A-Z_]+$/.test(msg)?msg:"REMOTE_NODE_UNAVAILABLE",nodeId);}
 }
 export async function invokeRemoteFixtureAction(nodeId:string,args:R):Promise<R>{
@@ -116,4 +118,24 @@ export async function invokeRemoteFixtureAction(nodeId:string,args:R):Promise<R>
      v.status!=="NODE_FIXTURE_STEP_VERIFIED"||!hash(v.receipt)||!hash(v.pageRevision)||!hash(v.formRevision)))return refusal("REMOTE_FIXTURE_OUTCOME_UNVERIFIED");
   return v;
  }catch(e){const msg=e instanceof Error?e.message:"";return refusal(dispatched?"REMOTE_FIXTURE_OUTCOME_UNVERIFIED":/^REMOTE_NODE_[A-Z_]+$/.test(msg)?msg:"REMOTE_FIXTURE_UNAVAILABLE");}
+}
+
+// The exact local Console/Worker remains execution authority. Never retry an
+// uncertain mutation, reinterpret approval data, or substitute the old read adapter.
+export async function invokeRemoteNativeBrowserNode(nodeId:string,tool:string,args:R):Promise<R|null>{
+ const mutation=tool.startsWith("write.");let dispatched=false;
+ const refuse=(status:string):R=>({ok:false,status,node_id:nodeId,mutation_attempted:dispatched&&mutation,outcome_unknown:dispatched&&mutation,automatic_retry_allowed:false});
+ if(!id(nodeId)||!consoleWebDomainToolNames.some(n=>n===tool))return refuse("REMOTE_NATIVE_TOOL_DENIED");
+ let p:Peer;
+ try{p=peerFor(nodeId);}catch{return null;}
+ if(!p.native)return null;
+ if(args.browserSession!=="visible"||Object.hasOwn(args,"nodeId"))return refuse("REMOTE_NATIVE_VISIBLE_REQUIRED");
+ try{
+  const version=await qualifyPeer(p);dispatched=true;
+  const r=unwrap(await rpc(p,"tools/call",{name:tool,arguments:args},version,95000)),v=r.structuredContent;
+  if(!object(v)||v.node_id!==nodeId||v.hostname!==p.hostname||v.native_console!==true||
+     v.automatic_retry_allowed!==false||typeof v.ok!=="boolean"||(r.isError===true&&v.ok===true))
+   return refuse("REMOTE_NATIVE_OUTCOME_UNVERIFIED");
+  return v;
+ }catch{return refuse(dispatched?"REMOTE_NATIVE_OUTCOME_UNVERIFIED":"REMOTE_NATIVE_UNAVAILABLE");}
 }
