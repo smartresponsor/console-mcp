@@ -49,7 +49,7 @@ export class BrowserWorkflowReservations {
   private entries=new Map<string,Entry>();
   private pending=new Set<string>();
 
-  async reserve(workflowId:string,resource:Resource,ttlMs:number,verify?:()=>Promise<void>):Promise<Fence & {expiresInMs:number}> {
+  async reserve(workflowId:string,resource:Resource,ttlMs:number,verify?:(held:()=>boolean)=>Promise<void>):Promise<Fence & {expiresInMs:number}> {
     const owner=authenticatedOwner();validateResource(resource);ttl(ttlMs);
     if(!uuid.test(workflowId)) fail("WEB_WORKFLOW_ID_INVALID");
     if(this.entries.has(workflowId)||this.pending.has(workflowId)) fail("WEB_WORKFLOW_BUSY");
@@ -68,7 +68,7 @@ export class BrowserWorkflowReservations {
       if(!result.ok) return fail(result.reason);
       held=result;
       if(!held.isHeld()||inspectVisibleProcessLeaseRoot()?.identity!==root.identity) fail("CROSS_PROCESS_LEASE_UNAVAILABLE");
-      if(verify) await verify();
+      if(verify) await verify(()=>Boolean(held?.isHeld()&&workflowLease?.isHeld()&&inspectVisibleProcessLeaseRoot()?.identity===root.identity));
       if(!workflowLease.isHeld()||!held.isHeld()||inspectVisibleProcessLeaseRoot()?.identity!==root.identity) fail("CROSS_PROCESS_LEASE_UNAVAILABLE");
       if(resource.level==="browser") await held.armRecoveryBarrier();
       if(!workflowLease.isHeld()||!held.isHeld()||inspectVisibleProcessLeaseRoot()?.identity!==root.identity) fail("CROSS_PROCESS_LEASE_UNAVAILABLE");
@@ -140,7 +140,7 @@ export class BrowserWorkflowReservations {
   // Only reviewed internal handlers may call this entrypoint. They must still
   // independently prove the current target, native state and action approval.
   async run<T>(fence:Fence,resource:Resource,mutation:boolean,
-    operation:()=>Promise<{value:T;disposition:Disposition}>):Promise<T> {
+    operation:(held:()=>boolean)=>Promise<{value:T;disposition:Disposition}>):Promise<T> {
     const e=this.lookup(fence);validateResource(resource);
     if(!sameResource(e.resource,resource)) return fail("WEB_WORKFLOW_RESOURCE_MISMATCH");
     if(mutation&&resource.level!=="browser") return fail("WEB_WORKFLOW_MUTATION_REQUIRES_BROWSER_SCOPE");
@@ -149,8 +149,8 @@ export class BrowserWorkflowReservations {
     e.inFlight=true;
     try {
       const result=resource.level==="browser"
-        ? await runWithHeldVisibleProcessLease(key(resource),e.lease,operation)
-        : await operation();
+        ? await runWithHeldVisibleProcessLease(key(resource),e.lease,()=>operation(()=>this.healthy(e)&&!e.closing&&performance.now()<e.expires))
+        : await operation(()=>false);
       if(!this.healthy(e)) return fail("WEB_WORKFLOW_LEASE_LOST");
       if(!result||!["verified","not_attempted","uncertain"].includes(result.disposition)) return fail("WEB_WORKFLOW_OUTCOME_UNKNOWN");
       if(result.disposition==="uncertain"){e.uncertain=mutation;e.closing=true;}
