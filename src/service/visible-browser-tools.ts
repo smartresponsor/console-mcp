@@ -562,19 +562,53 @@ export function enforceVisibleBrowserTools(server: McpServer, probes: {
             if (!held.isHeld()) return blocked(earlyDenial(port,"CROSS_PROCESS_LEASE_UNAVAILABLE",instance));
             try { if (await readInstance(port) !== instance) return blocked(earlyDenial(port,"VISIBLE_TARGET_IDENTITY_CHANGED",instance)); }
             catch { return blocked(earlyDenial(port,"SESSION_UNAVAILABLE",instance)); }
-            let candidate = await probes.select([port],targetId,correlationId,background,capability);
-            // Explicit exact bind only; never activate on read/implicit discovery.
-            if (!candidate.ok && name === "write.web.browser.bind" && input.browserSession === "visible" &&
-                typeof input.targetId === "string" && targetId === input.targetId && !background && !cdpOnly &&
-                candidate.evidence.browserInstance === instance)
-              candidate=await recoverNativeForeground(candidate,targetId,undefined,()=>held.isHeld(),undefined,probes.inspect);
+            const candidate = await probes.select([port],targetId,correlationId,background,capability);
+            // Exact legacy bind may recover foreground after all admissible CDP
+            // instances are inspected. Keep only the verified visible candidate's
+            // lease; never activate an ambiguous target or on a read.
+            const pendingForeground = name === "write.web.browser.bind" &&
+              typeof input.targetId === "string" && targetId === input.targetId &&
+              (input.browserSession === "visible" || input.browserSession === undefined) &&
+              !background && !cdpOnly && port === visibleCdpPort &&
+              candidate.evidence.endpoint === endpoint && candidate.evidence.browserInstance === instance &&
+              candidate.evidence.targetId === targetId && !candidate.ok &&
+              ["WEB_WINDOW_FOREGROUND_MISMATCH","WEB_PAGE_NOT_FOREGROUND"].includes(resolveWebFailureReason(candidate).reasonCode);
             if (!held.isHeld()) return blocked(earlyDenial(port,"CROSS_PROCESS_LEASE_UNAVAILABLE",instance));
             if (candidate.ok && (candidate.evidence.endpoint !== endpoint || candidate.evidence.browserInstance !== instance ||
                 (targetId && candidate.evidence.targetId !== targetId)))
               return blocked(earlyDenial(port,"VISIBLE_TARGET_IDENTITY_CHANGED",instance));
             inspected.push(candidate);
-            if (!candidate.ok) await releaseEarly(leaseKey);
+            if (!candidate.ok && !pendingForeground) await releaseEarly(leaseKey);
             if (!exactBind && !discoverCapture) break;
+          }
+          // A compatibility connector may omit browserSession while retaining an
+          // exact targetId. Only the explicitly enabled legacy profile may recover
+          // that case, and only if all other instances positively prove target absence.
+          if (!pin && atomicDiscovery && name === "write.web.browser.bind" &&
+              typeof input.targetId === "string" && targetId === input.targetId &&
+              (input.browserSession === "visible" ||
+                (input.browserSession === undefined && process.env.CONSOLE_MCP_EXACT_FOREGROUND_RECOVERY === "true"))) {
+            const visible = inspected.filter(c=>c.evidence.endpoint === "http://127.0.0.1:"+visibleCdpPort &&
+              c.evidence.targetId === targetId && !c.ok &&
+              ["WEB_WINDOW_FOREGROUND_MISMATCH","WEB_PAGE_NOT_FOREGROUND"].includes(resolveWebFailureReason(c).reasonCode));
+            if (visible.length===1) {
+              const c=visible[0], k=c.evidence.endpoint+":"+c.evidence.browserInstance, held=early.get(k);
+              const otherAbsent=inspected.every(p=>p===c ||
+                (!p.ok && p.reason==="BROWSER_TARGET_STALE" && p.states.includes("CDP_CONNECTED") && !p.states.includes("BROWSER_TARGET_EXISTS")));
+              const selectionProved=inspected.length===candidates.length && otherAbsent &&
+                (input.browserSession==="visible" ? inspected.length===1 : candidates.length>1);
+              const denial=(stage:string):VisibleSessionResult=>({...c,evidence:{...c.evidence,verificationStage:stage}});
+              let recovered:VisibleSessionResult;
+              if (!selectionProved) return blocked(denial("EXACT_FOREGROUND_SELECTION_UNVERIFIED"));
+              else if (!held?.ok || !held.isHeld()) return blocked(denial("EXACT_FOREGROUND_LEASE_UNVERIFIED"));
+              else {
+                recovered=await recoverNativeForeground(c,targetId,undefined,()=>held.isHeld(),undefined,probes.inspect);
+                if (recovered===c) recovered=denial("EXACT_FOREGROUND_RECOVERY_NOT_ADMITTED");
+                if (!held.isHeld()) return blocked(earlyDenial(visibleCdpPort,"CROSS_PROCESS_LEASE_UNAVAILABLE",c.evidence.browserInstance));
+              }
+              inspected[inspected.indexOf(c)]=recovered;
+              if (!recovered.ok) return blocked(recovered);
+            }
           }
           const valid = inspected.filter(candidate => candidate.ok);
           if (!pin && (exactBind || discoverCapture) && valid.length !== 1) {
